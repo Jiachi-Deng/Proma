@@ -14,6 +14,7 @@ import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec
 import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
 import { checkHostAppRequirements } from './requirements'
+import { installHostAppPackage } from './installer'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -27,6 +28,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
 
 export class HostAppRuntimeManager {
   private readonly apps = new Map<HostAppId, ManagedHostApp>()
+  private readonly installingApps = new Set<HostAppId>()
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
   private readonly promaOrigin: string
@@ -182,6 +184,16 @@ export class HostAppRuntimeManager {
     const current = this.get(id)
     if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
     if (current.installation?.state === 'available') return { ok: true, app: current }
+    if (this.installingApps.has(id)) {
+      return {
+        ok: false,
+        app: current,
+        error: {
+          code: 'HOST_APP_INSTALL_IN_PROGRESS',
+          message: `模块正在安装中: ${current.manifest?.name ?? id}`,
+        },
+      }
+    }
 
     const installation = current.installation
     if (!installation || installation.source !== 'downloadable') {
@@ -198,17 +210,38 @@ export class HostAppRuntimeManager {
       const error: HostAppErrorInfo = {
         code: 'HOST_APP_DOWNLOAD_URL_MISSING',
         message: `模块缺少下载地址: ${current.manifest?.name ?? id}`,
-        details: '当前只打通安装动作和状态刷新边界，真实下载需要 manifest 提供 downloadUrl 和后续包格式规范。',
+        details: '需要在 manifest installation.downloadUrl 中提供 zip 模块包地址。',
       }
       return { ok: false, app: this.applyInstallError(id, current, error), error }
     }
 
-    const error: HostAppErrorInfo = {
-      code: 'HOST_APP_INSTALL_NOT_IMPLEMENTED',
-      message: `模块安装器尚未实现: ${current.manifest?.name ?? id}`,
-      details: `已声明下载地址，但当前还没有接入模块包下载/校验/解压流程: ${downloadUrl}`,
+    const manifest = current.manifest
+    if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
+
+    try {
+      this.installingApps.add(id)
+      await installHostAppPackage({
+        manifest,
+        simulatorRoot: this.simulatorRoot,
+        hostStateDir: this.hostStateDir,
+        allowedWorkspaceRoots: this.registryOptions.allowedWorkspaceRoots,
+      })
+      this.apps.delete(id)
+      const installedState = this.get(id)
+      if (!installedState || installedState.installation?.state !== 'available') {
+        const error: HostAppErrorInfo = {
+          code: 'HOST_APP_INSTALL_REFRESH_FAILED',
+          message: `模块已安装但状态刷新失败: ${manifest.name}`,
+        }
+        return { ok: false, app: installedState ?? current, error }
+      }
+      return { ok: true, app: installedState }
+    } catch (error) {
+      const errorInfo = toHostAppError('HOST_APP_INSTALL_FAILED', `模块安装失败: ${manifest.name}`, error)
+      return { ok: false, app: this.applyInstallError(id, current, errorInfo), error: errorInfo }
+    } finally {
+      this.installingApps.delete(id)
     }
-    return { ok: false, app: this.applyInstallError(id, current, error), error }
   }
 
   async stop(id: HostAppId): Promise<HostAppActionResult> {

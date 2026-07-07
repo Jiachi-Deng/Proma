@@ -127,6 +127,11 @@ export interface HostAppInstallationManifest {
   source: HostAppInstallSource
   installHint?: string
   downloadUrl?: string
+  fallbackUrl?: string
+  archiveType?: 'zip'
+  sha256?: string
+  sizeBytes?: number
+  expectedRootMarkers?: string[]
 }
 
 export interface HostAppManifestMetadata {
