@@ -68,6 +68,17 @@ export class HostAppRuntimeManager {
   async start(id: HostAppId, projectDir?: string): Promise<HostAppActionResult> {
     const current = this.get(id)
     if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    if (current.installation?.state === 'not-installed') {
+      return {
+        ok: false,
+        app: current,
+        error: current.lastError ?? {
+          code: 'HOST_APP_NOT_INSTALLED',
+          message: `模块尚未安装: ${current.manifest?.name ?? id}`,
+          details: current.installation?.message,
+        },
+      }
+    }
     if (current.status === 'missing') return { ok: false, app: current, error: current.lastError }
     if (current.status === 'running' || current.status === 'active') return { ok: true, app: current }
     if (current.manifest?.kind === 'host') return { ok: true, app: current }

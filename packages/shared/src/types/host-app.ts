@@ -49,6 +49,12 @@ export type HostAppProcessPolicy = 'host-only' | 'deny'
 
 export type HostAppHealthCheckType = 'none' | 'http' | 'reported-url'
 
+export type HostAppInstallSource = 'bundled-source' | 'downloadable' | 'external'
+
+export type HostAppInstallationState = 'available' | 'not-installed' | 'invalid'
+
+export type HostAppInstallationAction = 'download' | 'repair'
+
 export interface HostAppAdapterManifest {
   type: HostAppAdapterType
   packageManager?: HostAppPackageManager
@@ -116,6 +122,12 @@ export interface HostAppRequirementsManifest {
   runtimes?: HostAppRuntimeRequirement[]
 }
 
+export interface HostAppInstallationManifest {
+  source: HostAppInstallSource
+  installHint?: string
+  downloadUrl?: string
+}
+
 export interface HostAppManifestMetadata {
   notes?: string
 }
@@ -130,9 +142,18 @@ export interface HostAppManifest {
   ui: HostAppUiManifest
   permissions: HostAppPermissionManifest
   lifecycle: HostAppLifecycleManifest
+  installation?: HostAppInstallationManifest
   requirements?: HostAppRequirementsManifest
   health?: HostAppHealthManifest
   metadata?: HostAppManifestMetadata
+}
+
+export interface HostAppInstallationInfo {
+  state: HostAppInstallationState
+  source: HostAppInstallSource
+  path?: string
+  message?: string
+  action?: HostAppInstallationAction
 }
 
 export interface HostAppRuntimeInfo {
@@ -158,6 +179,7 @@ export interface HostAppState {
   id: HostAppId
   status: HostAppStatus
   manifest?: HostAppManifest
+  installation?: HostAppInstallationInfo
   runtime?: HostAppRuntimeInfo
   lastError?: HostAppErrorInfo
 }

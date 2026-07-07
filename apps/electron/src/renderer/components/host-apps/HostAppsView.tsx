@@ -206,8 +206,9 @@ function HostAppCard({
   onStop: () => void
 }): React.ReactElement {
   const url = getHostAppUrl(app)
-  const canStart = app.manifest?.kind !== 'host' && app.status !== 'missing'
+  const canStart = app.manifest?.kind !== 'host' && app.status !== 'missing' && app.installation?.state !== 'not-installed'
   const running = app.status === 'running' || app.status === 'active'
+  const installLabel = getInstallLabel(app)
 
   return (
     <div
@@ -239,7 +240,7 @@ function HostAppCard({
             </div>
           </div>
           <div className="mt-1 truncate text-[12px] text-foreground/45">
-            {url ?? app.manifest?.adapter.profile ?? app.id}
+            {url ?? installLabel ?? app.manifest?.adapter.profile ?? app.id}
           </div>
         </div>
         <StatusBadge status={app.status} />
@@ -300,7 +301,8 @@ function HostAppPreview({
 }): React.ReactElement {
   const running = app.status === 'running' || app.status === 'active'
   const isNativeHost = app.manifest?.kind === 'host'
-  const errorDetails = app.lastError?.details
+  const errorDetails = app.lastError?.details ?? app.installation?.message
+  const notInstalled = app.installation?.state === 'not-installed'
 
   if (isNativeHost) {
     return (
@@ -330,12 +332,12 @@ function HostAppPreview({
           )}
           <button
             type="button"
-            disabled={busy || app.status === 'missing'}
+            disabled={busy || app.status === 'missing' || notInstalled}
             onClick={onStart}
             className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-            <span>启动</span>
+            <span>{notInstalled ? '等待安装' : '启动'}</span>
           </button>
         </div>
       </div>
@@ -388,6 +390,20 @@ function getHostAppUrl(app: HostAppState): string | null {
   const port = app.runtime?.port
   if (!template || port == null) return null
   return template.replaceAll('${port}', String(port))
+}
+
+function getInstallLabel(app: HostAppState): string | null {
+  const installation = app.installation
+  if (!installation) return null
+
+  if (installation.state === 'available') {
+    if (installation.source === 'bundled-source') return '本地源码已就绪'
+    if (installation.source === 'downloadable') return '已安装'
+    return '外部模块已连接'
+  }
+
+  if (installation.state === 'not-installed') return '未安装'
+  return '安装状态异常'
 }
 
 function upsertHostApp(apps: HostAppState[], app: HostAppState): HostAppState[] {

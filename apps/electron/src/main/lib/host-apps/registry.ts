@@ -1,6 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { HostAppErrorInfo, HostAppId, HostAppManifest, HostAppState } from '@proma/shared'
+import type {
+  HostAppErrorInfo,
+  HostAppId,
+  HostAppInstallationInfo,
+  HostAppManifest,
+  HostAppState,
+} from '@proma/shared'
 import { DEFAULT_HOST_APP_MANIFESTS } from './manifests'
 
 export interface HostAppRegistryOptions {
@@ -54,12 +60,14 @@ function manifestToState(
   allowedWorkspaceRoots: readonly string[],
 ): HostAppState {
   const workspace = resolveWorkspacePath(simulatorRoot, manifest.workspacePath, allowedWorkspaceRoots)
+  const installation = manifestToInstallationInfo(manifest, workspace)
 
   if (workspace.status === 'ok') {
     return {
       id: manifest.id,
       status: manifest.kind === 'host' ? 'active' : 'stopped',
       manifest,
+      installation,
       runtime: {
         updatedAt: new Date().toISOString(),
       },
@@ -70,7 +78,45 @@ function manifestToState(
     id: manifest.id,
     status: 'missing',
     manifest,
-    lastError: workspace.error,
+    installation,
+    lastError: installation.state === 'not-installed'
+      ? {
+          code: 'HOST_APP_NOT_INSTALLED',
+          message: `模块尚未安装: ${manifest.name}`,
+          details: installation.message,
+        }
+      : workspace.error,
+  }
+}
+
+function manifestToInstallationInfo(
+  manifest: HostAppManifest,
+  workspace: WorkspaceResolution,
+): HostAppInstallationInfo {
+  const source = manifest.installation?.source ?? 'bundled-source'
+
+  if (workspace.status === 'ok') {
+    return {
+      state: 'available',
+      source,
+      path: workspace.absolutePath,
+    }
+  }
+
+  if (workspace.status === 'missing' && source === 'downloadable') {
+    return {
+      state: 'not-installed',
+      source,
+      message: manifest.installation?.installHint ?? `模块尚未安装: ${manifest.name}`,
+      action: 'download',
+    }
+  }
+
+  return {
+    state: 'invalid',
+    source,
+    message: workspace.error?.message ?? `模块不可用: ${manifest.name}`,
+    action: 'repair',
   }
 }
 
@@ -97,6 +143,7 @@ function resolveWorkspacePath(
       error: {
         code: 'HOST_APP_WORKSPACE_MISSING',
         message: `模块目录不存在: ${workspacePath}`,
+        details: '如果这是按需下载模块，应将 manifest installation.source 设置为 downloadable。',
       },
     }
   }

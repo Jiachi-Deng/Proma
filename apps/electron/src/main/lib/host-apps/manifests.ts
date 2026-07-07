@@ -39,6 +39,10 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
       restartPolicy: 'app-managed',
       shutdown: 'app-managed',
     },
+    installation: {
+      source: 'bundled-source',
+      installHint: 'Proma is the native host workspace bundled with this Electron app.',
+    },
   },
   {
     schemaVersion: 'module-manifest-v0',
@@ -92,6 +96,10 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
       autostart: false,
       restartPolicy: 'manual',
       shutdown: 'host-managed',
+    },
+    installation: {
+      source: 'bundled-source',
+      installHint: 'Phase 2 currently uses vendor/open-design source. Future builds can switch this module to downloadable.',
     },
     requirements: {
       runtimes: [
@@ -170,6 +178,10 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
       autostart: false,
       restartPolicy: 'manual',
       shutdown: 'host-managed',
+    },
+    installation: {
+      source: 'bundled-source',
+      installHint: 'Phase 2 currently uses vendor/openscience source. Future builds can switch this module to downloadable.',
     },
     health: {
       type: 'http',

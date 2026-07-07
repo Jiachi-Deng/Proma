@@ -205,8 +205,18 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
     const hasApi = await evaluate('Boolean(window.electronAPI && window.electronAPI.listHostApps)')
     const hasButton = await evaluate('Boolean(document.querySelector("button[aria-label=\\"工作区模块\\"]"))')
     if (readyState === 'complete' && hasApi === true && hasButton === true) break
+    if (readyState === 'complete' && hasApi === true) {
+      await dismissFirstRunOnboarding(evaluate)
+    }
     if (attempt === 79) {
-      throw new Error(`renderer not ready: readyState=${String(readyState)} hasApi=${String(hasApi)} hasButton=${String(hasButton)}`)
+      const diagnostics = await evaluate(`(() => ({
+        body: document.body.innerText.slice(0, 1000),
+        buttons: Array.from(document.querySelectorAll('button'))
+          .map((button) => button.getAttribute('aria-label') || button.innerText.trim())
+          .filter(Boolean)
+          .slice(0, 30),
+      }))()`)
+      throw new Error(`renderer not ready: readyState=${String(readyState)} hasApi=${String(hasApi)} hasButton=${String(hasButton)} diagnostics=${JSON.stringify(diagnostics)}`)
     }
     await sleep(250)
   }
@@ -244,6 +254,20 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
   }
 
   return { list }
+}
+
+async function dismissFirstRunOnboarding(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  const clicked = await evaluate(`(() => {
+    if (!document.body.innerText.includes('欢迎使用 Proma')) return false
+    const button = Array.from(document.querySelectorAll('button'))
+      .find((item) => item.innerText.trim() === '开始使用')
+    if (!button) return false
+    button.click()
+    return true
+  })()`)
+  if (clicked === true) await sleep(500)
 }
 
 async function selectHostAppCard(
