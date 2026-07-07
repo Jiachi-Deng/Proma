@@ -1,0 +1,319 @@
+#!/usr/bin/env bun
+/**
+ * Smoke-test the Host Apps workspace switcher in a real Electron renderer.
+ *
+ * This intentionally does not click any external workspace "start" button. It
+ * only verifies that the sidebar route renders and that the preload IPC bridge
+ * can list Proma/OpenDesign/OpenScience.
+ */
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
+import net from 'node:net'
+
+const electronDir = resolve(import.meta.dir, '..')
+const require = createRequire(import.meta.url)
+const electronBinary = String(require('electron'))
+const vitePort = 5173
+const cdpPort = await findFreePort(9333)
+const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
+const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
+
+let viteProcess: ChildProcessWithoutNullStreams | undefined
+let electronProcess: ChildProcessWithoutNullStreams | undefined
+
+try {
+  await assertPortFree(vitePort, 'Vite renderer')
+
+  console.log(`[smoke:host-apps] starting Vite on ${vitePort}`)
+  viteProcess = startProcess('bun', ['run', 'dev:vite'], process.env)
+  await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
+
+  console.log(`[smoke:host-apps] starting Electron with CDP on ${cdpPort}`)
+  electronProcess = startProcess(electronBinary, [`--remote-debugging-port=${cdpPort}`, '.'], {
+    ...process.env,
+    HOME: smokeHome,
+    PROMA_DEV: '1',
+  })
+
+  const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
+  const result = await runCdpSmoke(target.webSocketDebuggerUrl)
+
+  console.log(`[smoke:host-apps] ${result.list}`)
+  console.log('[smoke:host-apps] ok')
+} catch (error) {
+  console.error(`[smoke:host-apps] failed: ${error instanceof Error ? error.message : String(error)}`)
+  printTail('vite', viteProcess)
+  printTail('electron', electronProcess)
+  process.exitCode = 1
+} finally {
+  await stopProcess(electronProcess)
+  killProcessListeningOnPort(cdpPort)
+  await stopProcess(viteProcess)
+  rmSync(smokeHome, { recursive: true, force: true })
+}
+
+function startProcess(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): ChildProcessWithoutNullStreams {
+  const child = spawn(command, args, {
+    cwd: electronDir,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  captureOutput(child)
+  return child
+}
+
+function captureOutput(child: ChildProcessWithoutNullStreams): void {
+  const append = (chunk: Buffer | string) => {
+    const next = `${outputTails.get(child) ?? ''}${chunk.toString()}`
+    outputTails.set(child, next.slice(-20_000))
+  }
+  child.stdout.on('data', append)
+  child.stderr.on('data', append)
+}
+
+function printTail(label: string, child?: ChildProcessWithoutNullStreams): void {
+  if (!child) return
+  const tail = outputTails.get(child)?.trim()
+  if (tail) console.error(`[smoke:host-apps] ${label} output tail:\n${tail}`)
+}
+
+async function waitForHttp(
+  url: string,
+  didExit: () => boolean,
+  label: string,
+  timeoutMs = 30_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (didExit()) throw new Error(`${label} exited before becoming ready`)
+    try {
+      const response = await fetch(url)
+      if (response.ok) return
+    } catch {
+      // not ready yet
+    }
+    await sleep(250)
+  }
+  throw new Error(`${label} did not become ready within ${timeoutMs}ms`)
+}
+
+async function waitForPromaTarget(
+  port: number,
+  didExit: () => boolean,
+  timeoutMs = 45_000,
+): Promise<{ webSocketDebuggerUrl: string }> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (didExit()) throw new Error('Electron exited before exposing a Proma renderer target')
+    try {
+      const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json()) as Array<{
+        type: string
+        url: string
+        webSocketDebuggerUrl?: string
+      }>
+      const target = targets.find((item) => (
+        item.type === 'page' &&
+        item.url === `http://localhost:${vitePort}/` &&
+        item.webSocketDebuggerUrl
+      ))
+      if (target?.webSocketDebuggerUrl) return { webSocketDebuggerUrl: target.webSocketDebuggerUrl }
+    } catch {
+      // CDP not ready yet
+    }
+    await sleep(250)
+  }
+  throw new Error(`Proma renderer target was not available on CDP port ${port}`)
+}
+
+async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string }> {
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  let nextId = 1
+  const pending = new Map<number, {
+    resolve: (value: unknown) => void
+    reject: (error: Error) => void
+  }>()
+
+  ws.addEventListener('message', (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number
+      result?: unknown
+      error?: unknown
+    }
+    if (message.id == null) return
+    const entry = pending.get(message.id)
+    if (!entry) return
+    pending.delete(message.id)
+    if (message.error) entry.reject(new Error(JSON.stringify(message.error)))
+    else entry.resolve(message.result)
+  })
+
+  await new Promise<void>((resolveOpen, rejectOpen) => {
+    ws.addEventListener('open', () => resolveOpen(), { once: true })
+    ws.addEventListener('error', () => rejectOpen(new Error('CDP websocket failed to open')), { once: true })
+  })
+
+  const call = (method: string, params: Record<string, unknown> = {}) => {
+    const id = nextId++
+    const promise = new Promise<unknown>((resolveCall, rejectCall) => {
+      pending.set(id, { resolve: resolveCall, reject: rejectCall })
+    })
+    ws.send(JSON.stringify({ id, method, params }))
+    return promise
+  }
+
+  const evaluate = async (expression: string, awaitPromise = false) => {
+    const response = await call('Runtime.evaluate', {
+      expression,
+      awaitPromise,
+      returnByValue: true,
+    }) as {
+      result?: { value?: unknown }
+      exceptionDetails?: { text?: string }
+    }
+    if (response.exceptionDetails) {
+      throw new Error(response.exceptionDetails.text ?? 'Runtime.evaluate failed')
+    }
+    return response.result?.value
+  }
+
+  await call('Runtime.enable')
+  await call('Page.enable')
+
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const readyState = await evaluate('document.readyState')
+    const hasApi = await evaluate('Boolean(window.electronAPI && window.electronAPI.listHostApps)')
+    const hasButton = await evaluate('Boolean(document.querySelector("button[aria-label=\\"工作区模块\\"]"))')
+    if (readyState === 'complete' && hasApi === true && hasButton === true) break
+    if (attempt === 79) {
+      throw new Error(`renderer not ready: readyState=${String(readyState)} hasApi=${String(hasApi)} hasButton=${String(hasButton)}`)
+    }
+    await sleep(250)
+  }
+
+  await evaluate('document.querySelector("button[aria-label=\\"工作区模块\\"]").click()')
+  await sleep(700)
+
+  const view = await evaluate(`(() => ({
+    hasTitle: document.body.innerText.includes('工作区模块'),
+    hasProma: document.body.innerText.includes('Proma'),
+    hasOpenDesign: document.body.innerText.includes('OpenDesign'),
+    hasOpenScience: document.body.innerText.includes('OpenScience'),
+  }))()`) as {
+    hasTitle?: boolean
+    hasProma?: boolean
+    hasOpenDesign?: boolean
+    hasOpenScience?: boolean
+  }
+
+  const list = await evaluate(
+    "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
+    true,
+  ) as string
+
+  await closeWebSocket(ws)
+
+  if (!view.hasTitle || !view.hasProma || !view.hasOpenDesign || !view.hasOpenScience) {
+    throw new Error(`Host Apps view did not render expected labels: ${JSON.stringify(view)}`)
+  }
+  if (!list.includes('proma:active') || !list.includes('open-design:') || !list.includes('openscience:')) {
+    throw new Error(`Host Apps IPC returned unexpected list: ${list}`)
+  }
+
+  return { list }
+}
+
+async function assertPortFree(port: number, label: string): Promise<void> {
+  const free = await canListen(port)
+  if (!free) throw new Error(`${label} port ${port} is already in use`)
+}
+
+async function findFreePort(startPort: number): Promise<number> {
+  for (let port = startPort; port < startPort + 50; port++) {
+    if (await canListen(port)) return port
+  }
+  throw new Error(`Could not find a free CDP port starting at ${startPort}`)
+}
+
+function canListen(port: number): Promise<boolean> {
+  return new Promise((resolveListen) => {
+    const server = net.createServer()
+    server.once('error', () => resolveListen(false))
+    server.once('listening', () => {
+      server.close(() => resolveListen(true))
+    })
+    server.listen(port, '127.0.0.1')
+  })
+}
+
+async function stopProcess(child?: ChildProcessWithoutNullStreams): Promise<void> {
+  if (!child || isExited(child)) return
+  child.kill('SIGINT')
+  if (await waitForExit(child, 3000)) return
+  child.kill('SIGTERM')
+  if (await waitForExit(child, 2000)) return
+  child.kill('SIGKILL')
+  await waitForExit(child, 2000)
+}
+
+function killProcessListeningOnPort(port: number): void {
+  if (process.platform === 'win32') return
+
+  try {
+    const output = execFileSync('lsof', ['-tiTCP:' + String(port), '-sTCP:LISTEN'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    for (const pid of output.split('\n').map((value) => value.trim()).filter(Boolean)) {
+      try {
+        process.kill(Number(pid), 'SIGKILL')
+      } catch {
+        // already gone
+      }
+    }
+  } catch {
+    // port is free or lsof is unavailable
+  }
+}
+
+function closeWebSocket(ws: WebSocket): Promise<void> {
+  if (ws.readyState === WebSocket.CLOSED) return Promise.resolve()
+
+  return new Promise((resolveClose) => {
+    const timer = setTimeout(() => resolveClose(), 1000)
+    ws.addEventListener('close', () => {
+      clearTimeout(timer)
+      resolveClose()
+    }, { once: true })
+    ws.close()
+  })
+}
+
+function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
+  if (isExited(child)) return Promise.resolve(true)
+  return new Promise((resolveExit) => {
+    const timer = setTimeout(() => {
+      child.removeListener('exit', onExit)
+      resolveExit(false)
+    }, timeoutMs)
+    const onExit = () => {
+      clearTimeout(timer)
+      resolveExit(true)
+    }
+    child.once('exit', onExit)
+  })
+}
+
+function isExited(child?: ChildProcessWithoutNullStreams): boolean {
+  return !child || child.exitCode !== null || child.signalCode !== null
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
+}
