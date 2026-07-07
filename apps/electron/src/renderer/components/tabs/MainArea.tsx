@@ -19,10 +19,10 @@ import { TabContent } from './TabContent'
 import { AutomationFormView } from '@/components/automation/AutomationFormView'
 import { AutomationsListView } from '@/components/automation/AutomationsListView'
 import { AgentSkillsView } from '@/components/agent-skills/AgentSkillsView'
-import { HostAppsView } from '@/components/host-apps/HostAppsView'
 import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { interfaceVariantAtom } from '@/atoms/theme'
+import { renderWorkspaceShellView } from '@/workspace-shell/views'
 import { cn } from '@/lib/utils'
 
 export function MainArea(): React.ReactElement {
@@ -142,6 +142,7 @@ export function MainArea(): React.ReactElement {
   const leftFlexStyle: React.CSSProperties = (previewOpen && previewSessionId && activeView === 'conversations')
     ? { flex: `0 0 calc(${splitRatio * 100}% - 6px)` }
     : { flex: '1 1 auto' }
+  const workspaceShellView = renderWorkspaceShellView(activeView)
 
   return (
     <>
@@ -169,9 +170,9 @@ export function MainArea(): React.ReactElement {
             ) : activeView === 'agent-skills' ? (
               // Agent 技能视图：全屏取代 TabBar + TabContent
               <AgentSkillsView />
-            ) : activeView === 'host-apps' ? (
+            ) : workspaceShellView ? (
               // Workspace 模块视图：全屏管理外部 Host App 生命周期
-              <HostAppsView />
+              workspaceShellView
             ) : (
               <>
                 <TabBar />

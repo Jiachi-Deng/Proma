@@ -20,6 +20,7 @@ import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { interfaceVariantAtom } from '@/atoms/theme'
 import { WindowControls } from '@/components/WindowControls'
+import { getWorkspaceShellView } from '@/workspace-shell/views'
 import { detectIsWindows, WINDOW_CONTROLS_INSET_RIGHT } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
@@ -51,7 +52,13 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
   const isClassic = interfaceVariant === 'classic'
   // 定时任务表单打开时隐藏右侧文件面板，让中间区域扩展到全宽（表单内含自己的右栏配置）
   const activeView = useAtomValue(activeViewAtom)
-  const showRightPanel = appMode === 'agent' && !!currentSessionId && !automationForm.open && activeView !== 'automations' && activeView !== 'agent-skills' && activeView !== 'host-apps'
+  const workspaceShellView = getWorkspaceShellView(activeView)
+  const showRightPanel = appMode === 'agent'
+    && !!currentSessionId
+    && !automationForm.open
+    && activeView !== 'automations'
+    && activeView !== 'agent-skills'
+    && !workspaceShellView?.hideRightPanel
   const isWindows = React.useMemo(() => detectIsWindows(), [])
 
   // 左侧边栏可拖拽宽度

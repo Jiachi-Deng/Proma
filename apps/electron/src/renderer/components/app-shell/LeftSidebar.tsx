@@ -11,7 +11,7 @@
 import * as React from 'react'
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { Pin, PinOff, Settings, Plus, Trash2, Pencil, PanelLeftClose, PanelLeftOpen, ArrowRightLeft, Search, Archive, ArchiveRestore, ArrowLeft, Bot, MessageSquare, MoreHorizontal, FolderOpen, GripVertical, Clock, AlarmClock, ChevronRight, Blocks, GitBranch, Download, Loader2, RotateCw, Monitor } from 'lucide-react'
+import { Pin, PinOff, Settings, Plus, Trash2, Pencil, PanelLeftClose, PanelLeftOpen, ArrowRightLeft, Search, Archive, ArchiveRestore, ArrowLeft, Bot, MessageSquare, MoreHorizontal, FolderOpen, GripVertical, Clock, AlarmClock, ChevronRight, Blocks, GitBranch, Download, Loader2, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { ModeSwitcher } from './ModeSwitcher'
@@ -83,6 +83,7 @@ import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { hasEnvironmentIssuesAtom } from '@/atoms/environment'
 import { promptConfigAtom, selectedPromptIdAtom, conversationPromptIdAtom } from '@/atoms/system-prompt-atoms'
 import { interfaceVariantAtom } from '@/atoms/theme'
+import { WORKSPACE_MODULES_VIEW } from '@/workspace-shell/views'
 import { useOpenSession } from '@/hooks/useOpenSession'
 import { useSyncActiveTabSideEffects } from '@/hooks/useSyncActiveTabSideEffects'
 import { CollapsedWorkspacePopover } from '@/components/agent/CollapsedWorkspacePopover'
@@ -296,10 +297,12 @@ interface HostAppsSidebarEntryProps {
 }
 
 function HostAppsSidebarEntry({ active, onClick }: HostAppsSidebarEntryProps): React.ReactElement {
+  const Icon = WORKSPACE_MODULES_VIEW.icon
+
   return (
     <button
       type="button"
-      aria-label="工作区模块"
+      aria-label={WORKSPACE_MODULES_VIEW.label}
       onClick={onClick}
       className={cn(
         'group w-full flex items-center justify-between px-3 py-2 rounded-md text-[13px] transition-colors duration-100 titlebar-no-drag',
@@ -310,9 +313,9 @@ function HostAppsSidebarEntry({ active, onClick }: HostAppsSidebarEntryProps): R
     >
       <span className="flex items-center gap-3 min-w-0">
         <span className={cn('flex-shrink-0 w-[18px] h-[18px]', active ? 'text-accent-foreground' : 'text-foreground/45')}>
-          <Monitor size={16} className="block" />
+          <Icon size={16} className="block" />
         </span>
-        <span className="truncate">工作区模块</span>
+        <span className="truncate">{WORKSPACE_MODULES_VIEW.label}</span>
       </span>
       <span
         className={cn(
@@ -1022,12 +1025,12 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
 
   /** 打开/关闭 Workspace 模块视图 */
   const handleOpenHostApps = React.useCallback((): void => {
-    if (activeView === 'host-apps') {
+    if (activeView === WORKSPACE_MODULES_VIEW.id) {
       setActiveView('conversations')
       return
     }
     setAutomationForm({ open: false, draft: null })
-    setActiveView('host-apps')
+    setActiveView(WORKSPACE_MODULES_VIEW.id)
   }, [activeView, setAutomationForm, setActiveView])
 
   /** 打开当前工作区的 MCP 管理页 */
@@ -2302,19 +2305,19 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
             <TooltipTrigger asChild>
               <button
                 type="button"
-                aria-label="工作区模块"
+                aria-label={WORKSPACE_MODULES_VIEW.label}
                 onClick={handleOpenHostApps}
                 className={cn(
                   'relative size-10 flex items-center justify-center rounded-[12px] transition-colors titlebar-no-drag border',
-                  activeView === 'host-apps'
+                  activeView === WORKSPACE_MODULES_VIEW.id
                     ? 'border-primary/80 bg-primary text-primary-foreground shadow-sm'
                     : 'border-border/45 bg-foreground/[0.025] text-foreground/45 hover:border-border/70 hover:bg-foreground/[0.045] hover:text-primary',
                 )}
               >
-                <Monitor size={16} />
+                <WORKSPACE_MODULES_VIEW.icon size={16} />
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">工作区模块</TooltipContent>
+            <TooltipContent side="right">{WORKSPACE_MODULES_VIEW.label}</TooltipContent>
           </Tooltip>
 
           {mode === 'agent' && (
@@ -2472,7 +2475,7 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
 
       <div className="px-3 pb-0.5">
         <HostAppsSidebarEntry
-          active={activeView === 'host-apps'}
+          active={activeView === WORKSPACE_MODULES_VIEW.id}
           onClick={handleOpenHostApps}
         />
       </div>
