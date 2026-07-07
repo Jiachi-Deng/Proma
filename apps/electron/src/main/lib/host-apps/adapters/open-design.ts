@@ -23,7 +23,7 @@ export const openDesignAdapter: HostAppAdapter = {
         '--no-env-file',
         '--json',
       ],
-      cwd: path.resolve(context.simulatorRoot, 'vendor/open-design'),
+      cwd: context.workspaceRoot,
       env,
       logPath: context.logPath,
     }

@@ -30,16 +30,22 @@ export class HostAppRuntimeManager {
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
   private readonly promaOrigin: string
+  private readonly registryOptions: HostAppRegistryOptions
 
-  constructor(private readonly options: HostAppRuntimeManagerOptions = {}) {
+  constructor(options: HostAppRuntimeManagerOptions = {}) {
     this.simulatorRoot = options.simulatorRoot ?? resolveSimulatorRoot(options.startDir)
     this.hostStateDir =
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
+    this.registryOptions = {
+      simulatorRoot: this.simulatorRoot,
+      manifests: options.manifests,
+      allowedWorkspaceRoots: options.allowedWorkspaceRoots,
+    }
   }
 
   list(): HostAppState[] {
-    const discoveredApps = listHostApps({ simulatorRoot: this.simulatorRoot })
+    const discoveredApps = listHostApps(this.registryOptions)
 
     for (const app of discoveredApps) {
       if (!this.apps.has(app.id)) {
@@ -54,7 +60,7 @@ export class HostAppRuntimeManager {
     const managed = this.apps.get(id)
     if (managed) return managed.state
 
-    const app = getHostApp(id, { simulatorRoot: this.simulatorRoot })
+    const app = getHostApp(id, this.registryOptions)
     if (app) this.apps.set(id, { state: app })
     return app
   }
@@ -257,6 +263,7 @@ export class HostAppRuntimeManager {
     return {
       manifest,
       simulatorRoot: this.simulatorRoot,
+      workspaceRoot: this.resolveWorkspaceRoot(manifest),
       hostStateDir: this.hostStateDir,
       promaOrigin: this.promaOrigin,
       projectDir,
@@ -372,7 +379,12 @@ export class HostAppRuntimeManager {
   }
 
   private resolveCwd(manifest: HostAppManifest): string {
-    return path.resolve(this.simulatorRoot, manifest.adapter.cwd ?? manifest.workspacePath)
+    if (!manifest.adapter.cwd) return this.resolveWorkspaceRoot(manifest)
+    return path.resolve(this.simulatorRoot, manifest.adapter.cwd)
+  }
+
+  private resolveWorkspaceRoot(manifest: HostAppManifest): string {
+    return path.resolve(this.simulatorRoot, manifest.workspacePath)
   }
 
   private logPathFor(manifest: HostAppManifest): string {

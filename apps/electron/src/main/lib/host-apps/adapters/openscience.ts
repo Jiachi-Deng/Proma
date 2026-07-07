@@ -1,4 +1,3 @@
-import path from 'node:path'
 import type { HostAppRuntimeInfo } from '@proma/shared'
 import { checkHttpHealth } from '../health'
 import { buildHostAppEnv } from '../security'
@@ -26,7 +25,7 @@ export const openScienceAdapter: HostAppAdapter = {
         '--cors',
         context.promaOrigin,
       ],
-      cwd: path.resolve(context.simulatorRoot, 'vendor/openscience'),
+      cwd: context.workspaceRoot,
       env,
       logPath: context.logPath,
     }

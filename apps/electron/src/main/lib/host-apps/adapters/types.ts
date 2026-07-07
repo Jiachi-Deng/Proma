@@ -4,6 +4,7 @@ import type { HostAppProcessSpec } from '../process'
 export interface HostAppAdapterContext {
   manifest: HostAppManifest
   simulatorRoot: string
+  workspaceRoot: string
   hostStateDir: string
   promaOrigin: string
   projectDir?: string

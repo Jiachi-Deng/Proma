@@ -6,18 +6,22 @@ import { DEFAULT_HOST_APP_MANIFESTS } from './manifests'
 export interface HostAppRegistryOptions {
   simulatorRoot?: string
   startDir?: string
+  manifests?: readonly HostAppManifest[]
+  allowedWorkspaceRoots?: readonly string[]
 }
 
 interface WorkspaceResolution {
-  status: 'ok' | 'missing' | 'outside-vendor'
+  status: 'ok' | 'missing' | 'outside-allowed-roots'
   absolutePath?: string
   error?: HostAppErrorInfo
 }
 
 export function listHostApps(options: HostAppRegistryOptions = {}): HostAppState[] {
   const simulatorRoot = options.simulatorRoot ?? resolveSimulatorRoot(options.startDir)
+  const manifests = options.manifests ?? DEFAULT_HOST_APP_MANIFESTS
+  const allowedWorkspaceRoots = resolveAllowedWorkspaceRoots(simulatorRoot, options.allowedWorkspaceRoots)
 
-  return DEFAULT_HOST_APP_MANIFESTS.map((manifest) => manifestToState(manifest, simulatorRoot))
+  return manifests.map((manifest) => manifestToState(manifest, simulatorRoot, allowedWorkspaceRoots))
 }
 
 export function getHostApp(id: HostAppId, options: HostAppRegistryOptions = {}): HostAppState | null {
@@ -44,8 +48,12 @@ export function resolveSimulatorRoot(startDir = process.cwd()): string {
   }
 }
 
-function manifestToState(manifest: HostAppManifest, simulatorRoot: string): HostAppState {
-  const workspace = resolveWorkspacePath(simulatorRoot, manifest.workspacePath)
+function manifestToState(
+  manifest: HostAppManifest,
+  simulatorRoot: string,
+  allowedWorkspaceRoots: readonly string[],
+): HostAppState {
+  const workspace = resolveWorkspacePath(simulatorRoot, manifest.workspacePath, allowedWorkspaceRoots)
 
   if (workspace.status === 'ok') {
     return {
@@ -66,16 +74,19 @@ function manifestToState(manifest: HostAppManifest, simulatorRoot: string): Host
   }
 }
 
-function resolveWorkspacePath(simulatorRoot: string, workspacePath: string): WorkspaceResolution {
-  const vendorRoot = path.resolve(simulatorRoot, 'vendor')
+function resolveWorkspacePath(
+  simulatorRoot: string,
+  workspacePath: string,
+  allowedWorkspaceRoots: readonly string[],
+): WorkspaceResolution {
   const absolutePath = path.resolve(simulatorRoot, workspacePath)
 
-  if (!isPathInside(absolutePath, vendorRoot)) {
+  if (!allowedWorkspaceRoots.some((root) => isPathInside(absolutePath, root))) {
     return {
-      status: 'outside-vendor',
+      status: 'outside-allowed-roots',
       error: {
-        code: 'HOST_APP_OUTSIDE_VENDOR',
-        message: `模块路径必须位于 vendor 目录内: ${workspacePath}`,
+        code: 'HOST_APP_OUTSIDE_WORKSPACE_ROOTS',
+        message: `模块路径必须位于允许的 workspace 根目录内: ${workspacePath}`,
       },
     }
   }
@@ -94,6 +105,17 @@ function resolveWorkspacePath(simulatorRoot: string, workspacePath: string): Wor
     status: 'ok',
     absolutePath,
   }
+}
+
+function resolveAllowedWorkspaceRoots(
+  simulatorRoot: string,
+  allowedWorkspaceRoots?: readonly string[],
+): string[] {
+  const roots = allowedWorkspaceRoots?.length
+    ? allowedWorkspaceRoots
+    : [path.resolve(simulatorRoot, 'vendor')]
+
+  return roots.map((root) => path.resolve(simulatorRoot, root))
 }
 
 function isPathInside(childPath: string, parentPath: string): boolean {
