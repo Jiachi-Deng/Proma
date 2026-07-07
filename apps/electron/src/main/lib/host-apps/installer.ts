@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import AdmZip from 'adm-zip'
-import type { HostAppManifest } from '@proma/shared'
+import type { HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
 
 export interface HostAppInstallPackageOptions {
@@ -15,6 +15,8 @@ export interface HostAppInstallPackageOptions {
   simulatorRoot: string
   hostStateDir: string
   allowedWorkspaceRoots?: readonly string[]
+  signal?: AbortSignal
+  onProgress?: (payload: HostAppInstallProgressPayload) => void
 }
 
 export interface HostAppInstallPackageResult {
@@ -29,6 +31,7 @@ const MAX_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
 export async function installHostAppPackage(
   options: HostAppInstallPackageOptions,
 ): Promise<HostAppInstallPackageResult> {
+  assertNotAborted(options.signal)
   const downloadUrl = options.manifest.installation?.downloadUrl
   if (!downloadUrl) throw new Error('模块缺少 downloadUrl')
 
@@ -50,7 +53,14 @@ export async function installHostAppPackage(
   const stagePath = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.installing-${Date.now()}`)
 
   try {
-    await downloadPackage(options.manifest, archivePath)
+    emitProgress(options, {
+      stage: 'downloading',
+      total: options.manifest.installation?.sizeBytes,
+      message: '正在下载模块包',
+    })
+    await downloadPackage(options, archivePath)
+    assertNotAborted(options.signal)
+    emitProgress(options, { stage: 'verifying', message: '正在校验模块包' })
     const sha256 = await computeSha256(archivePath)
     const expectedSha256 = options.manifest.installation?.sha256
     if (expectedSha256 && sha256.toLowerCase() !== expectedSha256.toLowerCase()) {
@@ -60,10 +70,14 @@ export async function installHostAppPackage(
       console.warn(`[Host Apps] ${options.manifest.id} manifest 未提供 sha256，跳过模块包校验`)
     }
 
+    assertNotAborted(options.signal)
+    emitProgress(options, { stage: 'extracting', message: '正在解压模块包' })
     mkdirSync(extractDir, { recursive: true })
     extractZipSafely(archivePath, extractDir)
     const payloadRoot = resolvePayloadRoot(extractDir)
     assertExpectedRootMarkers(payloadRoot, options.manifest.installation?.expectedRootMarkers)
+    assertNotAborted(options.signal)
+    emitProgress(options, { stage: 'installing', message: '正在安装模块' })
     await mkdir(path.dirname(targetPath), { recursive: true })
     renameWithRetry(payloadRoot, stagePath)
 
@@ -71,6 +85,7 @@ export async function installHostAppPackage(
       throw new Error(`模块目录已在安装过程中被创建，拒绝覆盖: ${targetPath}`)
     }
     renameWithRetry(stagePath, targetPath)
+    emitProgress(options, { stage: 'complete', message: '模块安装完成' })
     return { installedPath: targetPath, sha256 }
   } catch (error) {
     if (existsSync(stagePath)) {
@@ -123,14 +138,32 @@ function readUrlPathname(value: string): string {
   }
 }
 
-async function downloadPackage(manifest: HostAppManifest, filePath: string): Promise<void> {
+async function downloadPackage(
+  options: HostAppInstallPackageOptions,
+  filePath: string,
+): Promise<void> {
+  const manifest = options.manifest
   const urls = [manifest.installation?.downloadUrl, manifest.installation?.fallbackUrl]
     .filter((url): url is string => Boolean(url))
   let lastError: unknown = null
 
   for (const url of urls) {
     try {
-      await downloadToFile(url, filePath, manifest.installation?.sizeBytes)
+      assertNotAborted(options.signal)
+      await downloadToFile(
+        url,
+        filePath,
+        manifest.installation?.sizeBytes,
+        options.signal,
+        (downloaded, total) => {
+          emitProgress(options, {
+            stage: 'downloading',
+            downloaded,
+            total,
+            message: '正在下载模块包',
+          })
+        },
+      )
       return
     } catch (error) {
       lastError = error
@@ -145,11 +178,15 @@ async function downloadToFile(
   downloadUrl: string,
   filePath: string,
   expectedSizeBytes?: number,
+  signal?: AbortSignal,
+  onProgress?: (downloaded: number, total?: number) => void,
 ): Promise<void> {
+  assertNotAborted(signal)
   const parsed = new URL(downloadUrl)
   if (parsed.protocol === 'file:') {
     await copyFile(parsed, filePath)
     assertFileSize(filePath, expectedSizeBytes, MAX_ARCHIVE_BYTES)
+    onProgress?.(statSync(filePath).size, expectedSizeBytes ?? statSync(filePath).size)
     return
   }
 
@@ -157,7 +194,7 @@ async function downloadToFile(
     throw new Error(`模块包下载 URL 协议不支持: ${parsed.protocol}`)
   }
 
-  await downloadHttpToFile(parsed.toString(), filePath, MAX_REDIRECTS, expectedSizeBytes)
+  await downloadHttpToFile(parsed.toString(), filePath, MAX_REDIRECTS, expectedSizeBytes, signal, onProgress)
   assertFileSize(filePath, expectedSizeBytes, MAX_ARCHIVE_BYTES)
 }
 
@@ -166,47 +203,106 @@ function downloadHttpToFile(
   filePath: string,
   redirectsLeft: number,
   expectedSizeBytes?: number,
+  signal?: AbortSignal,
+  onProgress?: (downloaded: number, total?: number) => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    assertNotAborted(signal)
     const parsed = new URL(downloadUrl)
     const get = parsed.protocol === 'http:' ? httpGet : httpsGet
+    let settled = false
+    let responseStream: IncomingMessage | null = null
+    let fileStream: ReturnType<typeof createWriteStream> | null = null
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', abort)
+    }
+    const resolveOnce = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+    const rejectOnce = (error: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const abort = () => {
+      const error = new Error('模块安装已取消')
+      responseStream?.destroy(error)
+      fileStream?.destroy(error)
+      request.destroy(error)
+      rejectOnce(error)
+    }
 
     const request = get(downloadUrl, (response: IncomingMessage) => {
+      if (signal?.aborted) {
+        response.resume()
+        rejectOnce(new Error('模块安装已取消'))
+        return
+      }
+      responseStream = response
       const statusCode = response.statusCode ?? 0
       if (statusCode >= 300 && statusCode < 400 && response.headers.location) {
         response.resume()
         if (redirectsLeft <= 0) {
-          reject(new Error('模块包下载重定向次数过多'))
+          rejectOnce(new Error('模块包下载重定向次数过多'))
           return
         }
         const nextUrl = new URL(response.headers.location, parsed).toString()
-        downloadHttpToFile(nextUrl, filePath, redirectsLeft - 1, expectedSizeBytes).then(resolve, reject)
+        downloadHttpToFile(nextUrl, filePath, redirectsLeft - 1, expectedSizeBytes, signal, onProgress).then(resolveOnce, rejectOnce)
         return
       }
 
       if (statusCode < 200 || statusCode >= 300) {
         response.resume()
-        reject(new Error(`模块包下载失败: HTTP ${statusCode || '?'}`))
+        rejectOnce(new Error(`模块包下载失败: HTTP ${statusCode || '?'}`))
         return
       }
 
       const contentLength = Number(response.headers['content-length'] ?? 0)
       if (contentLength > MAX_ARCHIVE_BYTES) {
         response.resume()
-        reject(new Error('模块包过大'))
+        rejectOnce(new Error('模块包过大'))
         return
       }
       if (expectedSizeBytes && contentLength > 0 && contentLength !== expectedSizeBytes) {
         response.resume()
-        reject(new Error(`模块包大小不一致: expected ${expectedSizeBytes}, actual ${contentLength}`))
+        rejectOnce(new Error(`模块包大小不一致: expected ${expectedSizeBytes}, actual ${contentLength}`))
         return
       }
 
-      const fileStream = createWriteStream(filePath)
-      pipeline(response, fileStream).then(resolve, reject)
+      fileStream = createWriteStream(filePath)
+      const total = contentLength > 0 ? contentLength : expectedSizeBytes
+      let downloaded = 0
+      let lastEmit = 0
+
+      response.on('data', (chunk: Buffer) => {
+        downloaded += chunk.length
+        const now = Date.now()
+        if (now - lastEmit >= 250 || (total != null && downloaded >= total)) {
+          lastEmit = now
+          onProgress?.(downloaded, total)
+        }
+      })
+
+      pipeline(response, fileStream).then(
+        () => {
+          onProgress?.(downloaded, total)
+          resolveOnce()
+        },
+        (error) => {
+          rejectOnce(error)
+        },
+      )
     })
 
-    request.on('error', reject)
+    signal?.addEventListener('abort', abort, { once: true })
+    request.on('error', (error) => {
+      rejectOnce(error)
+    })
   })
 }
 
@@ -274,6 +370,20 @@ function assertFileSize(filePath: string, expectedSizeBytes: number | undefined,
   if (expectedSizeBytes && stats.size !== expectedSizeBytes) {
     throw new Error(`模块包大小不一致: expected ${expectedSizeBytes}, actual ${stats.size}`)
   }
+}
+
+function emitProgress(
+  options: HostAppInstallPackageOptions,
+  payload: Omit<HostAppInstallProgressPayload, 'id'>,
+): void {
+  options.onProgress?.({
+    id: options.manifest.id,
+    ...payload,
+  })
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('模块安装已取消')
 }
 
 function isPathInside(childPath: string, parentPath: string): boolean {

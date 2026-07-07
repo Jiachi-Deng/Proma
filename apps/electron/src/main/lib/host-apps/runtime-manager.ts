@@ -4,6 +4,7 @@ import type {
   HostAppActionResult,
   HostAppErrorInfo,
   HostAppId,
+  HostAppInstallProgressPayload,
   HostAppManifest,
   HostAppRuntimeInfo,
   HostAppState,
@@ -26,9 +27,13 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   promaOrigin?: string
 }
 
+export interface HostAppInstallOptions {
+  onProgress?: (payload: HostAppInstallProgressPayload) => void
+}
+
 export class HostAppRuntimeManager {
   private readonly apps = new Map<HostAppId, ManagedHostApp>()
-  private readonly installingApps = new Set<HostAppId>()
+  private readonly installControllers = new Map<HostAppId, AbortController>()
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
   private readonly promaOrigin: string
@@ -180,11 +185,11 @@ export class HostAppRuntimeManager {
     }
   }
 
-  async install(id: HostAppId): Promise<HostAppActionResult> {
+  async install(id: HostAppId, options: HostAppInstallOptions = {}): Promise<HostAppActionResult> {
     const current = this.get(id)
     if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
     if (current.installation?.state === 'available') return { ok: true, app: current }
-    if (this.installingApps.has(id)) {
+    if (this.installControllers.has(id)) {
       return {
         ok: false,
         app: current,
@@ -218,13 +223,16 @@ export class HostAppRuntimeManager {
     const manifest = current.manifest
     if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
 
+    const abortController = new AbortController()
     try {
-      this.installingApps.add(id)
+      this.installControllers.set(id, abortController)
       await installHostAppPackage({
         manifest,
         simulatorRoot: this.simulatorRoot,
         hostStateDir: this.hostStateDir,
         allowedWorkspaceRoots: this.registryOptions.allowedWorkspaceRoots,
+        signal: abortController.signal,
+        onProgress: options.onProgress,
       })
       this.apps.delete(id)
       const installedState = this.get(id)
@@ -237,11 +245,31 @@ export class HostAppRuntimeManager {
       }
       return { ok: true, app: installedState }
     } catch (error) {
+      if (abortController.signal.aborted) {
+        this.apps.delete(id)
+        const cancelledState = this.get(id) ?? current
+        return {
+          ok: false,
+          app: cancelledState,
+          error: {
+            code: 'HOST_APP_INSTALL_CANCELLED',
+            message: `模块安装已取消: ${manifest.name}`,
+          },
+        }
+      }
+
       const errorInfo = toHostAppError('HOST_APP_INSTALL_FAILED', `模块安装失败: ${manifest.name}`, error)
       return { ok: false, app: this.applyInstallError(id, current, errorInfo), error: errorInfo }
     } finally {
-      this.installingApps.delete(id)
+      this.installControllers.delete(id)
     }
+  }
+
+  cancelInstall(id: HostAppId): boolean {
+    const controller = this.installControllers.get(id)
+    if (!controller) return false
+    controller.abort()
+    return true
   }
 
   async stop(id: HostAppId): Promise<HostAppActionResult> {

@@ -43,9 +43,26 @@ export function registerHostAppIpc(runtimeManager: HostAppRuntimeManager): void 
 
   ipcMain.handle(
     HOST_APP_IPC_CHANNELS.INSTALL,
-    async (_, input: unknown): Promise<HostAppActionResult> => {
+    async (event, input: unknown): Promise<HostAppActionResult> => {
       const parsed = parseInstallInput(input)
-      return runtimeManager.install(parsed.id)
+      return runtimeManager.install(parsed.id, {
+        onProgress: (payload) => {
+          if (event.sender.isDestroyed()) return
+          try {
+            event.sender.send(HOST_APP_IPC_CHANNELS.INSTALL_PROGRESS, payload)
+          } catch (error) {
+            console.warn('[Host Apps] 安装进度事件发送失败', error)
+          }
+        },
+      })
+    },
+  )
+
+  ipcMain.handle(
+    HOST_APP_IPC_CHANNELS.INSTALL_CANCEL,
+    async (_, input: unknown): Promise<boolean> => {
+      const parsed = parseInstallInput(input)
+      return runtimeManager.cancelInstall(parsed.id)
     },
   )
 

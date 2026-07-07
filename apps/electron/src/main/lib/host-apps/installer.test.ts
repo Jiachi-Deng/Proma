@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -43,6 +44,27 @@ describe('host app installer', () => {
     expect(readFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), 'utf-8')).toContain('open-design')
   })
 
+  test('Given install progress callback When install package Then emits ordered stages', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+    })
+    const stages: string[] = []
+    const manifest = createManifest(pathToFileURL(archivePath).toString())
+
+    await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      onProgress: (payload) => {
+        if (stages[stages.length - 1] !== payload.stage) stages.push(payload.stage)
+      },
+    })
+
+    expect(stages).toEqual(['downloading', 'verifying', 'extracting', 'installing', 'complete'])
+  })
+
   test('Given zip entry escapes target When install package Then rejects the archive', async () => {
     const root = makeTempRoot()
     const archivePath = await createUnsafeZip(root)
@@ -79,6 +101,37 @@ describe('host app installer', () => {
     expect(result.app?.status).toBe('stopped')
     expect(result.app?.installation?.state).toBe('available')
     expect(manager.list()[0]?.installation?.state).toBe('available')
+  })
+
+  test('Given runtime manager install is cancelled When cancel install Then install resolves as cancelled', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+    })
+    const server = await startDelayedZipServer(readFileSync(archivePath))
+    const manifest = createManifest(server.url)
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [manifest],
+    })
+
+    try {
+      const installPromise = manager.install('open-design')
+      await sleep(50)
+
+      expect(manager.cancelInstall('open-design')).toBe(true)
+      const result = await installPromise
+
+      expect(result.ok).toBe(false)
+      expect(result.error?.code).toBe('HOST_APP_INSTALL_CANCELLED')
+      expect(result.app?.lastError?.code).not.toBe('HOST_APP_INSTALL_CANCELLED')
+      expect(manager.list()[0]?.installation?.state).toBe('not-installed')
+      expect(manager.list()[0]?.lastError?.code).not.toBe('HOST_APP_INSTALL_CANCELLED')
+    } finally {
+      await server.close()
+    }
   })
 
   test('Given required root marker is missing When install package Then rejects the archive', async () => {
@@ -125,6 +178,44 @@ async function createUnsafeZip(root: string): Promise<string> {
 
 function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+async function startDelayedZipServer(body: Buffer): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': body.length,
+    })
+    const timer = setTimeout(() => {
+      res.end(body)
+    }, 500)
+    res.on('close', () => clearTimeout(timer))
+  })
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => resolveListen())
+  })
+
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('测试服务器启动失败')
+
+  return {
+    url: `http://127.0.0.1:${address.port}/module.zip`,
+    close: () => closeServer(server),
+  }
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolveClose, rejectClose) => {
+    server.close((error) => {
+      if (error) rejectClose(error)
+      else resolveClose()
+    })
+  })
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
 }
 
 function createManifest(

@@ -12,6 +12,7 @@ import type {
   RuntimeStatus,
   HostAppActionResult,
   HostAppId,
+  HostAppInstallProgressPayload,
   HostAppListResult,
   HostAppStartInput,
   HostAppState,
@@ -185,6 +186,10 @@ export interface ElectronAPI {
   getHostApp: (id: HostAppId) => Promise<HostAppState | null>
   /** 安装尚未下载的 workspace 模块 */
   installHostApp: (id: HostAppId) => Promise<HostAppActionResult>
+  /** 取消正在安装的 workspace 模块 */
+  cancelHostAppInstall: (id: HostAppId) => Promise<boolean>
+  /** 订阅 workspace 模块安装进度 */
+  onHostAppInstallProgress: (callback: (payload: HostAppInstallProgressPayload) => void) => () => void
   /** 启动外部 workspace 模块 */
   startHostApp: (input: HostAppStartInput) => Promise<HostAppActionResult>
   /** 停止外部 workspace 模块 */
@@ -1129,6 +1134,16 @@ const electronAPI: ElectronAPI = {
 
   installHostApp: (id: HostAppId) => {
     return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.INSTALL, { id }) as Promise<HostAppActionResult>
+  },
+
+  cancelHostAppInstall: (id: HostAppId) => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.INSTALL_CANCEL, { id }) as Promise<boolean>
+  },
+
+  onHostAppInstallProgress: (callback: (payload: HostAppInstallProgressPayload) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: HostAppInstallProgressPayload) => callback(payload)
+    ipcRenderer.on(HOST_APP_IPC_CHANNELS.INSTALL_PROGRESS, listener)
+    return () => ipcRenderer.off(HOST_APP_IPC_CHANNELS.INSTALL_PROGRESS, listener)
   },
 
   startHostApp: (input: HostAppStartInput) => {

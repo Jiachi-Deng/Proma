@@ -11,6 +11,8 @@ export const HOST_APP_IPC_CHANNELS = {
   LIST: 'host-app:list',
   GET: 'host-app:get',
   INSTALL: 'host-app:install',
+  INSTALL_CANCEL: 'host-app:install-cancel',
+  INSTALL_PROGRESS: 'host-app:install-progress',
   START: 'host-app:start',
   STOP: 'host-app:stop',
   STOP_ALL: 'host-app:stop-all',
@@ -198,6 +200,21 @@ export interface HostAppActionResult {
 
 export interface HostAppListResult {
   apps: HostAppState[]
+}
+
+export type HostAppInstallStage =
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'installing'
+  | 'complete'
+
+export interface HostAppInstallProgressPayload {
+  id: HostAppId
+  stage: HostAppInstallStage
+  downloaded?: number
+  total?: number
+  message?: string
 }
 
 export interface HostAppStartInput {
