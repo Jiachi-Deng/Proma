@@ -13,6 +13,7 @@ import { checkHttpHealth } from './health'
 import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec } from './process'
 import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
+import { checkHostAppRequirements } from './requirements'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -69,6 +70,23 @@ export class HostAppRuntimeManager {
     if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
     if (!manifest.adapter.command) {
       return this.errorResult(id, 'HOST_APP_COMMAND_MISSING', `模块缺少启动命令: ${id}`)
+    }
+
+    const requirementError = await checkHostAppRequirements(manifest, {
+      cwd: this.resolveCwd(manifest),
+      env: this.buildEnv(manifest),
+    })
+    if (requirementError) {
+      const failedState = this.updateState(id, {
+        ...current,
+        status: 'error',
+        lastError: requirementError,
+        runtime: {
+          ...current.runtime,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return { ok: false, app: failedState, error: requirementError }
     }
 
     const startingState = this.updateState(id, {

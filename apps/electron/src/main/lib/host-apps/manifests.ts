@@ -93,6 +93,19 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
       restartPolicy: 'manual',
       shutdown: 'host-managed',
     },
+    requirements: {
+      runtimes: [
+        {
+          name: 'Node.js',
+          command: 'node',
+          versionArgs: ['--version'],
+          minVersion: '24.0.0',
+          maxVersionExclusive: '25.0.0',
+          installHint:
+            'OpenDesign source-dev profile requires Node.js 24.x. Use a Node 24 runtime or package OpenDesign with its own runtime before starting this module.',
+        },
+      ],
+    },
     health: {
       type: 'reported-url',
       timeoutMs: 30000,

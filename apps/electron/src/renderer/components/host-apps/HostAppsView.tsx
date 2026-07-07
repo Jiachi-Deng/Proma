@@ -297,6 +297,7 @@ function HostAppPreview({
 }): React.ReactElement {
   const running = app.status === 'running' || app.status === 'active'
   const isNativeHost = app.manifest?.kind === 'host'
+  const errorDetails = app.lastError?.details
 
   if (isNativeHost) {
     return (
@@ -319,6 +320,11 @@ function HostAppPreview({
           <div className="mt-1 text-[13px] text-foreground/45">
             {app.lastError?.message ?? STATUS_LABEL[app.status]}
           </div>
+          {errorDetails && (
+            <div className="mt-2 max-w-sm whitespace-pre-line text-[12px] leading-5 text-foreground/40">
+              {errorDetails}
+            </div>
+          )}
           <button
             type="button"
             disabled={busy || app.status === 'missing'}

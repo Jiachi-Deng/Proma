@@ -103,6 +103,19 @@ export interface HostAppHealthManifest {
   urlTemplate?: string
 }
 
+export interface HostAppRuntimeRequirement {
+  name: string
+  command: string
+  versionArgs?: string[]
+  minVersion?: string
+  maxVersionExclusive?: string
+  installHint?: string
+}
+
+export interface HostAppRequirementsManifest {
+  runtimes?: HostAppRuntimeRequirement[]
+}
+
 export interface HostAppManifestMetadata {
   notes?: string
 }
@@ -117,6 +130,7 @@ export interface HostAppManifest {
   ui: HostAppUiManifest
   permissions: HostAppPermissionManifest
   lifecycle: HostAppLifecycleManifest
+  requirements?: HostAppRequirementsManifest
   health?: HostAppHealthManifest
   metadata?: HostAppManifestMetadata
 }
