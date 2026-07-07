@@ -183,6 +183,8 @@ export interface ElectronAPI {
   listHostApps: () => Promise<HostAppListResult>
   /** 获取单个 workspace 模块状态 */
   getHostApp: (id: HostAppId) => Promise<HostAppState | null>
+  /** 安装尚未下载的 workspace 模块 */
+  installHostApp: (id: HostAppId) => Promise<HostAppActionResult>
   /** 启动外部 workspace 模块 */
   startHostApp: (input: HostAppStartInput) => Promise<HostAppActionResult>
   /** 停止外部 workspace 模块 */
@@ -1123,6 +1125,10 @@ const electronAPI: ElectronAPI = {
 
   getHostApp: (id: HostAppId) => {
     return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.GET, id) as Promise<HostAppState | null>
+  },
+
+  installHostApp: (id: HostAppId) => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.INSTALL, { id }) as Promise<HostAppActionResult>
   },
 
   startHostApp: (input: HostAppStartInput) => {

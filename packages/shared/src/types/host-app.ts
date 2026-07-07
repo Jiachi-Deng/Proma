@@ -10,6 +10,7 @@ export type HostAppId = 'proma' | 'open-design' | 'openscience'
 export const HOST_APP_IPC_CHANNELS = {
   LIST: 'host-app:list',
   GET: 'host-app:get',
+  INSTALL: 'host-app:install',
   START: 'host-app:start',
   STOP: 'host-app:stop',
   STOP_ALL: 'host-app:stop-all',
@@ -197,6 +198,10 @@ export interface HostAppListResult {
 export interface HostAppStartInput {
   id: HostAppId
   projectDir?: string
+}
+
+export interface HostAppInstallInput {
+  id: HostAppId
 }
 
 export interface HostAppStopInput {

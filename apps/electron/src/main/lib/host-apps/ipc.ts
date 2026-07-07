@@ -3,6 +3,7 @@ import {
   HOST_APP_IPC_CHANNELS,
   type HostAppActionResult,
   type HostAppId,
+  type HostAppInstallInput,
   type HostAppListResult,
   type HostAppStartInput,
   type HostAppState,
@@ -41,6 +42,14 @@ export function registerHostAppIpc(runtimeManager: HostAppRuntimeManager): void 
   )
 
   ipcMain.handle(
+    HOST_APP_IPC_CHANNELS.INSTALL,
+    async (_, input: unknown): Promise<HostAppActionResult> => {
+      const parsed = parseInstallInput(input)
+      return runtimeManager.install(parsed.id)
+    },
+  )
+
+  ipcMain.handle(
     HOST_APP_IPC_CHANNELS.STOP,
     async (_, input: unknown): Promise<HostAppActionResult> => {
       const parsed = parseStopInput(input)
@@ -74,6 +83,11 @@ function parseStartInput(input: unknown): HostAppStartInput {
   }
 
   return { id, projectDir }
+}
+
+function parseInstallInput(input: unknown): HostAppInstallInput {
+  if (!isRecord(input)) throw new Error('安装 Host App 需要传入对象参数')
+  return { id: parseHostAppId(input.id) }
 }
 
 function parseStopInput(input: unknown): HostAppStopInput {

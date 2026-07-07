@@ -178,6 +178,39 @@ export class HostAppRuntimeManager {
     }
   }
 
+  async install(id: HostAppId): Promise<HostAppActionResult> {
+    const current = this.get(id)
+    if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    if (current.installation?.state === 'available') return { ok: true, app: current }
+
+    const installation = current.installation
+    if (!installation || installation.source !== 'downloadable') {
+      const error: HostAppErrorInfo = {
+        code: 'HOST_APP_INSTALL_UNSUPPORTED',
+        message: `模块不支持由 Host 自动安装: ${current.manifest?.name ?? id}`,
+        details: installation?.message,
+      }
+      return { ok: false, app: this.applyInstallError(id, current, error), error }
+    }
+
+    const downloadUrl = current.manifest?.installation?.downloadUrl
+    if (!downloadUrl) {
+      const error: HostAppErrorInfo = {
+        code: 'HOST_APP_DOWNLOAD_URL_MISSING',
+        message: `模块缺少下载地址: ${current.manifest?.name ?? id}`,
+        details: '当前只打通安装动作和状态刷新边界，真实下载需要 manifest 提供 downloadUrl 和后续包格式规范。',
+      }
+      return { ok: false, app: this.applyInstallError(id, current, error), error }
+    }
+
+    const error: HostAppErrorInfo = {
+      code: 'HOST_APP_INSTALL_NOT_IMPLEMENTED',
+      message: `模块安装器尚未实现: ${current.manifest?.name ?? id}`,
+      details: `已声明下载地址，但当前还没有接入模块包下载/校验/解压流程: ${downloadUrl}`,
+    }
+    return { ok: false, app: this.applyInstallError(id, current, error), error }
+  }
+
   async stop(id: HostAppId): Promise<HostAppActionResult> {
     const managed = this.apps.get(id)
     const state = managed?.state ?? this.get(id)
@@ -268,6 +301,21 @@ export class HostAppRuntimeManager {
     const existing = this.apps.get(id)
     this.apps.set(id, { ...existing, state })
     return state
+  }
+
+  private applyInstallError(
+    id: HostAppId,
+    current: HostAppState,
+    error: HostAppErrorInfo,
+  ): HostAppState {
+    return this.updateState(id, {
+      ...current,
+      lastError: error,
+      runtime: {
+        ...current.runtime,
+        updatedAt: new Date().toISOString(),
+      },
+    })
   }
 
   private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {

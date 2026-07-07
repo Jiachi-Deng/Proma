@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   ExternalLink,
   Loader2,
   Monitor,
@@ -11,7 +12,7 @@ import {
   Square,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { HostAppId, HostAppState, HostAppStatus } from '@proma/shared'
+import type { HostAppActionResult, HostAppErrorInfo, HostAppId, HostAppState, HostAppStatus } from '@proma/shared'
 
 const STATUS_LABEL: Record<HostAppStatus, string> = {
   missing: '缺失',
@@ -38,6 +39,10 @@ const STATUS_CLASS: Record<HostAppStatus, string> = {
 }
 
 const BUSY_STATUSES = new Set<HostAppStatus>(['starting', 'stopping'])
+
+type ElectronApiWithHostAppInstaller = typeof window.electronAPI & {
+  installHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
+}
 
 export function HostAppsView(): React.ReactElement {
   const [apps, setApps] = React.useState<HostAppState[]>([])
@@ -115,6 +120,52 @@ export function HostAppsView(): React.ReactElement {
     }
   }, [refresh])
 
+  const handleInstall = React.useCallback(async (appId: HostAppId) => {
+    const installHostApp = getInstallHostAppApi()
+    if (!installHostApp) {
+      const errorInfo: HostAppErrorInfo = {
+        code: 'HOST_APP_INSTALL_API_MISSING',
+        message: '安装接口尚未接入',
+        details: '需要 main/preload 暴露 window.electronAPI.installHostApp(id)。',
+      }
+      toast.error(errorInfo.message, { description: errorInfo.details })
+      setApps((prev) => setHostAppError(prev, appId, errorInfo))
+      return
+    }
+
+    setBusyId(appId)
+    try {
+      const result = await installHostApp(appId)
+      if (!result.ok) {
+        const errorInfo = result.error ?? {
+          code: 'HOST_APP_INSTALL_FAILED',
+          message: '安装失败',
+        }
+        toast.error(errorInfo.message, { description: errorInfo.details })
+        if (result.app) {
+          setApps((prev) => upsertHostApp(prev, result.app!))
+        } else {
+          setApps((prev) => setHostAppError(prev, appId, errorInfo))
+        }
+        return
+      }
+
+      if (result.app) {
+        setApps((prev) => upsertHostApp(prev, result.app!))
+        setSelectedId(result.app.id)
+      } else {
+        await refresh()
+      }
+      toast.success('已安装')
+    } catch (err) {
+      const errorInfo = toHostAppError('HOST_APP_INSTALL_FAILED', '安装失败', err)
+      toast.error(errorInfo.message, { description: errorInfo.details })
+      setApps((prev) => setHostAppError(prev, appId, errorInfo))
+    } finally {
+      setBusyId(null)
+    }
+  }, [refresh])
+
   const handleOpenExternal = React.useCallback((url: string) => {
     void window.electronAPI.openExternal(url)
   }, [])
@@ -163,6 +214,7 @@ export function HostAppsView(): React.ReactElement {
                     onSelect={() => setSelectedId(app.id)}
                     onStart={() => void handleStart(app.id)}
                     onStop={() => void handleStop(app.id)}
+                    onInstall={() => void handleInstall(app.id)}
                   />
                 ))}
               </div>
@@ -174,6 +226,7 @@ export function HostAppsView(): React.ReactElement {
                   app={selectedApp}
                   url={selectedUrl}
                   onStart={() => void handleStart(selectedApp.id)}
+                  onInstall={() => void handleInstall(selectedApp.id)}
                   onOpenExternal={selectedUrl ? () => handleOpenExternal(selectedUrl) : undefined}
                   busy={busyId === selectedApp.id || BUSY_STATUSES.has(selectedApp.status)}
                 />
@@ -197,6 +250,7 @@ function HostAppCard({
   onSelect,
   onStart,
   onStop,
+  onInstall,
 }: {
   app: HostAppState
   active: boolean
@@ -204,9 +258,11 @@ function HostAppCard({
   onSelect: () => void
   onStart: () => void
   onStop: () => void
+  onInstall: () => void
 }): React.ReactElement {
   const url = getHostAppUrl(app)
   const canStart = app.manifest?.kind !== 'host' && app.status !== 'missing' && app.installation?.state !== 'not-installed'
+  const canInstall = canInstallHostApp(app)
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
 
@@ -267,6 +323,19 @@ function HostAppCard({
             {busy ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
             <span>停止</span>
           </button>
+        ) : canInstall ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(event) => {
+              event.stopPropagation()
+              onInstall()
+            }}
+            className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
+          >
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            <span>{busy ? '安装中' : '安装'}</span>
+          </button>
         ) : (
           <button
             type="button"
@@ -291,18 +360,21 @@ function HostAppPreview({
   url,
   busy,
   onStart,
+  onInstall,
   onOpenExternal,
 }: {
   app: HostAppState
   url: string | null
   busy: boolean
   onStart: () => void
+  onInstall: () => void
   onOpenExternal?: () => void
 }): React.ReactElement {
   const running = app.status === 'running' || app.status === 'active'
   const isNativeHost = app.manifest?.kind === 'host'
   const errorDetails = app.lastError?.details ?? app.installation?.message
   const notInstalled = app.installation?.state === 'not-installed'
+  const canInstall = canInstallHostApp(app)
 
   if (isNativeHost) {
     return (
@@ -332,12 +404,18 @@ function HostAppPreview({
           )}
           <button
             type="button"
-            disabled={busy || app.status === 'missing' || notInstalled}
-            onClick={onStart}
+            disabled={busy || (!canInstall && (app.status === 'missing' || notInstalled))}
+            onClick={canInstall ? onInstall : onStart}
             className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
           >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-            <span>{notInstalled ? '等待安装' : '启动'}</span>
+            {busy ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : canInstall ? (
+              <Download size={14} />
+            ) : (
+              <Play size={14} />
+            )}
+            <span>{canInstall ? (busy ? '安装中' : '安装') : notInstalled ? '等待安装' : '启动'}</span>
           </button>
         </div>
       </div>
@@ -404,6 +482,42 @@ function getInstallLabel(app: HostAppState): string | null {
 
   if (installation.state === 'not-installed') return '未安装'
   return '安装状态异常'
+}
+
+function canInstallHostApp(app: HostAppState): boolean {
+  return (
+    app.installation?.state === 'not-installed' &&
+    app.installation.source === 'downloadable' &&
+    (app.installation.action == null || app.installation.action === 'download')
+  )
+}
+
+function getInstallHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult>) | null {
+  const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
+  return typeof electronAPI.installHostApp === 'function' ? electronAPI.installHostApp.bind(electronAPI) : null
+}
+
+function setHostAppError(apps: HostAppState[], appId: HostAppId, error: HostAppErrorInfo): HostAppState[] {
+  return apps.map((app) => (app.id === appId ? { ...app, status: 'error', lastError: error } : app))
+}
+
+function toHostAppError(code: string, fallbackMessage: string, error: unknown): HostAppErrorInfo {
+  if (error instanceof Error) {
+    return {
+      code,
+      message: error.message || fallbackMessage,
+    }
+  }
+  if (typeof error === 'string') {
+    return {
+      code,
+      message: error,
+    }
+  }
+  return {
+    code,
+    message: fallbackMessage,
+  }
 }
 
 function upsertHostApp(apps: HostAppState[], app: HostAppState): HostAppState[] {
