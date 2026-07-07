@@ -19,6 +19,7 @@ const electronBinary = String(require('electron'))
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
+const smokeUserData = resolve(smokeHome, 'user-data')
 const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
@@ -32,10 +33,16 @@ try {
   await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
 
   console.log(`[smoke:host-apps] starting Electron with CDP on ${cdpPort}`)
-  electronProcess = startProcess(electronBinary, [`--remote-debugging-port=${cdpPort}`, '.'], {
+  const electronArgs = [
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+    `--remote-debugging-port=${cdpPort}`,
+    '.',
+  ]
+  electronProcess = startProcess(electronBinary, electronArgs, {
     ...process.env,
     HOME: smokeHome,
     PROMA_DEV: '1',
+    PROMA_DEV_USER_DATA: smokeUserData,
   })
 
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
@@ -94,7 +101,7 @@ async function waitForHttp(
   while (Date.now() < deadline) {
     if (didExit()) throw new Error(`${label} exited before becoming ready`)
     try {
-      const response = await fetch(url)
+      const response = await fetchWithTimeout(url, 2000)
       if (response.ok) return
     } catch {
       // not ready yet
@@ -113,7 +120,7 @@ async function waitForPromaTarget(
   while (Date.now() < deadline) {
     if (didExit()) throw new Error('Electron exited before exposing a Proma renderer target')
     try {
-      const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json()) as Array<{
+      const targets = await fetchWithTimeout(`http://127.0.0.1:${port}/json/list`, 2000).then((response) => response.json()) as Array<{
         type: string
         url: string
         webSocketDebuggerUrl?: string
@@ -250,6 +257,16 @@ function canListen(port: number): Promise<boolean> {
     })
     server.listen(port, '127.0.0.1')
   })
+}
+
+async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 async function stopProcess(child?: ChildProcessWithoutNullStreams): Promise<void> {
