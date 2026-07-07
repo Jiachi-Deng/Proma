@@ -4,7 +4,9 @@
  *
  * This intentionally does not click any external workspace "start" button. It
  * only verifies that the sidebar route renders and that the preload IPC bridge
- * can list Proma/OpenDesign/OpenScience.
+ * can list and select Proma/OpenDesign/OpenScience.
+ *
+ * Pass --keep-open for manual inspection after the automated checks finish.
  */
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -16,6 +18,7 @@ import net from 'node:net'
 const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
+const keepOpen = process.argv.includes('--keep-open')
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
@@ -50,6 +53,10 @@ try {
 
   console.log(`[smoke:host-apps] ${result.list}`)
   console.log('[smoke:host-apps] ok')
+  if (keepOpen && electronProcess && !isExited(electronProcess)) {
+    console.log('[smoke:host-apps] keeping Electron open for manual inspection; close the window to stop Vite')
+    await waitUntilExit(electronProcess)
+  }
 } catch (error) {
   console.error(`[smoke:host-apps] failed: ${error instanceof Error ? error.message : String(error)}`)
   printTail('vite', viteProcess)
@@ -224,6 +231,9 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
     true,
   ) as string
 
+  await selectHostAppCard(evaluate, 'open-design')
+  await selectHostAppCard(evaluate, 'openscience')
+
   await closeWebSocket(ws)
 
   if (!view.hasTitle || !view.hasProma || !view.hasOpenDesign || !view.hasOpenScience) {
@@ -234,6 +244,24 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
   }
 
   return { list }
+}
+
+async function selectHostAppCard(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: string,
+): Promise<void> {
+  const selector = `[data-host-app-card="${appId}"]`
+  const selected = await evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(selector)})
+    if (!card) return 'missing'
+    card.click()
+    return card.getAttribute('aria-pressed')
+  })()`)
+  if (selected === 'missing') throw new Error(`Host App card was not found: ${appId}`)
+
+  await sleep(300)
+  const active = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')`)
+  if (active !== 'true') throw new Error(`Host App card did not become active: ${appId}`)
 }
 
 async function assertPortFree(port: number, label: string): Promise<void> {
@@ -324,6 +352,13 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): 
       resolveExit(true)
     }
     child.once('exit', onExit)
+  })
+}
+
+function waitUntilExit(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (isExited(child)) return Promise.resolve()
+  return new Promise((resolveExit) => {
+    child.once('exit', () => resolveExit())
   })
 }
 

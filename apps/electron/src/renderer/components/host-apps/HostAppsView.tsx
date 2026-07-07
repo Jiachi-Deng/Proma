@@ -212,6 +212,9 @@ function HostAppCard({
   return (
     <div
       role="button"
+      aria-label={`${app.manifest?.name ?? app.id} 模块`}
+      aria-pressed={active}
+      data-host-app-card={app.id}
       tabIndex={0}
       onClick={onSelect}
       onKeyDown={(event) => {

@@ -24,6 +24,7 @@
     "build:cli": "bun run scripts/build-cli.ts",
     "build": "bun run build:main && bun run build:preload && bun run build:renderer && bun run build:cli && bun run build:resources",
     "smoke:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts",
+    "preview:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --keep-open",
     "start": "bun run build && bunx electron .",
     "typecheck": "tsc --noEmit",
     "generate:icons": "cd resources && ./generate-icons.sh",
