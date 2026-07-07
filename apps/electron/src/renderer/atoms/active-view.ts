@@ -5,11 +5,12 @@
  * - conversations: 对话视图（Chat/Agent 模式内容）
  * - automations: 定时任务列表视图
  * - agent-skills: Agent 技能（Skills/MCP）全屏管理视图
+ * - host-apps: 外部 workspace 模块管理视图
  */
 
 import { atom } from 'jotai'
 
-export type ActiveView = 'conversations' | 'automations' | 'agent-skills'
+export type ActiveView = 'conversations' | 'automations' | 'agent-skills' | 'host-apps'
 export type AgentSkillsCapabilityTab = 'skills' | 'mcp' | 'memory'
 
 /** 当前活跃视图（不持久化，每次启动默认显示对话） */

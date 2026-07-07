@@ -1,0 +1,172 @@
+/**
+ * Proma-as-Host Phase 1 的外部 workspace 契约。
+ *
+ * 这些类型只描述 Host 发现、启动、停止和展示外部 workspace 所需的
+ * 最小稳定边界，不代表最终插件市场或强沙箱协议。
+ */
+
+export type HostAppId = 'proma' | 'open-design' | 'openscience'
+
+export const HOST_APP_IPC_CHANNELS = {
+  LIST: 'host-app:list',
+  GET: 'host-app:get',
+  START: 'host-app:start',
+  STOP: 'host-app:stop',
+  STOP_ALL: 'host-app:stop-all',
+} as const
+
+export type HostAppIpcChannel =
+  (typeof HOST_APP_IPC_CHANNELS)[keyof typeof HOST_APP_IPC_CHANNELS]
+
+export type HostAppKind = 'host' | 'external-workspace'
+
+export type HostAppAdapterType = 'native-host' | 'open-design-sidecars' | 'openscience-cli'
+
+export type HostAppPackageManager = 'bun' | 'pnpm' | 'node'
+
+export type HostAppUiMode = 'native-host' | 'embedded-localhost'
+
+export type HostAppStatus =
+  | 'missing'
+  | 'discovered'
+  | 'registered'
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'active'
+  | 'stopping'
+  | 'error'
+
+export type HostAppRestartPolicy = 'app-managed' | 'manual' | 'on-failure' | 'never'
+
+export type HostAppShutdownPolicy = 'app-managed' | 'host-managed' | 'manual'
+
+export type HostAppExternalNetworkPolicy = 'deny' | 'ask' | 'allow'
+
+export type HostAppSecretPolicy = 'host-only' | 'none' | 'ask'
+
+export type HostAppProcessPolicy = 'host-only' | 'deny'
+
+export type HostAppHealthCheckType = 'none' | 'http' | 'reported-url'
+
+export interface HostAppAdapterManifest {
+  type: HostAppAdapterType
+  packageManager?: HostAppPackageManager
+  profile?: string
+  cwd?: string
+  command?: string
+  args?: string[]
+}
+
+export interface HostAppUiManifest {
+  mode: HostAppUiMode
+  route: string
+  title: string
+  urlTemplate?: string
+}
+
+export interface HostAppFilesystemPermission {
+  read: string[]
+  write: string[]
+}
+
+export interface HostAppNetworkPermission {
+  loopback: boolean
+  external: HostAppExternalNetworkPolicy
+}
+
+export interface HostAppProcessPermission {
+  spawn: HostAppProcessPolicy
+}
+
+export interface HostAppApiPermission {
+  allowedMethods: string[]
+}
+
+export interface HostAppPermissionManifest {
+  filesystem: HostAppFilesystemPermission
+  network: HostAppNetworkPermission
+  secrets: HostAppSecretPolicy
+  process: HostAppProcessPermission
+  hostApi: HostAppApiPermission
+}
+
+export interface HostAppLifecycleManifest {
+  autostart: boolean
+  restartPolicy: HostAppRestartPolicy
+  shutdown: HostAppShutdownPolicy
+}
+
+export interface HostAppHealthManifest {
+  type: HostAppHealthCheckType
+  timeoutMs: number
+  urlTemplate?: string
+}
+
+export interface HostAppManifestMetadata {
+  notes?: string
+}
+
+export interface HostAppManifest {
+  schemaVersion: 'module-manifest-v0'
+  id: HostAppId
+  name: string
+  kind: HostAppKind
+  workspacePath: string
+  adapter: HostAppAdapterManifest
+  ui: HostAppUiManifest
+  permissions: HostAppPermissionManifest
+  lifecycle: HostAppLifecycleManifest
+  health?: HostAppHealthManifest
+  metadata?: HostAppManifestMetadata
+}
+
+export interface HostAppRuntimeInfo {
+  pid?: number
+  url?: string
+  daemonUrl?: string
+  webUrl?: string
+  port?: number
+  logPath?: string
+  startedAt?: string
+  updatedAt?: string
+  exitedAt?: string
+  exitCode?: number
+}
+
+export interface HostAppErrorInfo {
+  code: string
+  message: string
+  details?: string
+}
+
+export interface HostAppState {
+  id: HostAppId
+  status: HostAppStatus
+  manifest?: HostAppManifest
+  runtime?: HostAppRuntimeInfo
+  lastError?: HostAppErrorInfo
+}
+
+export interface HostAppActionResult {
+  ok: boolean
+  app?: HostAppState
+  error?: HostAppErrorInfo
+}
+
+export interface HostAppListResult {
+  apps: HostAppState[]
+}
+
+export interface HostAppStartInput {
+  id: HostAppId
+  projectDir?: string
+}
+
+export interface HostAppStopInput {
+  id: HostAppId
+}
+
+export interface HostAppOpenInput {
+  id: HostAppId
+}

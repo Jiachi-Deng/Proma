@@ -89,6 +89,7 @@ import { upgradeDefaultSkillsInWorkspaces } from './lib/agent-workspace-manager'
 import { stopAllAgents, killOrphanedClaudeSubprocesses } from './lib/agent-service'
 import { markRunningDelegationsAsInterrupted } from './lib/agent-session-manager'
 import { stopAllGenerations } from './lib/chat-service'
+import { stopAllHostApps } from './lib/host-apps/ipc'
 import { initAutoUpdater, cleanupUpdater } from './lib/updater/auto-updater'
 import { startWorkspaceWatcher, stopWorkspaceWatcher } from './lib/workspace-watcher'
 import { startChatToolsWatcher, stopChatToolsWatcher } from './lib/chat-tools-watcher'
@@ -350,6 +351,7 @@ function createWindow(): void {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
     },
     ...titleBarOptions,
   })
@@ -644,11 +646,31 @@ app.on('window-all-closed', () => {
   }
 })
 
-app.on('before-quit', () => {
+let quitCleanupStarted = false
+let quitCleanupComplete = false
+
+app.on('before-quit', (event) => {
+  if (quitCleanupComplete) return
+  event.preventDefault()
+  if (quitCleanupStarted) return
+
+  quitCleanupStarted = true
+  void runBeforeQuitCleanup().finally(() => {
+    quitCleanupComplete = true
+    app.quit()
+  })
+})
+
+async function runBeforeQuitCleanup(): Promise<void> {
   // 标记正在退出，让 close 事件不再阻止关闭
   setQuitting()
 
-  // 中止所有活跃的 Agent 和 Chat 子进程
+  // 中止所有活跃的 Host App、Agent 和 Chat 子进程
+  try {
+    await stopAllHostApps()
+  } catch (error) {
+    console.error('[Host Apps] 退出清理失败:', error)
+  }
   stopAllAgents()
   stopAllGenerations()
   // 最后兜底：扫描并强杀所有孤儿 claude-agent-sdk 子进程（Issue #357）
@@ -674,4 +696,4 @@ app.on('before-quit', () => {
   destroyVoiceDictationWindow()
   // Clean up system tray before quitting
   destroyTray()
-})
+}

@@ -1,0 +1,170 @@
+import type { HostAppManifest } from '@proma/shared'
+
+export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
+  {
+    schemaVersion: 'module-manifest-v0',
+    id: 'proma',
+    name: 'Proma',
+    kind: 'host',
+    workspacePath: 'vendor/Proma',
+    adapter: {
+      type: 'native-host',
+      packageManager: 'bun',
+      profile: 'electron-host',
+    },
+    ui: {
+      mode: 'native-host',
+      route: '/',
+      title: 'Proma',
+    },
+    permissions: {
+      filesystem: {
+        read: ['vendor/Proma', '~/.proma'],
+        write: ['~/.proma'],
+      },
+      network: {
+        loopback: true,
+        external: 'ask',
+      },
+      secrets: 'host-only',
+      process: {
+        spawn: 'host-only',
+      },
+      hostApi: {
+        allowedMethods: ['*'],
+      },
+    },
+    lifecycle: {
+      autostart: true,
+      restartPolicy: 'app-managed',
+      shutdown: 'app-managed',
+    },
+  },
+  {
+    schemaVersion: 'module-manifest-v0',
+    id: 'open-design',
+    name: 'OpenDesign',
+    kind: 'external-workspace',
+    workspacePath: 'vendor/open-design',
+    adapter: {
+      type: 'open-design-sidecars',
+      packageManager: 'pnpm',
+      profile: 'source-dev',
+      cwd: 'vendor/open-design',
+      command: 'corepack',
+      args: [
+        'pnpm',
+        'tools-dev',
+        'run',
+        'web',
+        '--namespace',
+        'simulator-open-design',
+        '--tools-dev-root',
+        '${hostStateDir}/open-design/runtime',
+        '--no-env-file',
+        '--json',
+      ],
+    },
+    ui: {
+      mode: 'embedded-localhost',
+      route: '/host-apps/open-design',
+      title: 'OpenDesign',
+      urlTemplate: 'http://127.0.0.1:${port}',
+    },
+    permissions: {
+      filesystem: {
+        read: ['vendor/open-design'],
+        write: [],
+      },
+      network: {
+        loopback: true,
+        external: 'ask',
+      },
+      secrets: 'none',
+      process: {
+        spawn: 'host-only',
+      },
+      hostApi: {
+        allowedMethods: ['hostApps.status', 'hostApps.openUrl'],
+      },
+    },
+    lifecycle: {
+      autostart: false,
+      restartPolicy: 'manual',
+      shutdown: 'host-managed',
+    },
+    health: {
+      type: 'reported-url',
+      timeoutMs: 30000,
+    },
+    metadata: {
+      notes:
+        'Phase 1 uses OpenDesign tools-dev source-dev profile; readiness should wait for reported daemon.url and web.url.',
+    },
+  },
+  {
+    schemaVersion: 'module-manifest-v0',
+    id: 'openscience',
+    name: 'OpenScience',
+    kind: 'external-workspace',
+    workspacePath: 'vendor/openscience',
+    adapter: {
+      type: 'openscience-cli',
+      packageManager: 'bun',
+      profile: 'cli-serve',
+      cwd: 'vendor/openscience',
+      command: 'bun',
+      args: [
+        'run',
+        '--cwd',
+        'backend/cli',
+        '--conditions=browser',
+        'src/index.ts',
+        '--print-logs',
+        '--log-level',
+        'INFO',
+        'serve',
+        '--port',
+        '0',
+        '--cors',
+        '${promaOrigin}',
+      ],
+    },
+    ui: {
+      mode: 'embedded-localhost',
+      route: '/host-apps/openscience',
+      title: 'OpenScience',
+      urlTemplate: 'http://127.0.0.1:${port}',
+    },
+    permissions: {
+      filesystem: {
+        read: ['vendor/openscience'],
+        write: [],
+      },
+      network: {
+        loopback: true,
+        external: 'ask',
+      },
+      secrets: 'none',
+      process: {
+        spawn: 'host-only',
+      },
+      hostApi: {
+        allowedMethods: ['hostApps.status', 'hostApps.openUrl'],
+      },
+    },
+    lifecycle: {
+      autostart: false,
+      restartPolicy: 'manual',
+      shutdown: 'host-managed',
+    },
+    health: {
+      type: 'http',
+      urlTemplate: 'http://127.0.0.1:${port}/global/health',
+      timeoutMs: 30000,
+    },
+    metadata: {
+      notes: 'Use OpenScience serve, not web, to avoid opening an external browser.',
+    },
+  },
+] as const

@@ -53,3 +53,6 @@ export * from './wechat'
 
 // 定时任务（Automation）相关类型
 export * from './automation'
+
+// Host App（Proma-as-Host Phase 1）相关类型
+export * from './host-app'

@@ -6,10 +6,16 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS } from '@proma/shared'
+import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, HOST_APP_IPC_CHANNELS } from '@proma/shared'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS } from '../types'
 import type {
   RuntimeStatus,
+  HostAppActionResult,
+  HostAppId,
+  HostAppListResult,
+  HostAppStartInput,
+  HostAppState,
+  HostAppStopInput,
   GitRepoStatus,
   Channel,
   ChannelCreateInput,
@@ -170,6 +176,19 @@ export interface ElectronAPI {
   openDetachedPreview: (input: DetachedPreviewWindowInput) => Promise<string | null>
   /** 获取独立预览窗口数据 */
   getDetachedPreviewData: (previewId: string) => Promise<DetachedPreviewWindowData | null>
+
+  // ===== Host App / Workspace 模块相关 =====
+
+  /** 列出 Proma Host 可管理的 workspace 模块 */
+  listHostApps: () => Promise<HostAppListResult>
+  /** 获取单个 workspace 模块状态 */
+  getHostApp: (id: HostAppId) => Promise<HostAppState | null>
+  /** 启动外部 workspace 模块 */
+  startHostApp: (input: HostAppStartInput) => Promise<HostAppActionResult>
+  /** 停止外部 workspace 模块 */
+  stopHostApp: (input: HostAppStopInput) => Promise<HostAppActionResult>
+  /** 停止所有外部 workspace 模块 */
+  stopAllHostApps: () => Promise<void>
 
   // ===== 通用工具 =====
 
@@ -1096,6 +1115,26 @@ const electronAPI: ElectronAPI = {
 
   getDetachedPreviewData: (previewId: string) => {
     return ipcRenderer.invoke(IPC_CHANNELS.GET_DETACHED_PREVIEW_DATA, previewId) as Promise<DetachedPreviewWindowData | null>
+  },
+
+  listHostApps: () => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.LIST) as Promise<HostAppListResult>
+  },
+
+  getHostApp: (id: HostAppId) => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.GET, id) as Promise<HostAppState | null>
+  },
+
+  startHostApp: (input: HostAppStartInput) => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.START, input) as Promise<HostAppActionResult>
+  },
+
+  stopHostApp: (input: HostAppStopInput) => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.STOP, input) as Promise<HostAppActionResult>
+  },
+
+  stopAllHostApps: () => {
+    return ipcRenderer.invoke(HOST_APP_IPC_CHANNELS.STOP_ALL) as Promise<void>
   },
 
   // 通用工具
@@ -2375,8 +2414,12 @@ const electronAPI: ElectronAPI = {
   },
 }
 
-// 将 API 暴露到渲染进程的 window 对象上
-contextBridge.exposeInMainWorld('electronAPI', electronAPI)
+type ElectronPreloadProcess = NodeJS.Process & { isMainFrame?: boolean }
+
+// 只向主 frame 暴露宽 electronAPI，避免未来启用 subframe preload 时泄露给外部 workspace iframe。
+if ((process as ElectronPreloadProcess).isMainFrame !== false) {
+  contextBridge.exposeInMainWorld('electronAPI', electronAPI)
+}
 
 // 扩展 Window 接口的类型定义
 declare global {

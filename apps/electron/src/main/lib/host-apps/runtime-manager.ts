@@ -1,0 +1,391 @@
+import path from 'node:path'
+import os from 'node:os'
+import type {
+  HostAppActionResult,
+  HostAppErrorInfo,
+  HostAppId,
+  HostAppManifest,
+  HostAppRuntimeInfo,
+  HostAppState,
+} from '@proma/shared'
+import { getHostApp, listHostApps, resolveSimulatorRoot, type HostAppRegistryOptions } from './registry'
+import { checkHttpHealth } from './health'
+import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec } from './process'
+import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
+import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
+
+interface ManagedHostApp {
+  state: HostAppState
+  process?: HostAppProcessHandle
+}
+
+export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
+  hostStateDir?: string
+  promaOrigin?: string
+}
+
+export class HostAppRuntimeManager {
+  private readonly apps = new Map<HostAppId, ManagedHostApp>()
+  private readonly simulatorRoot: string
+  private readonly hostStateDir: string
+  private readonly promaOrigin: string
+
+  constructor(private readonly options: HostAppRuntimeManagerOptions = {}) {
+    this.simulatorRoot = options.simulatorRoot ?? resolveSimulatorRoot(options.startDir)
+    this.hostStateDir =
+      options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
+    this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
+  }
+
+  list(): HostAppState[] {
+    const discoveredApps = listHostApps({ simulatorRoot: this.simulatorRoot })
+
+    for (const app of discoveredApps) {
+      if (!this.apps.has(app.id)) {
+        this.apps.set(app.id, { state: app })
+      }
+    }
+
+    return discoveredApps.map((app) => this.apps.get(app.id)?.state ?? app)
+  }
+
+  get(id: HostAppId): HostAppState | null {
+    const managed = this.apps.get(id)
+    if (managed) return managed.state
+
+    const app = getHostApp(id, { simulatorRoot: this.simulatorRoot })
+    if (app) this.apps.set(id, { state: app })
+    return app
+  }
+
+  async start(id: HostAppId, projectDir?: string): Promise<HostAppActionResult> {
+    const current = this.get(id)
+    if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    if (current.status === 'missing') return { ok: false, app: current, error: current.lastError }
+    if (current.status === 'running' || current.status === 'active') return { ok: true, app: current }
+    if (current.manifest?.kind === 'host') return { ok: true, app: current }
+
+    const manifest = current.manifest
+    if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
+    if (!manifest.adapter.command) {
+      return this.errorResult(id, 'HOST_APP_COMMAND_MISSING', `模块缺少启动命令: ${id}`)
+    }
+
+    const startingState = this.updateState(id, {
+      ...current,
+      status: 'starting',
+      lastError: undefined,
+      runtime: {
+        ...current.runtime,
+        updatedAt: new Date().toISOString(),
+      },
+    })
+
+    try {
+      const adapter = getHostAppAdapter(manifest.adapter.type)
+      const adapterContext = this.createAdapterContext(manifest, projectDir)
+      const processHandle = await startHostAppProcess(
+        this.createLaunchSpec(manifest, projectDir, adapter, adapterContext),
+      )
+
+      const runningState = this.updateState(id, {
+        ...startingState,
+        status: 'running',
+        runtime: {
+          ...startingState.runtime,
+          pid: processHandle.child.pid,
+          logPath: processHandle.logPath,
+          startedAt: processHandle.startedAt,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+
+      this.apps.set(id, { state: runningState, process: processHandle })
+      processHandle.child.once('exit', (code) => {
+        const existing = this.apps.get(id)
+        if (!existing) return
+        this.apps.set(id, {
+          ...existing,
+          state: {
+            ...existing.state,
+            status: existing.state.status === 'stopping' ? 'stopped' : 'error',
+            runtime: {
+              ...existing.state.runtime,
+              exitedAt: new Date().toISOString(),
+              exitCode: code ?? undefined,
+              updatedAt: new Date().toISOString(),
+            },
+            lastError:
+              existing.state.status === 'stopping'
+                ? undefined
+                : {
+                    code: 'HOST_APP_PROCESS_EXITED',
+                    message: `模块进程已退出: ${id}`,
+                  },
+          },
+        })
+      })
+
+      if (!adapter) await this.applyHealthCheck(id)
+      return { ok: true, app: this.get(id) ?? runningState }
+    } catch (error) {
+      const errorInfo = toHostAppError('HOST_APP_START_FAILED', `模块启动失败: ${id}`, error)
+      const failedState = this.updateState(id, {
+        ...startingState,
+        status: 'error',
+        lastError: errorInfo,
+        runtime: {
+          ...startingState.runtime,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return { ok: false, app: failedState, error: errorInfo }
+    }
+  }
+
+  async stop(id: HostAppId): Promise<HostAppActionResult> {
+    const managed = this.apps.get(id)
+    const state = managed?.state ?? this.get(id)
+    if (!state) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    if (!managed?.process) {
+      const stoppedState = this.updateState(id, {
+        ...state,
+        status: state.manifest?.kind === 'host' ? 'active' : 'stopped',
+        runtime: {
+          ...state.runtime,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return { ok: true, app: stoppedState }
+    }
+
+    const stoppingState = this.updateState(id, {
+      ...state,
+      status: 'stopping',
+      runtime: {
+        ...state.runtime,
+        updatedAt: new Date().toISOString(),
+      },
+    })
+
+    const result = await managed.process.stop()
+    const stoppedState = this.updateState(id, {
+      ...stoppingState,
+      status: 'stopped',
+      runtime: {
+        ...stoppingState.runtime,
+        exitCode: result.exitCode,
+        exitedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      lastError: undefined,
+    })
+    this.apps.set(id, { state: stoppedState })
+    return { ok: true, app: stoppedState }
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.apps.keys()].map((id) => this.stop(id).then(() => undefined)))
+  }
+
+  private async applyHealthCheck(
+    id: HostAppId,
+    adapter?: HostAppAdapter | null,
+    context?: HostAppAdapterContext,
+  ): Promise<void> {
+    const state = this.get(id)
+    if (state && adapter && context) {
+      const health = await adapter.checkHealth(state.runtime ?? {}, context)
+      if (health.ok) return
+
+      this.updateState(id, {
+        ...state,
+        status: 'error',
+        lastError: health.error ?? {
+          code: 'HOST_APP_HEALTH_FAILED',
+          message: `模块健康检查失败: ${id}`,
+        },
+      })
+      return
+    }
+
+    const health = state?.manifest?.health
+    if (!state || !health || health.type !== 'http' || !health.urlTemplate) return
+    if (health.urlTemplate.includes('${port}') && state.runtime?.port == null) return
+
+    const url = this.expandUrl(health.urlTemplate, state.runtime?.port)
+    assertLoopbackUrl(url, id)
+    const result = await checkHttpHealth(url, health.timeoutMs)
+    if (result.ok) return
+
+    this.updateState(id, {
+      ...state,
+      status: 'error',
+      lastError: {
+        code: 'HOST_APP_HEALTH_FAILED',
+        message: `模块健康检查失败: ${id}`,
+        details: result.error ?? `HTTP ${result.statusCode ?? 'unknown'}`,
+      },
+    })
+  }
+
+  private updateState(id: HostAppId, state: HostAppState): HostAppState {
+    const existing = this.apps.get(id)
+    this.apps.set(id, { ...existing, state })
+    return state
+  }
+
+  private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {
+    return {
+      manifest,
+      simulatorRoot: this.simulatorRoot,
+      hostStateDir: this.hostStateDir,
+      promaOrigin: this.promaOrigin,
+      projectDir,
+      logPath: this.logPathFor(manifest),
+    }
+  }
+
+  private createLaunchSpec(
+    manifest: HostAppManifest,
+    projectDir: string | undefined,
+    adapter: HostAppAdapter | null,
+    adapterContext: HostAppAdapterContext,
+  ): HostAppProcessSpec {
+    const spec = adapter
+      ? adapter.buildLaunchSpec(adapterContext)
+      : {
+          command: manifest.adapter.command ?? '',
+          args: this.expandArgs(manifest.adapter.args ?? [], projectDir),
+          cwd: this.resolveCwd(manifest),
+          env: this.buildEnv(manifest),
+          logPath: this.logPathFor(manifest),
+        }
+
+    return {
+      ...spec,
+      onStdoutLine: (line) => {
+        this.handleReadinessLine(manifest.id, adapter, adapterContext, 'stdout', line)
+      },
+      onStderrLine: (line) => {
+        this.handleReadinessLine(manifest.id, adapter, adapterContext, 'stderr', line)
+      },
+    }
+  }
+
+  private handleReadinessLine(
+    id: HostAppId,
+    adapter: HostAppAdapter | null,
+    context: HostAppAdapterContext,
+    stream: 'stdout' | 'stderr',
+    line: string,
+  ): void {
+    if (!adapter) return
+    const update = adapter.parseReadiness({ stream, line }, context)
+    if (!update) return
+
+    const existing = this.get(id)
+    if (!existing) return
+
+    const runtime = {
+      ...existing.runtime,
+      ...update,
+      updatedAt: new Date().toISOString(),
+    }
+    const validationError = validateRuntimeLoopbackUrls(runtime)
+    if (validationError) {
+      this.updateState(id, {
+        ...existing,
+        status: 'error',
+        runtime,
+        lastError: validationError,
+      })
+      return
+    }
+
+    const uiUrl = adapter.getUiUrl(runtime)
+    if (uiUrl) assertLoopbackUrl(uiUrl, id)
+
+    this.updateState(id, {
+      ...existing,
+      status: 'running',
+      runtime,
+      lastError: undefined,
+    })
+
+    void this.applyAdapterHealthCheck(id, adapter, context, runtime)
+  }
+
+  private async applyAdapterHealthCheck(
+    id: HostAppId,
+    adapter: HostAppAdapter,
+    context: HostAppAdapterContext,
+    runtime: HostAppRuntimeInfo,
+  ): Promise<void> {
+    const health = await adapter.checkHealth(runtime, context)
+    if (health.ok) return
+
+    const existing = this.get(id)
+    if (!existing) return
+    this.updateState(id, {
+      ...existing,
+      status: 'error',
+      lastError: health.error ?? {
+        code: 'HOST_APP_HEALTH_FAILED',
+        message: `模块健康检查失败: ${id}`,
+      },
+    })
+  }
+
+  private expandArgs(args: string[], projectDir?: string): string[] {
+    return args.map((arg) =>
+      arg
+        .replaceAll('${hostStateDir}', this.hostStateDir)
+        .replaceAll('${promaOrigin}', this.promaOrigin)
+        .replaceAll('${projectDir}', projectDir ?? this.simulatorRoot),
+    )
+  }
+
+  private expandUrl(url: string, port?: number): string {
+    return url
+      .replaceAll('${port}', String(port ?? 0))
+      .replaceAll('${hostStateDir}', this.hostStateDir)
+      .replaceAll('${promaOrigin}', this.promaOrigin)
+  }
+
+  private resolveCwd(manifest: HostAppManifest): string {
+    return path.resolve(this.simulatorRoot, manifest.adapter.cwd ?? manifest.workspacePath)
+  }
+
+  private logPathFor(manifest: HostAppManifest): string {
+    return resolveHostAppLogPath(manifest.id, this.hostStateDir)
+  }
+
+  private buildEnv(manifest: HostAppManifest): NodeJS.ProcessEnv {
+    return buildHostAppEnv(manifest, { hostStateDir: this.hostStateDir })
+  }
+
+  private errorResult(id: HostAppId, code: string, message: string): HostAppActionResult {
+    const error: HostAppErrorInfo = { code, message }
+    return { ok: false, app: this.get(id) ?? undefined, error }
+  }
+}
+
+function toHostAppError(code: string, message: string, error: unknown): HostAppErrorInfo {
+  return {
+    code,
+    message,
+    details: error instanceof Error ? error.message : String(error),
+  }
+}
+
+function validateRuntimeLoopbackUrls(runtime: HostAppRuntimeInfo): HostAppErrorInfo | null {
+  const urls = [runtime.url, runtime.webUrl, runtime.daemonUrl].filter((url): url is string => Boolean(url))
+
+  for (const url of urls) {
+    const result = validateLoopbackUrl(url)
+    if (!result.ok) return result.error ?? { code: 'HOST_APP_URL_DENIED', message: `模块 URL 不允许访问: ${url}` }
+  }
+
+  return null
+}

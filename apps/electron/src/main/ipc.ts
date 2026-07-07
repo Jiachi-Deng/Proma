@@ -117,6 +117,7 @@ import { getRuntimeStatus, getGitRepoStatus, reinitializeRuntime } from './lib/r
 import { getUnstagedChanges, getFileDiff, getUntrackedContent, revertFile, getDiffContents, listWorktrees, getWorktreeChanges, getMainRepoRoot } from './lib/git-diff-service'
 import { registerPromaFilePath } from './lib/local-file-protocol'
 import { registerUpdaterIpc } from './lib/updater/updater-ipc'
+import { registerHostAppIpc } from './lib/host-apps/ipc'
 import {
   listChannels,
   createChannel,
@@ -828,6 +829,7 @@ export function resolveAppIconPath(variantId: string): string | null {
 
 export function registerIpcHandlers(): void {
   console.log('[IPC] 正在注册 IPC 处理器...')
+  registerHostAppIpc()
 
   // ===== 运行时相关 =====
 
