@@ -89,7 +89,7 @@ import { upgradeDefaultSkillsInWorkspaces } from './lib/agent-workspace-manager'
 import { stopAllAgents, killOrphanedClaudeSubprocesses } from './lib/agent-service'
 import { markRunningDelegationsAsInterrupted } from './lib/agent-session-manager'
 import { stopAllGenerations } from './lib/chat-service'
-import { stopAllHostApps } from './lib/host-apps/ipc'
+import { stopSimulatorHostApps } from './lib/simulator-core/host-apps'
 import { initAutoUpdater, cleanupUpdater } from './lib/updater/auto-updater'
 import { startWorkspaceWatcher, stopWorkspaceWatcher } from './lib/workspace-watcher'
 import { startChatToolsWatcher, stopChatToolsWatcher } from './lib/chat-tools-watcher'
@@ -667,7 +667,7 @@ async function runBeforeQuitCleanup(): Promise<void> {
 
   // 中止所有活跃的 Host App、Agent 和 Chat 子进程
   try {
-    await stopAllHostApps()
+    await stopSimulatorHostApps()
   } catch (error) {
     console.error('[Host Apps] 退出清理失败:', error)
   }

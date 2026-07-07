@@ -12,14 +12,9 @@ import { HostAppRuntimeManager } from './runtime-manager'
 
 const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
 
-const runtimeManager = new HostAppRuntimeManager()
 let registered = false
 
-export function getHostAppRuntimeManager(): HostAppRuntimeManager {
-  return runtimeManager
-}
-
-export function registerHostAppIpc(): void {
+export function registerHostAppIpc(runtimeManager: HostAppRuntimeManager): void {
   if (registered) return
   registered = true
 
@@ -59,10 +54,6 @@ export function registerHostAppIpc(): void {
       await runtimeManager.stopAll()
     },
   )
-}
-
-export async function stopAllHostApps(): Promise<void> {
-  await runtimeManager.stopAll()
 }
 
 function parseHostAppId(value: unknown): HostAppId {
