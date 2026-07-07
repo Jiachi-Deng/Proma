@@ -136,6 +136,18 @@ export interface HostAppInstallationManifest {
   expectedRootMarkers?: string[]
 }
 
+export interface HostAppModuleCatalogEntry {
+  id: HostAppId
+  installation: Partial<HostAppInstallationManifest> & {
+    source: HostAppInstallSource
+  }
+}
+
+export interface HostAppModuleCatalog {
+  schemaVersion: 'host-app-module-catalog-v0'
+  packages: HostAppModuleCatalogEntry[]
+}
+
 export interface HostAppManifestMetadata {
   notes?: string
 }

@@ -5,14 +5,17 @@ import type {
   HostAppId,
   HostAppInstallationInfo,
   HostAppManifest,
+  HostAppModuleCatalog,
   HostAppState,
 } from '@proma/shared'
+import { applyHostAppModuleCatalog } from './catalog'
 import { DEFAULT_HOST_APP_MANIFESTS } from './manifests'
 
 export interface HostAppRegistryOptions {
   simulatorRoot?: string
   startDir?: string
   manifests?: readonly HostAppManifest[]
+  moduleCatalog?: HostAppModuleCatalog | null
   allowedWorkspaceRoots?: readonly string[]
 }
 
@@ -24,7 +27,10 @@ interface WorkspaceResolution {
 
 export function listHostApps(options: HostAppRegistryOptions = {}): HostAppState[] {
   const simulatorRoot = options.simulatorRoot ?? resolveSimulatorRoot(options.startDir)
-  const manifests = options.manifests ?? DEFAULT_HOST_APP_MANIFESTS
+  const manifests = applyHostAppModuleCatalog(
+    options.manifests ?? DEFAULT_HOST_APP_MANIFESTS,
+    options.moduleCatalog,
+  )
   const allowedWorkspaceRoots = resolveAllowedWorkspaceRoots(simulatorRoot, options.allowedWorkspaceRoots)
 
   return manifests.map((manifest) => manifestToState(manifest, simulatorRoot, allowedWorkspaceRoots))

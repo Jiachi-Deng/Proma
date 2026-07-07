@@ -47,6 +47,7 @@ export class HostAppRuntimeManager {
     this.registryOptions = {
       simulatorRoot: this.simulatorRoot,
       manifests: options.manifests,
+      moduleCatalog: options.moduleCatalog,
       allowedWorkspaceRoots: options.allowedWorkspaceRoots,
     }
   }
