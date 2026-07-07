@@ -9,6 +9,7 @@ export interface HostAppAdapterContext {
   promaOrigin: string
   projectDir?: string
   logPath: string
+  launchSpec: HostAppProcessSpec
 }
 
 export interface HostAppReadinessEvent {

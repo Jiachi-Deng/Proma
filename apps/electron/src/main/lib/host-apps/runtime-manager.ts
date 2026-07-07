@@ -260,6 +260,8 @@ export class HostAppRuntimeManager {
   }
 
   private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {
+    const launchSpec = this.createManifestLaunchSpec(manifest, projectDir)
+
     return {
       manifest,
       simulatorRoot: this.simulatorRoot,
@@ -268,6 +270,7 @@ export class HostAppRuntimeManager {
       promaOrigin: this.promaOrigin,
       projectDir,
       logPath: this.logPathFor(manifest),
+      launchSpec,
     }
   }
 
@@ -279,13 +282,7 @@ export class HostAppRuntimeManager {
   ): HostAppProcessSpec {
     const spec = adapter
       ? adapter.buildLaunchSpec(adapterContext)
-      : {
-          command: manifest.adapter.command ?? '',
-          args: this.expandArgs(manifest.adapter.args ?? [], projectDir),
-          cwd: this.resolveCwd(manifest),
-          env: this.buildEnv(manifest),
-          logPath: this.logPathFor(manifest),
-        }
+      : adapterContext.launchSpec
 
     return {
       ...spec,
@@ -369,6 +366,16 @@ export class HostAppRuntimeManager {
         .replaceAll('${promaOrigin}', this.promaOrigin)
         .replaceAll('${projectDir}', projectDir ?? this.simulatorRoot),
     )
+  }
+
+  private createManifestLaunchSpec(manifest: HostAppManifest, projectDir?: string): HostAppProcessSpec {
+    return {
+      command: manifest.adapter.command ?? '',
+      args: this.expandArgs(manifest.adapter.args ?? [], projectDir),
+      cwd: this.resolveCwd(manifest),
+      env: this.buildEnv(manifest),
+      logPath: this.logPathFor(manifest),
+    }
   }
 
   private expandUrl(url: string, port?: number): string {

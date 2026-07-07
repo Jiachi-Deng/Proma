@@ -1,34 +1,12 @@
 import type { HostAppRuntimeInfo } from '@proma/shared'
 import { checkHttpHealth } from '../health'
-import { buildHostAppEnv } from '../security'
 import type { HostAppAdapter, HostAppAdapterContext, HostAppHealthResult, HostAppReadinessEvent } from './types'
 
 const LISTENING_PATTERN = /openscience server listening on\s+(https?:\/\/(?:localhost|127\.0\.0\.1):(\d+))/i
 
 export const openScienceAdapter: HostAppAdapter = {
   buildLaunchSpec(context: HostAppAdapterContext) {
-    const env = buildHostAppEnv(context.manifest, { hostStateDir: context.hostStateDir })
-    return {
-      command: 'bun',
-      args: [
-        'run',
-        '--cwd',
-        'backend/cli',
-        '--conditions=browser',
-        'src/index.ts',
-        '--print-logs',
-        '--log-level',
-        'INFO',
-        'serve',
-        '--port',
-        '0',
-        '--cors',
-        context.promaOrigin,
-      ],
-      cwd: context.workspaceRoot,
-      env,
-      logPath: context.logPath,
-    }
+    return context.launchSpec
   },
 
   parseReadiness(event: HostAppReadinessEvent): HostAppRuntimeInfo | null {

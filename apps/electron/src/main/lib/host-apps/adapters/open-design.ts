@@ -1,32 +1,12 @@
-import path from 'node:path'
 import type { HostAppRuntimeInfo } from '@proma/shared'
 import { checkHttpHealth } from '../health'
-import { buildHostAppEnv } from '../security'
 import type { HostAppAdapter, HostAppAdapterContext, HostAppHealthResult, HostAppReadinessEvent } from './types'
 
 let readinessBuffer = ''
 
 export const openDesignAdapter: HostAppAdapter = {
-  buildLaunchSpec(context) {
-    const env = buildHostAppEnv(context.manifest, { hostStateDir: context.hostStateDir })
-    return {
-      command: 'corepack',
-      args: [
-        'pnpm',
-        'tools-dev',
-        'run',
-        'web',
-        '--namespace',
-        'simulator-open-design',
-        '--tools-dev-root',
-        path.join(context.hostStateDir, 'open-design', 'runtime'),
-        '--no-env-file',
-        '--json',
-      ],
-      cwd: context.workspaceRoot,
-      env,
-      logPath: context.logPath,
-    }
+  buildLaunchSpec(context: HostAppAdapterContext) {
+    return context.launchSpec
   },
 
   parseReadiness(event: HostAppReadinessEvent): HostAppRuntimeInfo | null {
