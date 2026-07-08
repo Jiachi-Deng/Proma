@@ -7,12 +7,12 @@ import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 
 let tempDir: string | null = null
-let testServer: Server | null = null
+const testServers: Server[] = []
 
 afterEach(async () => {
-  if (testServer) {
-    await closeServer(testServer)
-    testServer = null
+  while (testServers.length > 0) {
+    const server = testServers.pop()
+    if (server?.listening) await closeServer(server)
   }
   if (!tempDir) return
   rmSync(tempDir, { recursive: true, force: true })
@@ -64,11 +64,10 @@ describe('HostAppRuntimeManager lifecycle', () => {
     mkdirSync(fakeBinDir, { recursive: true })
     writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
     writeExecutable(path.join(fakeBinDir, 'node'), '#!/bin/sh\necho v24.11.1\n')
-    testServer = await startOpenDesignHealthServer()
-    const address = testServer.address()
-    if (!address || typeof address === 'string') throw new Error('test server address unavailable')
-    const daemonUrl = `http://127.0.0.1:${address.port}`
-    const webUrl = `http://127.0.0.1:${address.port}`
+    const daemon = await startOpenDesignHealthServer()
+    const web = await startOpenDesignWebServer()
+    const daemonUrl = serverUrl(daemon.server)
+    const webUrl = serverUrl(web)
     writeExecutable(
       path.join(fakeBinDir, 'corepack'),
       [
@@ -97,20 +96,30 @@ describe('HostAppRuntimeManager lifecycle', () => {
 
     const start = await manager.start('open-design')
     expect(start.ok).toBe(true)
-    await waitForState(manager, 'open-design', 'running')
+    expect(start.app?.status).toBe('starting')
+    const running = await waitForState(manager, 'open-design', 'running')
+    expect(running.runtime?.daemonUrl).toBe(daemonUrl)
+    expect(running.runtime?.webUrl).toBe(webUrl)
+    await waitFor(() => daemon.healthHits() > 0, 'OpenDesign daemon health hit')
+    const parentPid = running.runtime?.pid
+    expect(typeof parentPid).toBe('number')
+    expect(isPidAlive(parentPid)).toBe(true)
 
-    await closeServer(testServer)
-    testServer = null
+    await closeServer(daemon.server)
+    removeTestServer(daemon.server)
+    expect(isPidAlive(parentPid)).toBe(true)
 
     const failed = await waitForState(manager, 'open-design', 'error')
     expect(failed.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
+    await waitFor(() => !isPidAlive(parentPid), 'OpenDesign parent process exit')
+    expect(manager.get('open-design')?.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
   })
 
   test('Given managed process is stopped When child exits Then state remains stopped', async () => {
     const root = makeTempRoot()
     mkdirSync(path.join(root, 'vendor', 'openscience'), { recursive: true })
     writeFileSync(path.join(root, 'vendor', 'openscience', 'package.json'), '{"name":"openscience"}', 'utf-8')
-    const manifest = createLongRunningManifest()
+    const manifest = createLongRunningNativeManifest()
     const manager = new HostAppRuntimeManager({
       simulatorRoot: root,
       hostStateDir: path.join(root, '.state'),
@@ -139,9 +148,11 @@ function makeTempRoot(): string {
   return tempDir
 }
 
-function startOpenDesignHealthServer(): Promise<Server> {
+function startOpenDesignHealthServer(): Promise<{ server: Server; healthHits: () => number }> {
+  let healthHits = 0
   const server = createServer((request, response) => {
     if (request.url === '/api/health') {
+      healthHits += 1
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ ok: true }))
       return
@@ -152,8 +163,37 @@ function startOpenDesignHealthServer(): Promise<Server> {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => resolve(server))
+    server.listen(0, '127.0.0.1', () => {
+      testServers.push(server)
+      resolve({ server, healthHits: () => healthHits })
+    })
   })
+}
+
+function startOpenDesignWebServer(): Promise<Server> {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<html><body>ok</body></html>')
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      testServers.push(server)
+      resolve(server)
+    })
+  })
+}
+
+function serverUrl(server: Server): string {
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('test server address unavailable')
+  return `http://127.0.0.1:${address.port}`
+}
+
+function removeTestServer(server: Server): void {
+  const index = testServers.indexOf(server)
+  if (index >= 0) testServers.splice(index, 1)
 }
 
 function closeServer(server: Server): Promise<void> {
@@ -192,6 +232,25 @@ async function waitForState(
     await sleep(25)
   }
   throw new Error(`Timed out waiting for ${id} status=${status}: ${JSON.stringify(lastState)}`)
+}
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await sleep(25)
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+function isPidAlive(pid: number | undefined): boolean {
+  if (pid == null) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function shellQuote(value: string): string {
@@ -258,7 +317,7 @@ function createOpenDesignRuntimeManifest(): HostAppManifest {
   }
 }
 
-function createLongRunningManifest(): HostAppManifest {
+function createLongRunningNativeManifest(): HostAppManifest {
   return {
     schemaVersion: 'module-manifest-v0',
     id: 'openscience',
@@ -266,7 +325,7 @@ function createLongRunningManifest(): HostAppManifest {
     kind: 'external-workspace',
     workspacePath: 'vendor/openscience',
     adapter: {
-      type: 'openscience-cli',
+      type: 'native-host',
       command: 'bun',
       args: ['-e', 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)'],
     },

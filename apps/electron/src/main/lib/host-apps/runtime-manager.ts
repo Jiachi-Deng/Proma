@@ -133,9 +133,9 @@ export class HostAppRuntimeManager {
         this.createLaunchSpec(manifest, projectDir, adapter, adapterContext),
       )
 
-      const runningState = this.updateState(id, {
+      const spawnedState = this.updateState(id, {
         ...startingState,
-        status: 'running',
+        status: adapter ? 'starting' : 'running',
         runtime: {
           ...startingState.runtime,
           pid: processHandle.child.pid,
@@ -145,12 +145,13 @@ export class HostAppRuntimeManager {
         },
       })
 
-      this.apps.set(id, { state: runningState, process: processHandle })
+      this.apps.set(id, { state: spawnedState, process: processHandle })
       processHandle.child.once('exit', (code) => {
         this.clearHealthMonitor(id)
         const existing = this.apps.get(id)
         if (!existing) return
         const expectedStop = existing.state.status === 'stopping' || existing.state.status === 'stopped'
+        const existingError = existing.state.status === 'error' ? existing.state.lastError : undefined
         this.apps.set(id, {
           ...existing,
           state: {
@@ -165,7 +166,7 @@ export class HostAppRuntimeManager {
             lastError:
               expectedStop
                 ? undefined
-                : {
+                : existingError ?? {
                     code: 'HOST_APP_PROCESS_EXITED',
                     message: `模块进程已退出: ${id}`,
                   },
@@ -174,7 +175,7 @@ export class HostAppRuntimeManager {
       })
 
       if (!adapter) await this.applyHealthCheck(id)
-      return { ok: true, app: this.get(id) ?? runningState }
+      return { ok: true, app: this.get(id) ?? spawnedState }
     } catch (error) {
       const errorInfo = toHostAppError('HOST_APP_START_FAILED', `模块启动失败: ${id}`, error)
       const failedState = this.updateState(id, {
