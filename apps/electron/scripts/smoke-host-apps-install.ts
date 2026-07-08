@@ -6,15 +6,19 @@
  * signed module catalog, installs OpenDesign/OpenScience fixture packages via
  * the renderer UI, and verifies card switching after install.
  */
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import net from 'node:net'
-import AdmZip from 'adm-zip'
+import {
+  createHostAppModuleArchive,
+  HOST_APP_FIXTURE_REQUIRED_ARTIFACTS,
+  type HostAppModuleArchiveFixture,
+} from './host-app-package-fixtures'
 
 const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
@@ -84,8 +88,8 @@ function createSignedCatalogFixture(): {
   mkdirSync(path.join(simulatorRoot, 'vendor', 'Proma'), { recursive: true })
   mkdirSync(fixturesDir, { recursive: true })
 
-  const openDesignArchive = createModuleArchive('open-design')
-  const openScienceArchive = createModuleArchive('openscience')
+  const openDesignArchive = createHostAppModuleArchive({ id: 'open-design', fixturesDir })
+  const openScienceArchive = createHostAppModuleArchive({ id: 'openscience', fixturesDir })
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
@@ -105,38 +109,35 @@ function createSignedCatalogFixture(): {
   return { catalogPath, signaturePath, publicKeyPath }
 }
 
-function createCatalogPackage(id: 'open-design' | 'openscience', archivePath: string): unknown {
+function createCatalogPackage(id: 'open-design' | 'openscience', archive: HostAppModuleArchiveFixture): unknown {
   return {
     id,
     installation: {
       source: 'downloadable',
       installHint: `${id} fixture package for Host Apps install smoke.`,
-      downloadUrl: pathToFileURL(archivePath).toString(),
+      downloadUrl: pathToFileURL(archive.archivePath).toString(),
       archiveType: 'zip',
-      sha256: sha256File(archivePath),
-      sizeBytes: statSync(archivePath).size,
-      expectedRootMarkers: ['package.json'],
+      sha256: archive.sha256,
+      sizeBytes: archive.sizeBytes,
+      expectedRootMarkers: archive.expectedRootMarkers,
     },
   }
-}
-
-function createModuleArchive(id: 'open-design' | 'openscience'): string {
-  const zip = new AdmZip()
-  zip.addFile(`${id}/package.json`, Buffer.from(JSON.stringify({ name: id, private: true }), 'utf-8'))
-  zip.addFile(`${id}/README.md`, Buffer.from(`${id} install smoke fixture\n`, 'utf-8'))
-  const archivePath = path.join(fixturesDir, `${id}.zip`)
-  zip.writeZip(archivePath)
-  return archivePath
-}
-
-function sha256File(filePath: string): string {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
 function assertInstalledFixture(id: 'open-design' | 'openscience'): void {
   const installedPackage = path.join(simulatorRoot, 'vendor', id, 'package.json')
   if (!existsSync(installedPackage)) {
     throw new Error(`Installed fixture package is missing: ${installedPackage}`)
+  }
+  if (id === 'open-design') assertOpenDesignRequiredArtifactsInstalled()
+}
+
+function assertOpenDesignRequiredArtifactsInstalled(): void {
+  const missingArtifacts = HOST_APP_FIXTURE_REQUIRED_ARTIFACTS.filter((artifact) => (
+    !existsSync(path.join(simulatorRoot, 'vendor', 'open-design', artifact))
+  ))
+  if (missingArtifacts.length > 0) {
+    throw new Error(`Installed OpenDesign fixture is missing required artifacts: ${missingArtifacts.join(', ')}`)
   }
 }
 
