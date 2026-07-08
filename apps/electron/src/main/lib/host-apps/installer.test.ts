@@ -44,6 +44,36 @@ describe('host app installer', () => {
     expect(readFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), 'utf-8')).toContain('open-design')
   })
 
+  test('Given HTTP download fails once When install package retries Then installs package', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+      'open-design/src/index.ts': 'export {}',
+    })
+    const archiveBody = readFileSync(archivePath)
+    const server = await startFlakyZipServer(archiveBody)
+    const manifest = createManifest(server.url, {
+      sha256: sha256File(archivePath),
+      sizeBytes: archiveBody.byteLength,
+      expectedRootMarkers: ['package.json'],
+    })
+
+    try {
+      const result = await installHostAppPackage({
+        manifest,
+        simulatorRoot: root,
+        hostStateDir: path.join(root, '.state'),
+        allowedWorkspaceRoots: ['vendor'],
+      })
+
+      expect(server.requestCount()).toBeGreaterThanOrEqual(2)
+      expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
+      expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
+    } finally {
+      await server.close()
+    }
+  })
+
   test('Given install progress callback When install package Then emits ordered stages', async () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {
@@ -165,6 +195,39 @@ function createZip(root: string, entries: Record<string, string>): string {
   const archivePath = path.join(root, 'module.zip')
   zip.writeZip(archivePath)
   return archivePath
+}
+
+async function startFlakyZipServer(
+  body: Buffer,
+): Promise<{ url: string; requestCount: () => number; close: () => Promise<void> }> {
+  let requestCount = 0
+  const server = createServer((_req, res) => {
+    requestCount += 1
+    if (requestCount === 1) {
+      res.writeHead(503, { 'Content-Type': 'text/plain' })
+      res.end('temporarily unavailable')
+      return
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': body.length,
+    })
+    res.end(body)
+  })
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => resolveListen())
+  })
+
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('测试服务器启动失败')
+
+  return {
+    url: `http://127.0.0.1:${address.port}/module.zip`,
+    requestCount: () => requestCount,
+    close: () => closeServer(server),
+  }
 }
 
 async function createUnsafeZip(root: string): Promise<string> {

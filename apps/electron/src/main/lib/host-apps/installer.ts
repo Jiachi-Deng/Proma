@@ -27,6 +27,8 @@ export interface HostAppInstallPackageResult {
 const MAX_REDIRECTS = 5
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
+const HTTP_DOWNLOAD_ATTEMPTS = 3
+const HTTP_DOWNLOAD_RETRY_DELAY_MS = 250
 
 export async function installHostAppPackage(
   options: HostAppInstallPackageOptions,
@@ -148,30 +150,87 @@ async function downloadPackage(
   let lastError: unknown = null
 
   for (const url of urls) {
-    try {
-      assertNotAborted(options.signal)
-      await downloadToFile(
-        url,
-        filePath,
-        manifest.installation?.sizeBytes,
-        options.signal,
-        (downloaded, total) => {
-          emitProgress(options, {
-            stage: 'downloading',
-            downloaded,
-            total,
-            message: '正在下载模块包',
-          })
-        },
-      )
-      return
-    } catch (error) {
-      lastError = error
-      await rm(filePath, { force: true }).catch(() => undefined)
+    const attempts = getDownloadAttempts(url)
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        assertNotAborted(options.signal)
+        await downloadToFile(
+          url,
+          filePath,
+          manifest.installation?.sizeBytes,
+          options.signal,
+          (downloaded, total) => {
+            emitProgress(options, {
+              stage: 'downloading',
+              downloaded,
+              total,
+              message: formatDownloadMessage(attempt, attempts),
+            })
+          },
+        )
+        return
+      } catch (error) {
+        lastError = error
+        await rm(filePath, { force: true }).catch(() => undefined)
+        if (!shouldRetryDownload(url, error) || attempt === attempts) break
+        await sleepWithAbort(HTTP_DOWNLOAD_RETRY_DELAY_MS * attempt, options.signal)
+      }
     }
   }
 
   throw lastError instanceof Error ? lastError : new Error(`模块包下载失败: ${manifest.name}`)
+}
+
+function getDownloadAttempts(downloadUrl: string): number {
+  try {
+    const protocol = new URL(downloadUrl).protocol
+    return protocol === 'http:' || protocol === 'https:' ? HTTP_DOWNLOAD_ATTEMPTS : 1
+  } catch {
+    return 1
+  }
+}
+
+function formatDownloadMessage(attempt: number, attempts: number): string {
+  return attempts > 1 && attempt > 1
+    ? `正在重试下载模块包 (${attempt}/${attempts})`
+    : '正在下载模块包'
+}
+
+function shouldRetryDownload(downloadUrl: string, error: unknown): boolean {
+  let protocol = ''
+  try {
+    protocol = new URL(downloadUrl).protocol
+  } catch {
+    return false
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') return false
+
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('模块安装已取消')) return false
+  if (/HTTP 5\d\d\b/.test(message) || /HTTP \?/.test(message)) return true
+  return /\b(ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN)\b/i.test(message) ||
+    /socket hang up|network timeout/i.test(message)
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  assertNotAborted(signal)
+
+  return new Promise((resolveSleep, rejectSleep) => {
+    const timeout = setTimeout(() => {
+      cleanup()
+      resolveSleep()
+    }, ms)
+    const abort = () => {
+      clearTimeout(timeout)
+      cleanup()
+      rejectSleep(new Error('模块安装已取消'))
+    }
+    const cleanup = () => {
+      signal?.removeEventListener('abort', abort)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
 }
 
 async function downloadToFile(
