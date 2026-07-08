@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +10,7 @@ import JSZip from 'jszip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 import { installHostAppPackage } from './installer'
+import { checkHostAppRequirements } from './requirements'
 
 let tempDir: string | null = null
 
@@ -42,6 +43,73 @@ describe('host app installer', () => {
     expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
     expect(readFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), 'utf-8')).toContain('open-design')
+  })
+
+  test('Given packaged required artifacts When install package Then artifacts resolve under installed package root', async () => {
+    const root = makeTempRoot()
+    const requiredArtifacts = [
+      'apps/packaged/dist/headless.mjs',
+      'packages/platform/dist/index.mjs',
+    ]
+    const sourceRoot = path.join(root, 'vendor', 'Proma')
+    const sourceArtifactPath = path.join(sourceRoot, requiredArtifacts[0])
+    mkdirSync(path.dirname(sourceArtifactPath), { recursive: true })
+    writeFileSync(sourceArtifactPath, 'source tree marker', 'utf-8')
+
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+      ...Object.fromEntries(requiredArtifacts.map((artifact) => [
+        `open-design/${artifact}`,
+        `installed package marker: ${artifact}`,
+      ])),
+    })
+    const baseManifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', ...requiredArtifacts],
+    })
+    const manifest: HostAppManifest = {
+      ...baseManifest,
+      adapter: {
+        ...baseManifest.adapter,
+        profile: 'packaged-headless',
+        command: 'node',
+        args: ['apps/packaged/dist/headless.mjs'],
+        requiredArtifacts,
+      },
+    }
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    const installRoot = path.join(root, 'vendor', 'open-design')
+    expect(result.installedPath).toBe(installRoot)
+    expect(isPathInside(result.installedPath, sourceRoot)).toBe(false)
+
+    for (const artifact of manifest.adapter.requiredArtifacts ?? []) {
+      const artifactPath = path.join(result.installedPath, artifact)
+      expect(isPathInside(artifactPath, result.installedPath)).toBe(true)
+      expect(isPathInside(artifactPath, sourceRoot)).toBe(false)
+      expect(readFileSync(artifactPath, 'utf-8')).toContain(`installed package marker: ${artifact}`)
+    }
+
+    const installRootError = await checkHostAppRequirements(manifest, {
+      cwd: result.installedPath,
+      env: process.env,
+      workspaceRoot: result.installedPath,
+    })
+    const sourceRootError = await checkHostAppRequirements(manifest, {
+      cwd: sourceRoot,
+      env: process.env,
+      workspaceRoot: sourceRoot,
+    })
+
+    expect(installRootError).toBeNull()
+    expect(sourceRootError?.code).toBe('HOST_APP_ARTIFACTS_MISSING')
+    expect(sourceRootError?.details).toContain(requiredArtifacts[1])
+    expect(readFileSync(sourceArtifactPath, 'utf-8')).toBe('source tree marker')
   })
 
   test('Given HTTP download fails once When install package retries Then installs package', async () => {
@@ -241,6 +309,11 @@ async function createUnsafeZip(root: string): Promise<string> {
 
 function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+function isPathInside(childPath: string, parentPath: string): boolean {
+  const relativePath = path.relative(parentPath, childPath)
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
 }
 
 async function startDelayedZipServer(body: Buffer): Promise<{ url: string; close: () => Promise<void> }> {
