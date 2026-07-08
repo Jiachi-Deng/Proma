@@ -9,7 +9,7 @@ import AdmZip from 'adm-zip'
 import JSZip from 'jszip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
-import { installHostAppPackage, rollbackHostAppPackage } from './installer'
+import { installHostAppPackage, readHostAppInstalledPackageRecord, rollbackHostAppPackage } from './installer'
 import { checkHostAppRequirements } from './requirements'
 
 let tempDir: string | null = null
@@ -25,24 +25,35 @@ describe('host app installer', () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {
       'open-design/package.json': '{"name":"open-design"}',
+      'open-design/SIMULATOR_MODULE_PACKAGE.json': '{"version":"1.0.0"}',
       'open-design/src/index.ts': 'export {}',
     })
     const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      version: '1.0.0',
       sha256: sha256File(archivePath),
       sizeBytes: readFileSync(archivePath).byteLength,
       expectedRootMarkers: ['package.json'],
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
     })
+    const hostStateDir = path.join(root, '.state')
 
     const result = await installHostAppPackage({
       manifest,
       simulatorRoot: root,
-      hostStateDir: path.join(root, '.state'),
+      hostStateDir,
       allowedWorkspaceRoots: ['vendor'],
     })
 
     expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
     expect(readFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), 'utf-8')).toContain('open-design')
+    expect(readHostAppInstalledPackageRecord(hostStateDir, 'open-design')).toMatchObject({
+      id: 'open-design',
+      version: '1.0.0',
+      sha256: sha256File(archivePath),
+      installedPath: path.join(root, 'vendor', 'open-design'),
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+    })
   })
 
   test('Given existing module directory When install package succeeds Then atomically replaces it', async () => {
@@ -218,6 +229,10 @@ describe('host app installer', () => {
       'open-design/package.json': '{"name":"open-design"}',
     })
     const manifest = createManifest(pathToFileURL(archivePath).toString())
+    manifest.installation = {
+      ...manifest.installation!,
+      version: '1.2.0',
+    }
     const manager = new HostAppRuntimeManager({
       simulatorRoot: root,
       hostStateDir: path.join(root, '.state'),
@@ -232,7 +247,11 @@ describe('host app installer', () => {
     expect(result.ok).toBe(true)
     expect(result.app?.status).toBe('stopped')
     expect(result.app?.installation?.state).toBe('available')
+    expect(result.app?.installation?.catalogVersion).toBe('1.2.0')
+    expect(result.app?.installation?.installedVersion).toBe('1.2.0')
+    expect(result.app?.installation?.installedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     expect(manager.list()[0]?.installation?.state).toBe('available')
+    expect(manager.list()[0]?.installation?.installedVersion).toBe('1.2.0')
   })
 
   test('Given runtime manager with available module When install is not forced Then it does not replace files', async () => {

@@ -17,7 +17,12 @@ import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec
 import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
 import { checkHostAppRequirements } from './requirements'
-import { hasHostAppRollbackBackup, installHostAppPackage, rollbackHostAppPackage } from './installer'
+import {
+  hasHostAppRollbackBackup,
+  installHostAppPackage,
+  readHostAppInstalledPackageRecord,
+  rollbackHostAppPackage,
+} from './installer'
 import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 
 interface ManagedHostApp {
@@ -549,7 +554,7 @@ export class HostAppRuntimeManager {
 
     for (const app of discoveredApps) {
       const existing = this.apps.get(app.id)
-      const discovered = this.withRollbackAvailability(app)
+      const discovered = this.withInstallationMetadata(app)
       this.apps.set(app.id, {
         ...existing,
         state: existing ? mergeHostAppState(existing.state, discovered) : discovered,
@@ -559,13 +564,17 @@ export class HostAppRuntimeManager {
     return discoveredApps.map((app) => this.apps.get(app.id)?.state ?? app)
   }
 
-  private withRollbackAvailability(app: HostAppState): HostAppState {
+  private withInstallationMetadata(app: HostAppState): HostAppState {
     if (!app.installation || app.installation.source !== 'downloadable') return app
+    const installedRecord = readHostAppInstalledPackageRecord(this.hostStateDir, app.id)
     const rollbackAvailable = hasHostAppRollbackBackup(this.hostStateDir, app.id)
     return {
       ...app,
       installation: {
         ...app.installation,
+        installedVersion: installedRecord?.version,
+        installedSha256: installedRecord?.sha256,
+        installedAt: installedRecord?.installedAt,
         rollbackAvailable,
       },
     }

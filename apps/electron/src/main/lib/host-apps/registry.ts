@@ -106,6 +106,7 @@ function manifestToInstallationInfo(
       state: 'available',
       source,
       path: workspace.absolutePath,
+      catalogVersion: manifest.installation?.version,
     }
   }
 
@@ -115,6 +116,7 @@ function manifestToInstallationInfo(
       source,
       message: manifest.installation?.installHint ?? `模块尚未安装: ${manifest.name}`,
       action: 'download',
+      catalogVersion: manifest.installation?.version,
     }
   }
 
@@ -123,6 +125,7 @@ function manifestToInstallationInfo(
     source,
     message: workspace.error?.message ?? `模块不可用: ${manifest.name}`,
     action: 'repair',
+    catalogVersion: manifest.installation?.version,
   }
 }
 

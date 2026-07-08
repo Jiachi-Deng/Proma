@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import AdmZip from 'adm-zip'
-import type { HostAppInstallationManifest, HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
+import type { HostAppId, HostAppInstallationManifest, HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
 
 export interface HostAppInstallPackageOptions {
@@ -35,6 +35,18 @@ export type HostAppRollbackPackageOptions = Pick<
 export interface HostAppRollbackPackageResult {
   installedPath: string
   restoredFromBackupPath: string
+}
+
+export interface HostAppInstalledPackageRecord {
+  schemaVersion: 'host-app-installed-package-v0'
+  id: HostAppId
+  version?: string
+  sha256?: string
+  installedAt: string
+  installedPath: string
+  downloadUrl?: string
+  packageManifestPath?: string
+  runtimeManifestPath?: string
 }
 
 const MAX_REDIRECTS = 5
@@ -116,6 +128,7 @@ export async function installHostAppPackage(
       })
       backupCreated = false
     }
+    writeHostAppInstalledPackageRecord(options, targetPath, sha256)
     emitProgress(options, { stage: 'complete', message: '模块安装完成' })
     return { installedPath: targetPath, sha256, previousInstallBackupPath }
   } catch (error) {
@@ -162,6 +175,7 @@ export async function rollbackHostAppPackage(
       rmSyncWithRetry(currentPath, { recursive: true, force: true })
       currentMoved = false
     }
+    writeHostAppInstalledPackageRecordFromInstalledRoot(options, targetPath)
     return { installedPath: targetPath, restoredFromBackupPath: rollbackSourcePath }
   } catch (error) {
     if (existsSync(targetPath)) {
@@ -181,6 +195,98 @@ export async function rollbackHostAppPackage(
 
 export function hasHostAppRollbackBackup(hostStateDir: string, appId: string): boolean {
   return resolveLatestLastKnownGoodInstallBackup(hostStateDir, appId) != null
+}
+
+export function readHostAppInstalledPackageRecord(
+  hostStateDir: string,
+  appId: HostAppId,
+): HostAppInstalledPackageRecord | null {
+  const recordPath = resolveInstalledPackageRecordPath(hostStateDir, appId)
+  if (!existsSync(recordPath)) return null
+
+  try {
+    const value = JSON.parse(readFileSync(recordPath, 'utf-8')) as unknown
+    if (!isInstalledPackageRecord(value, appId)) return null
+    return value
+  } catch {
+    return null
+  }
+}
+
+function writeHostAppInstalledPackageRecord(
+  options: HostAppInstallPackageOptions,
+  installedPath: string,
+  sha256: string,
+): void {
+  const installedPackageVersion = readInstalledPackageVersion(installedPath, options.manifest.installation)
+  writeInstalledPackageRecord(options.hostStateDir, {
+    schemaVersion: 'host-app-installed-package-v0',
+    id: options.manifest.id,
+    version: installedPackageVersion ?? options.manifest.installation?.version,
+    sha256,
+    installedAt: new Date().toISOString(),
+    installedPath,
+    downloadUrl: options.manifest.installation?.downloadUrl,
+    packageManifestPath: options.manifest.installation?.packageManifestPath,
+    runtimeManifestPath: options.manifest.installation?.runtimeManifestPath,
+  })
+}
+
+function writeHostAppInstalledPackageRecordFromInstalledRoot(
+  options: HostAppRollbackPackageOptions,
+  installedPath: string,
+): void {
+  const version = readInstalledPackageVersion(installedPath, options.manifest.installation)
+  writeInstalledPackageRecord(options.hostStateDir, {
+    schemaVersion: 'host-app-installed-package-v0',
+    id: options.manifest.id,
+    version,
+    installedAt: new Date().toISOString(),
+    installedPath,
+    packageManifestPath: options.manifest.installation?.packageManifestPath,
+    runtimeManifestPath: options.manifest.installation?.runtimeManifestPath,
+  })
+}
+
+function writeInstalledPackageRecord(hostStateDir: string, record: HostAppInstalledPackageRecord): void {
+  const recordPath = resolveInstalledPackageRecordPath(hostStateDir, record.id)
+  mkdirSync(path.dirname(recordPath), { recursive: true })
+  const tempPath = `${recordPath}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(tempPath, `${JSON.stringify(omitUndefinedValues(record), null, 2)}\n`, 'utf-8')
+  renameWithRetry(tempPath, recordPath)
+}
+
+function resolveInstalledPackageRecordPath(hostStateDir: string, appId: HostAppId): string {
+  return path.join(hostStateDir, 'install-state', `${appId}.json`)
+}
+
+function readInstalledPackageVersion(
+  installedPath: string,
+  installation?: HostAppInstallationManifest,
+): string | undefined {
+  const packageManifestPath = installation?.packageManifestPath
+  if (!packageManifestPath) return undefined
+  const resolvedPackageManifestPath = path.resolve(installedPath, packageManifestPath)
+  if (!isPathInside(resolvedPackageManifestPath, path.resolve(installedPath))) return undefined
+  if (!existsSync(resolvedPackageManifestPath)) return undefined
+
+  try {
+    const value = JSON.parse(readFileSync(resolvedPackageManifestPath, 'utf-8')) as { version?: unknown }
+    return typeof value.version === 'string' && value.version.trim().length > 0
+      ? value.version.trim()
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isInstalledPackageRecord(value: unknown, appId: HostAppId): value is HostAppInstalledPackageRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Partial<HostAppInstalledPackageRecord>
+  return record.schemaVersion === 'host-app-installed-package-v0' &&
+    record.id === appId &&
+    typeof record.installedAt === 'string' &&
+    typeof record.installedPath === 'string'
 }
 
 function retainLastKnownGoodInstallBackup(options: {
@@ -760,4 +866,8 @@ function assertNotAborted(signal?: AbortSignal): void {
 function isPathInside(childPath: string, parentPath: string): boolean {
   const relativePath = path.relative(parentPath, childPath)
   return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+}
+
+function omitUndefinedValues<T extends object>(value: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined))
 }
