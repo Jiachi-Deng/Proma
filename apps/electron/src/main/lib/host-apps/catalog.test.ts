@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -57,6 +57,35 @@ describe('host app module catalog', () => {
     expect(loaded).toBeNull()
   })
 
+  test('Given catalog detached signature When signature is valid Then loads catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalogContent = JSON.stringify(createCatalog('file:///tmp/signed-open-design.zip'))
+    writeFileSync(catalogPath, catalogContent, 'utf-8')
+    const { signaturePath, publicKeyPath } = writeCatalogSignature(root, catalogContent)
+    const loadOptions = { signaturePath, publicKeyPath }
+
+    const loaded = loadHostAppModuleCatalog(catalogPath, loadOptions)
+
+    expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/signed-open-design.zip')
+  })
+
+  test('Given catalog detached signature When signature mismatches Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalogContent = JSON.stringify(createCatalog('file:///tmp/open-design.zip'))
+    writeFileSync(catalogPath, catalogContent, 'utf-8')
+    const { signaturePath, publicKeyPath } = writeCatalogSignature(
+      root,
+      JSON.stringify(createCatalog('file:///tmp/other-open-design.zip')),
+    )
+    const loadOptions = { signaturePath, publicKeyPath }
+
+    const loaded = loadHostAppModuleCatalog(catalogPath, loadOptions)
+
+    expect(loaded).toBeNull()
+  })
+
   test('Given remote catalog URL When refresh succeeds Then writes cache', async () => {
     const root = makeTempRoot()
     const content = JSON.stringify(createCatalog('file:///tmp/open-design.zip'))
@@ -68,6 +97,37 @@ describe('host app module catalog', () => {
 
       expect(catalog?.packages[0]?.id).toBe('open-design')
       expect(readFileSync(cachePath, 'utf-8')).toBe(content)
+    } finally {
+      await server.close()
+    }
+  })
+
+  test('Given remote catalog and detached signature When refresh succeeds Then writes catalog and signature caches', async () => {
+    const root = makeTempRoot()
+    const content = JSON.stringify(createCatalog('file:///tmp/signed-remote-open-design.zip'))
+    const { privateKey, publicKeyPath } = createCatalogSigningKey(root)
+    const signatureContent = signCatalogContent(content, privateKey)
+    const server = await startAssetServer({
+      '/host-app-catalog.json': { status: 200, body: content, contentType: 'application/json' },
+      '/host-app-catalog.sig': { status: 200, body: signatureContent, contentType: 'text/plain' },
+    })
+    const cachePath = path.join(root, 'cache', 'host-app-catalog.json')
+    const signatureCachePath = path.join(root, 'cache', 'host-app-catalog.sig')
+
+    try {
+      const refreshOptions = {
+        catalogUrl: `${server.baseUrl}/host-app-catalog.json`,
+        cachePath,
+        signatureUrl: `${server.baseUrl}/host-app-catalog.sig`,
+        signatureCachePath,
+        publicKeyPath,
+      }
+
+      const catalog = await refreshHostAppModuleCatalog(refreshOptions)
+
+      expect(catalog?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/signed-remote-open-design.zip')
+      expect(readFileSync(cachePath, 'utf-8')).toBe(content)
+      expect(readFileSync(signatureCachePath, 'utf-8')).toBe(signatureContent)
     } finally {
       await server.close()
     }
@@ -108,6 +168,41 @@ describe('host app module catalog', () => {
 
       expect(catalog?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/cached-open-design.zip')
       expect(readFileSync(cachePath, 'utf-8')).toBe(cachedContent)
+    } finally {
+      await server.close()
+    }
+  })
+
+  test('Given remote detached signature mismatches When signed cache exists Then keeps cached catalog and signature', async () => {
+    const root = makeTempRoot()
+    const cachePath = path.join(root, 'host-app-catalog.json')
+    const signatureCachePath = path.join(root, 'host-app-catalog.sig')
+    const cachedContent = JSON.stringify(createCatalog('file:///tmp/cached-signed-open-design.zip'))
+    const remoteContent = JSON.stringify(createCatalog('file:///tmp/remote-signed-open-design.zip'))
+    const { privateKey, publicKeyPath } = createCatalogSigningKey(root)
+    const cachedSignatureContent = signCatalogContent(cachedContent, privateKey)
+    const invalidRemoteSignatureContent = signCatalogContent(`${remoteContent}\n`, privateKey)
+    writeFileSync(cachePath, cachedContent, 'utf-8')
+    writeFileSync(signatureCachePath, cachedSignatureContent, 'utf-8')
+    const server = await startAssetServer({
+      '/host-app-catalog.json': { status: 200, body: remoteContent, contentType: 'application/json' },
+      '/host-app-catalog.sig': { status: 200, body: invalidRemoteSignatureContent, contentType: 'text/plain' },
+    })
+
+    try {
+      const refreshOptions = {
+        catalogUrl: `${server.baseUrl}/host-app-catalog.json`,
+        cachePath,
+        signatureUrl: `${server.baseUrl}/host-app-catalog.sig`,
+        signatureCachePath,
+        publicKeyPath,
+      }
+
+      const catalog = await refreshHostAppModuleCatalog(refreshOptions)
+
+      expect(catalog?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/cached-signed-open-design.zip')
+      expect(readFileSync(cachePath, 'utf-8')).toBe(cachedContent)
+      expect(readFileSync(signatureCachePath, 'utf-8')).toBe(cachedSignatureContent)
     } finally {
       await server.close()
     }
@@ -211,10 +306,48 @@ function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
+function createCatalogSigningKey(root: string): { privateKey: KeyObject; publicKeyPath: string } {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const publicKeyPath = path.join(root, 'host-app-catalog-public-key.pem')
+  writeFileSync(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }), 'utf-8')
+  return { privateKey, publicKeyPath }
+}
+
+function signCatalogContent(content: string, privateKey: KeyObject): string {
+  return sign(null, Buffer.from(content, 'utf-8'), privateKey).toString('base64')
+}
+
+function writeCatalogSignature(root: string, content: string): { signaturePath: string; publicKeyPath: string } {
+  const { privateKey, publicKeyPath } = createCatalogSigningKey(root)
+  const signaturePath = path.join(root, 'host-app-catalog.sig')
+  writeFileSync(signaturePath, signCatalogContent(content, privateKey), 'utf-8')
+  return { signaturePath, publicKeyPath }
+}
+
 async function startCatalogServer(options: { status: number; body: string }): Promise<{ url: string; close: () => Promise<void> }> {
-  const server = createServer((_req, res) => {
-    res.writeHead(options.status, { 'Content-Type': 'application/json' })
-    res.end(options.body)
+  const server = await startAssetServer({
+    '/host-app-catalog.json': { status: options.status, body: options.body, contentType: 'application/json' },
+  })
+
+  return {
+    url: `${server.baseUrl}/host-app-catalog.json`,
+    close: server.close,
+  }
+}
+
+async function startAssetServer(
+  routes: Record<string, { status: number; body: string; contentType?: string }>,
+): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const server = createServer((req, res) => {
+    const route = routes[req.url ?? '/']
+    if (!route) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' })
+      res.end('not found')
+      return
+    }
+
+    res.writeHead(route.status, { 'Content-Type': route.contentType ?? 'text/plain' })
+    res.end(route.body)
   })
 
   await new Promise<void>((resolveListen) => {
@@ -225,7 +358,7 @@ async function startCatalogServer(options: { status: number; body: string }): Pr
   if (!address || typeof address === 'string') throw new Error('测试 catalog server 启动失败')
 
   return {
-    url: `http://127.0.0.1:${address.port}/host-app-catalog.json`,
+    baseUrl: `http://127.0.0.1:${address.port}`,
     close: () => closeServer(server),
   }
 }

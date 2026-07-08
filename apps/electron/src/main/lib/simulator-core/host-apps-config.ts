@@ -7,12 +7,15 @@ import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 
 export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOptions {
   const hostStateDir = resolveSimulatorHostStateDir()
+  const catalogPath = resolveInitialHostAppCatalogPath(hostStateDir)
 
   return {
     startDir: __dirname,
     manifests: DEFAULT_HOST_APP_MANIFESTS,
-    moduleCatalog: loadHostAppModuleCatalog(resolveInitialHostAppCatalogPath(hostStateDir), {
+    moduleCatalog: loadHostAppModuleCatalog(catalogPath, {
       expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
+      signaturePath: resolveInitialHostAppCatalogSignaturePath(catalogPath, hostStateDir),
+      publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
     }),
     allowedWorkspaceRoots: ['vendor'],
     hostStateDir,
@@ -29,6 +32,9 @@ export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCata
   return {
     catalogUrl,
     cachePath: resolveHostAppCatalogCachePath(hostStateDir),
+    signatureUrl: process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_URL,
+    signatureCachePath: resolveHostAppCatalogSignatureCachePath(hostStateDir),
+    publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
     expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
     timeoutMs: parsePositiveInteger(process.env.PROMA_HOST_APP_CATALOG_TIMEOUT_MS),
   }
@@ -45,9 +51,28 @@ function resolveInitialHostAppCatalogPath(hostStateDir: string): string | undefi
   return fs.existsSync(cachePath) ? cachePath : undefined
 }
 
+function resolveInitialHostAppCatalogSignaturePath(
+  catalogPath: string | undefined,
+  hostStateDir: string,
+): string | undefined {
+  if (!catalogPath) return undefined
+  if (process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_PATH) {
+    return process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_PATH
+  }
+
+  const cachePath = resolveHostAppCatalogCachePath(hostStateDir)
+  if (catalogPath === cachePath) return resolveHostAppCatalogSignatureCachePath(hostStateDir)
+  return `${catalogPath}.sig`
+}
+
 function resolveHostAppCatalogCachePath(hostStateDir: string): string {
   return process.env.PROMA_HOST_APP_CATALOG_CACHE_PATH
     ?? path.join(hostStateDir, 'catalog', 'host-app-catalog.json')
+}
+
+function resolveHostAppCatalogSignatureCachePath(hostStateDir: string): string {
+  return process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_CACHE_PATH
+    ?? `${resolveHostAppCatalogCachePath(hostStateDir)}.sig`
 }
 
 function parsePositiveInteger(value?: string): number | undefined {

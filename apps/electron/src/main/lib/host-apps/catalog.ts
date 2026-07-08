@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createPublicKey, verify } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
@@ -15,11 +15,15 @@ const INSTALL_SOURCES = new Set<HostAppInstallSource>(['bundled-source', 'downlo
 
 export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
+  signaturePath?: string
+  publicKeyPath?: string
 }
 
 export interface HostAppModuleCatalogRefreshOptions extends HostAppModuleCatalogLoadOptions {
   catalogUrl: string
   cachePath?: string
+  signatureUrl?: string
+  signatureCachePath?: string
   timeoutMs?: number
 }
 
@@ -32,6 +36,10 @@ export function loadHostAppModuleCatalog(
   try {
     const content = fs.readFileSync(catalogPath, 'utf-8')
     assertCatalogSha256(content, options.expectedSha256)
+    assertCatalogSignature(content, {
+      publicKeyPath: options.publicKeyPath,
+      signaturePath: options.signaturePath,
+    })
     return parseHostAppModuleCatalog(JSON.parse(content))
   } catch (error) {
     console.warn('[Host Apps] 模块 catalog 加载失败', error)
@@ -45,15 +53,35 @@ export async function refreshHostAppModuleCatalog(
   try {
     const content = await fetchCatalogContent(options.catalogUrl, options.timeoutMs)
     assertCatalogSha256(content, options.expectedSha256)
+    const signatureContent = await fetchCatalogSignatureContent(options)
+    assertCatalogSignature(content, {
+      publicKeyPath: options.publicKeyPath,
+      signatureContent,
+    })
     const catalog = parseHostAppModuleCatalog(JSON.parse(content))
     if (options.cachePath) writeCatalogCache(options.cachePath, content)
+    if (signatureContent && options.signatureCachePath) {
+      writeCatalogCache(options.signatureCachePath, signatureContent)
+    }
     return catalog
   } catch (error) {
     console.warn('[Host Apps] 模块 catalog 远程刷新失败', error)
     return options.cachePath
-      ? loadHostAppModuleCatalog(options.cachePath, { expectedSha256: options.expectedSha256 })
+      ? loadHostAppModuleCatalog(options.cachePath, {
+          expectedSha256: options.expectedSha256,
+          signaturePath: options.signatureCachePath,
+          publicKeyPath: options.publicKeyPath,
+        })
       : null
   }
+}
+
+async function fetchCatalogSignatureContent(
+  options: HostAppModuleCatalogRefreshOptions,
+): Promise<string | null> {
+  if (!options.publicKeyPath) return null
+  if (!options.signatureUrl) throw new Error('模块 catalog signatureUrl 缺失')
+  return fetchCatalogContent(options.signatureUrl, options.timeoutMs)
 }
 
 export function applyHostAppModuleCatalog(
@@ -183,6 +211,30 @@ function assertCatalogSha256(content: string, expectedSha256?: string): void {
   if (actual !== expected) {
     throw new Error(`模块 catalog sha256 校验失败: expected ${expected}, actual ${actual}`)
   }
+}
+
+function assertCatalogSignature(
+  content: string,
+  options: {
+    publicKeyPath?: string
+    signaturePath?: string
+    signatureContent?: string | null
+  },
+): void {
+  if (!options.publicKeyPath) return
+
+  const signatureContent = options.signatureContent ?? readSignatureFile(options.signaturePath)
+  const publicKey = createPublicKey(fs.readFileSync(options.publicKeyPath, 'utf-8'))
+  const signature = Buffer.from(signatureContent.trim(), 'base64')
+  if (signature.length === 0) throw new Error('模块 catalog signature 为空')
+
+  const ok = verify(null, Buffer.from(content, 'utf-8'), publicKey, signature)
+  if (!ok) throw new Error('模块 catalog 签名校验失败')
+}
+
+function readSignatureFile(signaturePath?: string): string {
+  if (!signaturePath) throw new Error('模块 catalog signaturePath 缺失')
+  return fs.readFileSync(signaturePath, 'utf-8')
 }
 
 function normalizeSha256(value?: string): string | null {
