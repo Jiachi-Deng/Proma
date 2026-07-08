@@ -26,6 +26,7 @@ const keepOpen = process.argv.includes('--keep-open')
 const leaveRunning = process.argv.includes('--leave-running')
 const startOpenDesign = process.argv.includes('--start-open-design')
 const startOpenScience = process.argv.includes('--start-openscience')
+const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
@@ -35,15 +36,23 @@ const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
+let lastHostAppRuntimeSummary = ''
+let currentStep = 'init'
+const lastHostAppRuntimeSnapshots = new Map<string, HostAppRuntimeSnapshot>()
 
 try {
   const electronEnv = createElectronEnv()
+  printStartupBanner(electronEnv)
+  setStep('assert-vite-port-free')
   await assertPortFree(vitePort, 'Vite renderer')
 
+  setStep('start-vite')
   console.log(`[smoke:host-apps] starting Vite on ${vitePort}`)
   viteProcess = startProcess('bun', ['run', 'dev:vite'], process.env)
+  setStep('wait-vite')
   await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
 
+  setStep('start-electron')
   console.log(`[smoke:host-apps] starting Electron with CDP on ${cdpPort}`)
   const electronArgs = [
     ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
@@ -52,18 +61,22 @@ try {
   ]
   electronProcess = startProcess(electronBinary, electronArgs, electronEnv)
 
+  setStep('wait-cdp-target')
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
+  setStep('run-cdp-smoke')
   const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenDesign, startOpenScience, leaveRunning })
 
   console.log(`[smoke:host-apps] ${result.list}`)
   if (result.runtimeSummary) console.log(`[smoke:host-apps] runtime ${result.runtimeSummary}`)
   console.log('[smoke:host-apps] ok')
   if (keepOpen && electronProcess && !isExited(electronProcess)) {
-    console.log('[smoke:host-apps] keeping Electron open for manual inspection; close the window to stop Vite')
+    setStep('keep-open-wait')
+    printManualInspectionInfo()
     await waitUntilExit(electronProcess)
   }
 } catch (error) {
   console.error(`[smoke:host-apps] failed: ${error instanceof Error ? error.message : String(error)}`)
+  printFailureDiagnostics()
   if (startOpenDesign) printHostAppLogTail('open-design')
   if (startOpenScience) printHostAppLogTail('openscience')
   printTail('vite', viteProcess)
@@ -73,7 +86,44 @@ try {
   await stopProcess(electronProcess)
   killProcessListeningOnPort(cdpPort)
   await stopProcess(viteProcess)
-  rmSync(smokeHome, { recursive: true, force: true })
+  if (keepArtifacts || process.exitCode === 1) {
+    console.error(`[smoke:host-apps] keeping artifacts at ${smokeHome}`)
+  } else {
+    rmSync(smokeHome, { recursive: true, force: true })
+  }
+}
+
+function setStep(step: string): void {
+  currentStep = step
+}
+
+function printStartupBanner(env: NodeJS.ProcessEnv): void {
+  const mode = keepOpen && leaveRunning ? 'preview:host-apps-start'
+    : keepOpen ? 'preview:host-apps'
+      : startOpenDesign || startOpenScience ? 'smoke:host-apps-start'
+        : 'smoke:host-apps'
+
+  console.log(`[smoke:host-apps] mode=${mode}`)
+  console.log(`[smoke:host-apps] flags startOpenDesign=${startOpenDesign} startOpenScience=${startOpenScience} leaveRunning=${leaveRunning} keepOpen=${keepOpen}`)
+  console.log(`[smoke:host-apps] ports vite=${vitePort} cdp=${cdpPort}`)
+  console.log(`[smoke:host-apps] paths smokeHome=${smokeHome}`)
+  console.log(`[smoke:host-apps] paths smokeUserData=${smokeUserData}`)
+  console.log(`[smoke:host-apps] paths hostStateDir=${hostStateDir}`)
+  console.log(`[smoke:host-apps] env PROMA_DEV_USER_DATA=${env.PROMA_DEV_USER_DATA ?? ''}`)
+  console.log(`[smoke:host-apps] env PROMA_HOST_STATE_DIR=${env.PROMA_HOST_STATE_DIR ?? ''}`)
+  console.log(`[smoke:host-apps] artifacts keepArtifacts=${keepArtifacts} keepOnFailure=true`)
+}
+
+function printManualInspectionInfo(): void {
+  console.log('[smoke:host-apps] keeping Electron open for manual inspection; close the window to stop Vite')
+  if (leaveRunning) {
+    console.log('[smoke:host-apps] leave-running enabled: started workspaces will not be stopped by the smoke flow before manual inspection')
+    console.log('[smoke:host-apps] closing Electron triggers app shutdown cleanup for host app child processes')
+  }
+  console.log(`[smoke:host-apps] manual inspection artifacts=${smokeHome}`)
+  console.log(`[smoke:host-apps] manual inspection hostStateDir=${hostStateDir}`)
+  console.log(`[smoke:host-apps] manual inspection open-design log=${resolve(hostStateDir, 'logs', 'open-design', 'latest.log')}`)
+  console.log(`[smoke:host-apps] manual inspection openscience log=${resolve(hostStateDir, 'logs', 'openscience', 'latest.log')}`)
 }
 
 function createElectronEnv(): NodeJS.ProcessEnv {
@@ -293,6 +343,7 @@ async function runCdpSmoke(
   await call('Runtime.enable')
   await call('Page.enable')
 
+  setStep('renderer-ready')
   for (let attempt = 0; attempt < 80; attempt++) {
     const readyState = await evaluate('document.readyState')
     const hasApi = await evaluate('Boolean(window.electronAPI && window.electronAPI.listHostApps)')
@@ -314,9 +365,11 @@ async function runCdpSmoke(
     await sleep(250)
   }
 
+  setStep('open-host-apps-view')
   await evaluate('document.querySelector("button[aria-label=\\"工作区模块\\"]").click()')
   await sleep(700)
 
+  setStep('read-host-apps-view')
   const view = await evaluate(`(() => ({
     hasTitle: document.body.innerText.includes('工作区模块'),
     hasProma: document.body.innerText.includes('Proma'),
@@ -335,11 +388,16 @@ async function runCdpSmoke(
   ) as string
   const hasCatalogUpdateApi = await evaluate('typeof window.electronAPI.onHostAppCatalogUpdated === "function"')
 
+  setStep('select-open-design')
   await selectHostAppCard(evaluate, 'open-design')
+  setStep(options.startOpenDesign ? 'start-open-design' : 'preview-open-design-card')
   if (options.startOpenDesign) await startOpenDesignFromUi(evaluate, options.leaveRunning)
+  setStep('select-openscience')
   await selectHostAppCard(evaluate, 'openscience')
+  setStep(options.startOpenScience ? 'start-openscience' : 'preview-openscience-card')
   if (options.startOpenScience) await startOpenScienceFromUi(evaluate, options.leaveRunning)
 
+  setStep('read-final-runtime')
   const finalList = await evaluate(
     "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
     true,
@@ -353,6 +411,7 @@ async function runCdpSmoke(
     ].join(':')).join(','))`,
     true,
   ) as string
+  lastHostAppRuntimeSummary = runtimeSummary
 
   await closeWebSocket(ws)
 
@@ -378,6 +437,7 @@ async function startOpenDesignFromUi(
   const startClick = await waitAndClickHostAppCardButton(evaluate, 'open-design', 'start', '启动')
   if (startClick !== 'clicked') throw new Error(`Could not start OpenDesign from UI: ${startClick}`)
 
+  setStep('wait-open-design-runtime')
   const runningState = await waitForHostAppRuntime(evaluate, 'open-design', (state) => (
     state.status === 'running' &&
     typeof state.webUrl === 'string' &&
@@ -386,9 +446,11 @@ async function startOpenDesignFromUi(
     state.daemonUrl.length > 0
   ), 120_000)
 
+  setStep('open-design-health')
   await assertOpenDesignHealth(runningState)
   if (leaveRunning) return
 
+  setStep('stop-open-design')
   const stopClick = await waitAndClickHostAppCardButton(evaluate, 'open-design', 'stop', '停止')
   if (stopClick !== 'clicked') throw new Error(`Could not stop OpenDesign from UI: ${stopClick}`)
 
@@ -404,12 +466,14 @@ async function startOpenScienceFromUi(
   const startClick = await waitAndClickHostAppCardButton(evaluate, 'openscience', 'start', '启动')
   if (startClick !== 'clicked') throw new Error(`Could not start OpenScience from UI: ${startClick}`)
 
+  setStep('wait-openscience-runtime')
   const runningState = await waitForHostAppRuntime(evaluate, 'openscience', (state) => (
     state.status === 'running' &&
     typeof state.url === 'string' &&
     state.url.length > 0
   ))
 
+  setStep('openscience-health')
   const health = await evaluate(`window.electronAPI.listHostApps().then(async (result) => {
     const app = result.apps.find((item) => item.id === 'openscience')
     const url = app?.runtime?.webUrl || app?.runtime?.url
@@ -429,6 +493,7 @@ async function startOpenScienceFromUi(
   }
   if (leaveRunning) return
 
+  setStep('stop-openscience')
   const stopClick = await waitAndClickHostAppCardButton(evaluate, 'openscience', 'stop', '停止')
   if (stopClick !== 'clicked') throw new Error(`Could not stop OpenScience from UI: ${stopClick}`)
 
@@ -545,12 +610,15 @@ async function waitForHostAppRuntime(
       const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
       return {
         status: app?.status,
+        pid: app?.runtime?.pid,
+        port: app?.runtime?.port,
         url: app?.runtime?.webUrl || app?.runtime?.url,
         webUrl: app?.runtime?.webUrl,
         daemonUrl: app?.runtime?.daemonUrl,
         lastError: app?.lastError,
       }
     })`, true) as HostAppRuntimeSnapshot
+    lastHostAppRuntimeSnapshots.set(appId, lastState)
     if (predicate(lastState)) return lastState
     if (lastState.status === 'error') break
     await sleep(250)
@@ -561,10 +629,68 @@ async function waitForHostAppRuntime(
 
 interface HostAppRuntimeSnapshot {
   status?: string
+  pid?: number
+  port?: number
   url?: string
   webUrl?: string
   daemonUrl?: string
   lastError?: unknown
+}
+
+function printFailureDiagnostics(): void {
+  console.error(`[smoke:host-apps] diagnostics currentStep=${currentStep}`)
+  console.error(`[smoke:host-apps] diagnostics smokeHome=${smokeHome}`)
+  console.error(`[smoke:host-apps] diagnostics hostStateDir=${hostStateDir}`)
+  if (lastHostAppRuntimeSummary) {
+    console.error(`[smoke:host-apps] diagnostics runtime summary=${lastHostAppRuntimeSummary}`)
+  }
+
+  const ports = new Set<number>([vitePort, cdpPort])
+  for (const [appId, snapshot] of lastHostAppRuntimeSnapshots) {
+    console.error(`[smoke:host-apps] diagnostics ${appId} snapshot=${JSON.stringify(snapshot)}`)
+    for (const url of [snapshot.url, snapshot.webUrl, snapshot.daemonUrl]) {
+      const port = parseUrlPort(url)
+      if (port != null) ports.add(port)
+    }
+    if (snapshot.port != null) ports.add(snapshot.port)
+  }
+
+  for (const port of ports) printLsofPort(port)
+  for (const appId of ['open-design', 'openscience']) printHostAppLogInfo(appId)
+}
+
+function parseUrlPort(value: string | undefined): number | null {
+  if (!value) return null
+  try {
+    const port = Number(new URL(value).port)
+    return Number.isInteger(port) && port > 0 ? port : null
+  } catch {
+    return null
+  }
+}
+
+function printLsofPort(port: number): void {
+  if (process.platform === 'win32') return
+  try {
+    const output = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    if (output) console.error(`[smoke:host-apps] diagnostics lsof ${port}:\n${output}`)
+  } catch {
+    console.error(`[smoke:host-apps] diagnostics lsof ${port}: no listener`)
+  }
+}
+
+function printHostAppLogInfo(appId: string): void {
+  const logPath = resolve(hostStateDir, 'logs', appId, 'latest.log')
+  if (!existsSync(logPath)) {
+    console.error(`[smoke:host-apps] diagnostics ${appId} log missing: ${logPath}`)
+    return
+  }
+
+  const stats = statSync(logPath)
+  console.error(`[smoke:host-apps] diagnostics ${appId} log path=${logPath} size=${stats.size}`)
 }
 
 async function dismissFirstRunOnboarding(
