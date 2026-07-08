@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +9,7 @@ import AdmZip from 'adm-zip'
 import type { HostAppManifest, HostAppModuleCatalog } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 import { listHostApps } from './registry'
-import { loadHostAppModuleCatalog } from './catalog'
+import { loadHostAppModuleCatalog, refreshHostAppModuleCatalog } from './catalog'
 
 let tempDir: string | null = null
 
@@ -54,6 +55,62 @@ describe('host app module catalog', () => {
     })
 
     expect(loaded).toBeNull()
+  })
+
+  test('Given remote catalog URL When refresh succeeds Then writes cache', async () => {
+    const root = makeTempRoot()
+    const content = JSON.stringify(createCatalog('file:///tmp/open-design.zip'))
+    const server = await startCatalogServer({ status: 200, body: content })
+    const cachePath = path.join(root, 'cache', 'host-app-catalog.json')
+
+    try {
+      const catalog = await refreshHostAppModuleCatalog({ catalogUrl: server.url, cachePath })
+
+      expect(catalog?.packages[0]?.id).toBe('open-design')
+      expect(readFileSync(cachePath, 'utf-8')).toBe(content)
+    } finally {
+      await server.close()
+    }
+  })
+
+  test('Given remote catalog fails When cache exists Then refresh falls back to cache', async () => {
+    const root = makeTempRoot()
+    const cachePath = path.join(root, 'host-app-catalog.json')
+    writeFileSync(cachePath, JSON.stringify(createCatalog('file:///tmp/cached-open-design.zip')), 'utf-8')
+    const server = await startCatalogServer({ status: 503, body: 'unavailable' })
+
+    try {
+      const catalog = await refreshHostAppModuleCatalog({ catalogUrl: server.url, cachePath })
+
+      expect(catalog?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/cached-open-design.zip')
+    } finally {
+      await server.close()
+    }
+  })
+
+  test('Given remote catalog hash mismatches When cache exists Then keeps cached catalog', async () => {
+    const root = makeTempRoot()
+    const cachePath = path.join(root, 'host-app-catalog.json')
+    const cachedContent = JSON.stringify(createCatalog('file:///tmp/cached-open-design.zip'))
+    writeFileSync(cachePath, cachedContent, 'utf-8')
+    const server = await startCatalogServer({
+      status: 200,
+      body: JSON.stringify(createCatalog('file:///tmp/remote-open-design.zip')),
+    })
+    const expectedSha256 = createHash('sha256').update(cachedContent).digest('hex')
+
+    try {
+      const catalog = await refreshHostAppModuleCatalog({
+        catalogUrl: server.url,
+        cachePath,
+        expectedSha256,
+      })
+
+      expect(catalog?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/cached-open-design.zip')
+      expect(readFileSync(cachePath, 'utf-8')).toBe(cachedContent)
+    } finally {
+      await server.close()
+    }
   })
 
   test('Given catalog package metadata When listing host apps Then manifest installation is overlaid', () => {
@@ -123,6 +180,34 @@ function createZip(root: string, entries: Record<string, string>): string {
 
 function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+async function startCatalogServer(options: { status: number; body: string }): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer((_req, res) => {
+    res.writeHead(options.status, { 'Content-Type': 'application/json' })
+    res.end(options.body)
+  })
+
+  await new Promise<void>((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => resolveListen())
+  })
+
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('测试 catalog server 启动失败')
+
+  return {
+    url: `http://127.0.0.1:${address.port}/host-app-catalog.json`,
+    close: () => closeServer(server),
+  }
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolveClose, rejectClose) => {
+    server.close((error) => {
+      if (error) rejectClose(error)
+      else resolveClose()
+    })
+  })
 }
 
 function createCatalog(

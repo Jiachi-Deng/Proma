@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import path from 'node:path'
 import type {
   HostAppId,
   HostAppInstallationManifest,
@@ -16,6 +17,12 @@ export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
 }
 
+export interface HostAppModuleCatalogRefreshOptions extends HostAppModuleCatalogLoadOptions {
+  catalogUrl: string
+  cachePath?: string
+  timeoutMs?: number
+}
+
 export function loadHostAppModuleCatalog(
   catalogPath?: string,
   options: HostAppModuleCatalogLoadOptions = {},
@@ -29,6 +36,23 @@ export function loadHostAppModuleCatalog(
   } catch (error) {
     console.warn('[Host Apps] 模块 catalog 加载失败', error)
     return null
+  }
+}
+
+export async function refreshHostAppModuleCatalog(
+  options: HostAppModuleCatalogRefreshOptions,
+): Promise<HostAppModuleCatalog | null> {
+  try {
+    const content = await fetchCatalogContent(options.catalogUrl, options.timeoutMs)
+    assertCatalogSha256(content, options.expectedSha256)
+    const catalog = parseHostAppModuleCatalog(JSON.parse(content))
+    if (options.cachePath) writeCatalogCache(options.cachePath, content)
+    return catalog
+  } catch (error) {
+    console.warn('[Host Apps] 模块 catalog 远程刷新失败', error)
+    return options.cachePath
+      ? loadHostAppModuleCatalog(options.cachePath, { expectedSha256: options.expectedSha256 })
+      : null
   }
 }
 
@@ -52,6 +76,31 @@ export function applyHostAppModuleCatalog(
       },
     }
   })
+}
+
+async function fetchCatalogContent(catalogUrl: string, timeoutMs = 10000): Promise<string> {
+  const parsed = new URL(catalogUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`模块 catalog URL 协议不支持: ${parsed.protocol}`)
+  }
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+
+  try {
+    const response = await fetch(catalogUrl, { signal: controller.signal })
+    if (!response.ok) throw new Error(`模块 catalog 下载失败: HTTP ${response.status}`)
+    return await response.text()
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function writeCatalogCache(cachePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+  const tempPath = `${cachePath}.tmp-${process.pid}-${Date.now()}`
+  fs.writeFileSync(tempPath, content, 'utf-8')
+  fs.renameSync(tempPath, cachePath)
 }
 
 export function parseHostAppModuleCatalog(value: unknown): HostAppModuleCatalog {
