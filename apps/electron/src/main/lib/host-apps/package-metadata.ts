@@ -7,6 +7,7 @@ import type {
   HostAppHealthCheckType,
   HostAppHealthManifest,
   HostAppManifest,
+  HostAppRequirementsManifest,
   HostAppUiManifest,
 } from '@proma/shared'
 
@@ -37,6 +38,7 @@ export interface HostAppPackageRuntimeManifest {
   health?: Partial<HostAppHealthManifest> & {
     usesReportedUrl?: boolean
   }
+  requirements?: HostAppRequirementsManifest
   requiredArtifacts?: string[]
   unresolvedDependencies?: {
     reason?: string
@@ -113,6 +115,7 @@ export function resolveInstalledPackageLaunchManifest(
       manifest: {
         ...manifest,
         adapter: adapter.value,
+        requirements: packageRuntime.requirements,
         ui: createPackageUiManifest(manifest.ui, packageRuntime),
         health: createPackageHealthManifest(manifest.health, packageRuntime),
       },

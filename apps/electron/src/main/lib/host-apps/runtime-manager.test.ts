@@ -352,6 +352,85 @@ describe('HostAppRuntimeManager lifecycle', () => {
     await waitForFile(markerPath)
     expect(readFileSync(markerPath, 'utf-8').trim()).toBe(realpathSync(workspaceRoot))
     expect(manager.get('open-design')?.manifest?.adapter.profile).toBe('package-runtime')
+    expect(manager.get('open-design')?.manifest?.requirements).toBeUndefined()
+
+    const stop = await manager.stop('open-design')
+    expect(stop.ok).toBe(true)
+  })
+
+  test('Given source manifest has strict runtime requirement When package runtime is standalone Then source requirement is not inherited', async () => {
+    const root = makeTempRoot()
+    const workspaceRoot = path.join(root, 'vendor', 'open-design')
+    const markerPath = path.join(root, 'package-requirements.txt')
+    mkdirSync(workspaceRoot, { recursive: true })
+    writeFileSync(path.join(workspaceRoot, 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(
+      path.join(workspaceRoot, 'run-package.sh'),
+      [
+        '#!/bin/sh',
+        `printf 'started\\n' > ${shellQuote(markerPath)}`,
+        "trap 'exit 0' TERM INT",
+        'while true; do /bin/sleep 1; done',
+      ].join('\n'),
+    )
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_MODULE_PACKAGE.json'), {
+      schemaVersion: 'simulator-module-package-v0',
+      id: 'open-design',
+      runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    })
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), {
+      schemaVersion: 'simulator-open-design-runtime-manifest-v0',
+      id: 'open-design',
+      mode: 'standalone',
+      standalone: true,
+      dependencyMode: 'bundled',
+      runtime: {
+        command: ['./run-package.sh'],
+      },
+      adapter: {
+        type: 'native-host',
+        profile: 'package-runtime',
+        cwd: '.',
+      },
+      health: {
+        type: 'none',
+        timeoutMs: 1000,
+      },
+      requiredArtifacts: ['package.json', 'run-package.sh'],
+    })
+
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...sourceManifest,
+          installation: {
+            source: 'downloadable',
+            packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+            runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          },
+          requirements: {
+            runtimes: [
+              {
+                name: 'Impossible Node.js',
+                command: 'node',
+                versionArgs: ['--version'],
+                minVersion: '999.0.0',
+              },
+            ],
+          },
+        },
+      ],
+    })
+
+    const start = await manager.start('open-design')
+
+    expect(start.ok).toBe(true)
+    await waitForFile(markerPath)
+    expect(manager.get('open-design')?.manifest?.requirements).toBeUndefined()
 
     const stop = await manager.stop('open-design')
     expect(stop.ok).toBe(true)
