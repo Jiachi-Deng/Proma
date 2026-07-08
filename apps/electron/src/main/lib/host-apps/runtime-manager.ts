@@ -140,11 +140,12 @@ export class HostAppRuntimeManager {
       processHandle.child.once('exit', (code) => {
         const existing = this.apps.get(id)
         if (!existing) return
+        const expectedStop = existing.state.status === 'stopping' || existing.state.status === 'stopped'
         this.apps.set(id, {
           ...existing,
           state: {
             ...existing.state,
-            status: existing.state.status === 'stopping' ? 'stopped' : 'error',
+            status: expectedStop ? 'stopped' : 'error',
             runtime: {
               ...existing.state.runtime,
               exitedAt: new Date().toISOString(),
@@ -152,7 +153,7 @@ export class HostAppRuntimeManager {
               updatedAt: new Date().toISOString(),
             },
             lastError:
-              existing.state.status === 'stopping'
+              expectedStop
                 ? undefined
                 : {
                     code: 'HOST_APP_PROCESS_EXITED',

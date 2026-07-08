@@ -6,10 +6,13 @@
  * only verifies that the sidebar route renders and that the preload IPC bridge
  * can list and select Proma/OpenDesign/OpenScience.
  *
+ * Pass --start-openscience to also verify a real OpenScience start/health/stop
+ * cycle through the renderer UI.
+ *
  * Pass --keep-open for manual inspection after the automated checks finish.
  */
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
@@ -19,10 +22,12 @@ const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const keepOpen = process.argv.includes('--keep-open')
+const startOpenScience = process.argv.includes('--start-openscience')
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
 const smokeUserData = resolve(smokeHome, 'user-data')
+const hostStateDir = resolve(smokeHome, 'host-state')
 const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
@@ -46,10 +51,11 @@ try {
     HOME: smokeHome,
     PROMA_DEV: '1',
     PROMA_DEV_USER_DATA: smokeUserData,
+    PROMA_HOST_STATE_DIR: hostStateDir,
   })
 
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
-  const result = await runCdpSmoke(target.webSocketDebuggerUrl)
+  const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenScience })
 
   console.log(`[smoke:host-apps] ${result.list}`)
   console.log('[smoke:host-apps] ok')
@@ -59,6 +65,7 @@ try {
   }
 } catch (error) {
   console.error(`[smoke:host-apps] failed: ${error instanceof Error ? error.message : String(error)}`)
+  if (startOpenScience) printHostAppLogTail('openscience')
   printTail('vite', viteProcess)
   printTail('electron', electronProcess)
   process.exitCode = 1
@@ -96,6 +103,15 @@ function printTail(label: string, child?: ChildProcessWithoutNullStreams): void 
   if (!child) return
   const tail = outputTails.get(child)?.trim()
   if (tail) console.error(`[smoke:host-apps] ${label} output tail:\n${tail}`)
+}
+
+function printHostAppLogTail(appId: string): void {
+  const logPath = resolve(hostStateDir, 'logs', appId, 'latest.log')
+  if (!existsSync(logPath)) return
+
+  const content = readFileSync(logPath, 'utf-8')
+  const tail = content.slice(-20_000).trim()
+  if (tail) console.error(`[smoke:host-apps] ${appId} host app log tail:\n${tail}`)
 }
 
 async function waitForHttp(
@@ -146,7 +162,10 @@ async function waitForPromaTarget(
   throw new Error(`Proma renderer target was not available on CDP port ${port}`)
 }
 
-async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string }> {
+async function runCdpSmoke(
+  webSocketDebuggerUrl: string,
+  options: { startOpenScience: boolean },
+): Promise<{ list: string }> {
   const ws = new WebSocket(webSocketDebuggerUrl)
   let nextId = 1
   const pending = new Map<number, {
@@ -236,7 +255,7 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
     hasOpenScience?: boolean
   }
 
-  const list = await evaluate(
+  const initialList = await evaluate(
     "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
     true,
   ) as string
@@ -244,20 +263,125 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
 
   await selectHostAppCard(evaluate, 'open-design')
   await selectHostAppCard(evaluate, 'openscience')
+  if (options.startOpenScience) await startAndStopOpenScience(evaluate)
+
+  const finalList = await evaluate(
+    "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
+    true,
+  ) as string
 
   await closeWebSocket(ws)
 
   if (!view.hasTitle || !view.hasProma || !view.hasOpenDesign || !view.hasOpenScience) {
     throw new Error(`Host Apps view did not render expected labels: ${JSON.stringify(view)}`)
   }
-  if (!list.includes('proma:active') || !list.includes('open-design:') || !list.includes('openscience:')) {
-    throw new Error(`Host Apps IPC returned unexpected list: ${list}`)
+  if (!initialList.includes('proma:active') || !initialList.includes('open-design:') || !initialList.includes('openscience:')) {
+    throw new Error(`Host Apps IPC returned unexpected list: ${initialList}`)
   }
   if (hasCatalogUpdateApi !== true) {
     throw new Error('Host Apps catalog update preload API is not available')
   }
 
-  return { list }
+  return { list: finalList }
+}
+
+async function startAndStopOpenScience(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  await selectHostAppCard(evaluate, 'openscience')
+
+  const startClick = await waitAndClickHostAppCardButton(evaluate, 'openscience', '启动')
+  if (startClick !== 'clicked') throw new Error(`Could not start OpenScience from UI: ${startClick}`)
+
+  const runningState = await waitForHostAppRuntime(evaluate, 'openscience', (state) => (
+    state.status === 'running' &&
+    typeof state.url === 'string' &&
+    state.url.length > 0
+  ))
+
+  const health = await evaluate(`window.electronAPI.listHostApps().then(async (result) => {
+    const app = result.apps.find((item) => item.id === 'openscience')
+    const url = app?.runtime?.webUrl || app?.runtime?.url
+    if (!url) return { ok: false, reason: 'missing-url', app }
+    const response = await fetch(new URL('/global/health', url).toString())
+    const body = await response.json().catch(() => null)
+    return { ok: response.ok, status: response.status, body, url }
+  })`, true) as {
+    ok?: boolean
+    status?: number
+    body?: { healthy?: boolean } | null
+    url?: string
+    reason?: string
+  }
+  if (health.ok !== true || health.body?.healthy !== true) {
+    throw new Error(`OpenScience health check failed: ${JSON.stringify(health)} state=${JSON.stringify(runningState)}`)
+  }
+
+  const stopClick = await waitAndClickHostAppCardButton(evaluate, 'openscience', '停止')
+  if (stopClick !== 'clicked') throw new Error(`Could not stop OpenScience from UI: ${stopClick}`)
+
+  await waitForHostAppRuntime(evaluate, 'openscience', (state) => state.status === 'stopped')
+}
+
+async function clickHostAppCardButton(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: string,
+  label: string,
+): Promise<string> {
+  return await evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+    if (!card) return 'missing-card'
+    const button = Array.from(card.querySelectorAll('button'))
+      .find((item) => item.innerText.includes(${JSON.stringify(label)}))
+    if (!button) return 'missing-button:' + ${JSON.stringify(label)}
+    if (button.disabled) return 'disabled-button:' + ${JSON.stringify(label)}
+    button.click()
+    return 'clicked'
+  })()`) as string
+}
+
+async function waitAndClickHostAppCardButton(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: string,
+  label: string,
+  timeoutMs = 10_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let lastResult = 'not-attempted'
+
+  while (Date.now() < deadline) {
+    lastResult = await clickHostAppCardButton(evaluate, appId, label)
+    if (lastResult === 'clicked') return lastResult
+    await sleep(250)
+  }
+
+  return lastResult
+}
+
+async function waitForHostAppRuntime(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: string,
+  predicate: (state: { status?: string; url?: string; lastError?: unknown }) => boolean,
+  timeoutMs = 60_000,
+): Promise<{ status?: string; url?: string; lastError?: unknown }> {
+  const deadline = Date.now() + timeoutMs
+  let lastState: { status?: string; url?: string; lastError?: unknown } = {}
+
+  while (Date.now() < deadline) {
+    lastState = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
+      return {
+        status: app?.status,
+        url: app?.runtime?.webUrl || app?.runtime?.url,
+        lastError: app?.lastError,
+      }
+    })`, true) as { status?: string; url?: string; lastError?: unknown }
+    if (predicate(lastState)) return lastState
+    if (lastState.status === 'error') break
+    await sleep(250)
+  }
+
+  throw new Error(`Timed out waiting for ${appId} runtime state: ${JSON.stringify(lastState)}`)
 }
 
 async function dismissFirstRunOnboarding(
