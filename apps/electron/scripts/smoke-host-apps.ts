@@ -31,6 +31,8 @@ const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const openDesignProfile = process.env.PROMA_OPEN_DESIGN_PROFILE?.trim() || 'source-dev'
 const vitePort = 5173
 const loopbackHosts = ['127.0.0.1', '::1'] as const
+const pageFrameIsolationRetryLimit = 5
+const pageFrameIsolationRetryDelayMs = 150
 const IFRAME_ISOLATION_EXPRESSION = `(() => ({
   href: location.href,
   hasElectronAPI: Boolean(window.electronAPI),
@@ -808,10 +810,17 @@ async function waitForHostAppIframeIsolation(
       }
     }
 
-    const frameSnapshots = await readPageFrameIsolationSnapshots(expectedOrigin)
-    if (frameSnapshots.length > 0) {
-      assertIframeIsolationSnapshots(appId, frameSnapshots)
-      return
+    try {
+      const frameSnapshots = await readPageFrameIsolationSnapshots(expectedOrigin)
+      if (frameSnapshots.length > 0) {
+        assertIframeIsolationSnapshots(appId, frameSnapshots)
+        return
+      }
+    } catch (error) {
+      if (!isCdpContextLifecycleError(error)) throw error
+      lastSummary = `page frame context not stable for origin ${expectedOrigin}: ${formatUnknownError(error)}`
+      await sleep(250)
+      continue
     }
 
     lastSummary = `no iframe contexts for origin ${expectedOrigin}; targets=${formatCdpTargetSummary(await listCdpTargets())}`
@@ -853,6 +862,22 @@ async function readIframeIsolationSnapshot(target: CdpTargetSummary): Promise<Ho
 }
 
 async function readPageFrameIsolationSnapshots(expectedOrigin: string): Promise<HostAppIframeIsolationSnapshot[]> {
+  let lastContextError: unknown
+  for (let attempt = 1; attempt <= pageFrameIsolationRetryLimit; attempt += 1) {
+    try {
+      return await readPageFrameIsolationSnapshotsOnce(expectedOrigin)
+    } catch (error) {
+      if (!isCdpContextLifecycleError(error)) throw error
+      lastContextError = error
+      if (attempt === pageFrameIsolationRetryLimit) break
+      await sleep(pageFrameIsolationRetryDelayMs)
+    }
+  }
+
+  throw lastContextError instanceof Error ? lastContextError : new Error(formatUnknownError(lastContextError))
+}
+
+async function readPageFrameIsolationSnapshotsOnce(expectedOrigin: string): Promise<HostAppIframeIsolationSnapshot[]> {
   const pageTarget = (await listCdpTargets()).find((target) => (
     target.type === 'page' &&
     target.url === `http://localhost:${vitePort}/` &&
@@ -862,7 +887,7 @@ async function readPageFrameIsolationSnapshots(expectedOrigin: string): Promise<
 
   const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
   let nextId = 1
-  const contexts: CdpExecutionContextSummary[] = []
+  let contexts: CdpExecutionContextSummary[] = []
   const pending = new Map<number, {
     resolve: (value: unknown) => void
     reject: (error: Error) => void
@@ -878,6 +903,15 @@ async function readPageFrameIsolationSnapshots(expectedOrigin: string): Promise<
     }
     if (message.method === 'Runtime.executionContextCreated' && message.params?.context) {
       contexts.push(message.params.context)
+      return
+    }
+    if (message.method === 'Runtime.executionContextDestroyed') {
+      const contextId = (message.params as { executionContextId?: number } | undefined)?.executionContextId
+      if (contextId != null) contexts = contexts.filter((context) => context.id !== contextId)
+      return
+    }
+    if (message.method === 'Runtime.executionContextsCleared') {
+      contexts = []
       return
     }
     if (message.id == null) return
@@ -942,6 +976,18 @@ async function readPageFrameIsolationSnapshots(expectedOrigin: string): Promise<
   } finally {
     await closeWebSocket(ws)
   }
+}
+
+function isCdpContextLifecycleError(error: unknown): boolean {
+  const message = formatUnknownError(error)
+  return message.includes('Cannot find context with specified id') ||
+    message.includes('Execution context was destroyed') ||
+    message.includes('execution context was destroyed') ||
+    message.includes('Cannot find default execution context')
+}
+
+function formatUnknownError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function evaluateCdpTarget(webSocketDebuggerUrl: string, expression: string): Promise<unknown> {
