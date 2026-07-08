@@ -199,6 +199,7 @@ export interface HostAppInstallationInfo {
   installedVersion?: string
   installedSha256?: string
   installedAt?: string
+  updateAvailable?: boolean
   rollbackAvailable?: boolean
 }
 

@@ -302,6 +302,7 @@ describe('host app module catalog', () => {
       'open-design/package.json': '{"name":"open-design"}',
     })
     const catalog = createCatalog(pathToFileURL(archivePath).toString(), {
+      version: '1.0.0',
       expectedRootMarkers: ['package.json'],
     })
     const manager = new HostAppRuntimeManager({
@@ -318,7 +319,21 @@ describe('host app module catalog', () => {
 
     expect(result.ok).toBe(true)
     expect(result.app?.installation?.state).toBe('available')
+    expect(result.app?.installation?.catalogVersion).toBe('1.0.0')
+    expect(result.app?.installation?.installedVersion).toBe('1.0.0')
+    expect(result.app?.installation?.updateAvailable).toBe(false)
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
+
+    manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
+      version: '2.0.0',
+      expectedRootMarkers: ['package.json'],
+    }))
+
+    const [updatedCatalogApp] = manager.list()
+
+    expect(updatedCatalogApp?.installation?.catalogVersion).toBe('2.0.0')
+    expect(updatedCatalogApp?.installation?.installedVersion).toBe('1.0.0')
+    expect(updatedCatalogApp?.installation?.updateAvailable).toBe(true)
   })
 })
 

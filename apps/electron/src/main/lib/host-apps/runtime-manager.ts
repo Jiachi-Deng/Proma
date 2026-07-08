@@ -568,13 +568,16 @@ export class HostAppRuntimeManager {
     if (!app.installation || app.installation.source !== 'downloadable') return app
     const installedRecord = readHostAppInstalledPackageRecord(this.hostStateDir, app.id)
     const rollbackAvailable = hasHostAppRollbackBackup(this.hostStateDir, app.id)
+    const catalogVersion = app.installation.catalogVersion
+    const installedVersion = installedRecord?.version
     return {
       ...app,
       installation: {
         ...app.installation,
-        installedVersion: installedRecord?.version,
+        installedVersion,
         installedSha256: installedRecord?.sha256,
         installedAt: installedRecord?.installedAt,
+        updateAvailable: catalogVersion != null && installedVersion != null && catalogVersion !== installedVersion,
         rollbackAvailable,
       },
     }
