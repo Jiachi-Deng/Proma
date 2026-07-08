@@ -8,7 +8,7 @@
  */
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -120,6 +120,8 @@ function createCatalogPackage(id: 'open-design' | 'openscience', archive: HostAp
       sha256: archive.sha256,
       sizeBytes: archive.sizeBytes,
       expectedRootMarkers: archive.expectedRootMarkers,
+      packageManifestPath: archive.packageManifestPath,
+      runtimeManifestPath: archive.runtimeManifestPath,
     },
   }
 }
@@ -276,6 +278,10 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   await assertInitialDownloadableState(evaluate)
   await installFromCard(evaluate, 'open-design')
   await installFromCard(evaluate, 'openscience')
+  await startInstalledRuntime(evaluate, 'open-design')
+  await startInstalledRuntime(evaluate, 'openscience')
+  await stopInstalledRuntime(evaluate, 'open-design')
+  await stopInstalledRuntime(evaluate, 'openscience')
   await selectHostAppCard(evaluate, 'open-design')
   await selectHostAppCard(evaluate, 'openscience')
 
@@ -347,6 +353,93 @@ async function installFromCard(
   })()`)
   if (clickResult !== 'clicked') throw new Error(`Could not click install for ${appId}: ${String(clickResult)}`)
   await waitForInstalled(evaluate, appId)
+}
+
+async function startInstalledRuntime(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  const result = await evaluate(`window.electronAPI.startHostApp({ id: ${JSON.stringify(appId)} }).then((result) => ({
+    ok: result.ok,
+    status: result.app?.status,
+    error: result.error?.code,
+    details: result.error?.details,
+  }))`, true) as {
+    ok?: boolean
+    status?: string
+    error?: string
+    details?: string
+  }
+
+  if (result.ok !== true) {
+    throw new Error(`Host App fixture failed to start: ${appId} => ${JSON.stringify(result)}`)
+  }
+
+  await waitForHostAppStatus(evaluate, appId, 'running')
+  await waitForRuntimeMarker(appId)
+}
+
+async function stopInstalledRuntime(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  const result = await evaluate(`window.electronAPI.stopHostApp({ id: ${JSON.stringify(appId)} }).then((result) => ({
+    ok: result.ok,
+    status: result.app?.status,
+    error: result.error?.code,
+  }))`, true) as {
+    ok?: boolean
+    status?: string
+    error?: string
+  }
+
+  if (result.ok !== true) {
+    throw new Error(`Host App fixture failed to stop: ${appId} => ${JSON.stringify(result)}`)
+  }
+
+  await waitForHostAppStatus(evaluate, appId, 'stopped')
+}
+
+async function waitForHostAppStatus(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  status: 'running' | 'stopped',
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
+      return app ? app.status + ':' + app.installation?.state + ':' + app.manifest?.adapter?.profile : 'missing'
+    })`, true)
+    if (
+      typeof state === 'string' &&
+      (
+        state.startsWith(`${status}:available:standalone-fixture`) ||
+        (status === 'stopped' && state.startsWith('stopped:available:'))
+      )
+    ) {
+      return
+    }
+    if (attempt === 79) throw new Error(`Host App fixture did not reach ${status}: ${appId} => ${String(state)}`)
+    await sleep(250)
+  }
+}
+
+async function waitForRuntimeMarker(appId: 'open-design' | 'openscience'): Promise<void> {
+  const markerPath = path.join(hostStateDir, `${appId}-fixture-runtime.txt`)
+  const expectedCwd = realpathSync(path.join(simulatorRoot, 'vendor', appId))
+
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (existsSync(markerPath)) {
+      const actualCwd = readFileSync(markerPath, 'utf-8').trim()
+      if (actualCwd !== expectedCwd) {
+        throw new Error(`Host App fixture started with wrong cwd: ${appId} => ${actualCwd}, expected ${expectedCwd}`)
+      }
+      return
+    }
+    await sleep(250)
+  }
+
+  throw new Error(`Host App fixture runtime marker was not written: ${markerPath}`)
 }
 
 async function waitForInstalled(
