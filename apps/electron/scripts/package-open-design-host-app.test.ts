@@ -23,6 +23,21 @@ type DryRunPackageOutput = {
         linkType: string
         linkTarget?: string
       }>
+      copyPlan: {
+        mode: string
+        ready: boolean
+        reason: string
+        uniqueSourceCount: number
+        blockedBy: string[]
+        entries: Array<{
+          name: string
+          sourceKind: string
+          sourcePath?: string
+          destinationPath: string
+          linkPath: string
+          originalLinkTarget?: string
+        }>
+      }
     }
     unresolvedDependencies: {
       externalNodeModulesRequired: boolean
@@ -141,7 +156,7 @@ describe('OpenDesign host app package builder', () => {
     expect(output.runtimeManifestSummary.externalDependencyCount).toBeGreaterThan(0)
   })
 
-  test('Given fake OpenDesign root with pnpm symlinked dependency When dry-run CLI runs Then it reports non-portable dependency layout', async () => {
+  test('Given fake OpenDesign root with pnpm symlinked dependency When dry-run CLI runs Then it reports non-portable layout and resolved-target copy plan', async () => {
     const root = makeTempDir('proma-open-design-layout-')
     const openDesignRoot = path.join(root, 'open-design')
     const outDir = path.join(root, 'out')
@@ -166,7 +181,9 @@ describe('OpenDesign host app package builder', () => {
 
     const output = JSON.parse(result.stdout) as DryRunPackageOutput
     const dependencyLayout = output.runtimeManifest.dependencyLayout
+    const copyPlan = dependencyLayout.copyPlan
     const nextDependency = dependencyLayout.dependencies.find((dependency) => dependency.name === 'next')
+    const nextCopyPlanEntry = copyPlan.entries.find((entry) => entry.name === 'next')
 
     expect(dependencyLayout.portable).toBe(false)
     expect(dependencyLayout.symlinkDependencyCount).toBeGreaterThan(0)
@@ -177,6 +194,24 @@ describe('OpenDesign host app package builder', () => {
       linkType: 'symlink',
       linkTarget: '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
     })
+    expect(copyPlan.mode).toBe('dereference-pnpm-symlinks')
+    expect(copyPlan.ready).toBe(false)
+    expect(copyPlan.reason).toMatch(/transitive/i)
+    expect(copyPlan.reason).toMatch(/native/i)
+    expect(copyPlan.reason).toMatch(/verify/i)
+    expect(copyPlan.blockedBy.some((reason) => /transitive/i.test(reason))).toBe(true)
+    expect(copyPlan.blockedBy.some((reason) => /native/i.test(reason) && /verif/i.test(reason))).toBe(true)
+    expect(copyPlan.uniqueSourceCount).toBeGreaterThan(0)
+    expect(nextCopyPlanEntry).toMatchObject({
+      name: 'next',
+      sourcePath: 'node_modules/.pnpm/next@16.2.6/node_modules/next',
+      destinationPath: 'apps/web/node_modules/next',
+      sourceKind: 'pnpm-store',
+      linkPath: 'apps/web/node_modules/next',
+      originalLinkTarget: '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    })
+    expect(nextCopyPlanEntry?.sourcePath).not.toBe(nextCopyPlanEntry?.linkPath)
+    expect(nextCopyPlanEntry?.sourcePath).not.toBe('apps/web/node_modules/next')
   })
 })
 

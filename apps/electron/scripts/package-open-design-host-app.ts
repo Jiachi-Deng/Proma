@@ -50,6 +50,7 @@ interface DependencyLayoutSummary {
   nonPortableReasons: string[]
   nextSteps: string[]
   dependencies: DependencyLinkSummary[]
+  copyPlan: DependencyCopyPlan
 }
 
 interface DependencyLinkSummary {
@@ -60,6 +61,29 @@ interface DependencyLinkSummary {
   linkType: 'symlink' | 'directory' | 'missing' | 'file' | 'other'
   linkTarget?: string
   resolvedTarget?: string
+  targetWithinOpenDesignRoot?: boolean
+}
+
+interface DependencyCopyPlan {
+  mode: 'dereference-pnpm-symlinks'
+  ready: false
+  reason: string
+  entryCount: number
+  uniqueSourceCount: number
+  unresolvedEntryCount: number
+  blockedBy: string[]
+  entries: DependencyCopyPlanEntry[]
+}
+
+interface DependencyCopyPlanEntry {
+  requestedBy: string
+  requestedByPath: string
+  name: string
+  sourceKind: 'workspace-package' | 'pnpm-store' | 'node-modules-directory' | 'missing' | 'other'
+  sourcePath?: string
+  destinationPath: string
+  linkPath: string
+  originalLinkTarget?: string
   targetWithinOpenDesignRoot?: boolean
 }
 
@@ -426,6 +450,7 @@ function createDependencyLayoutSummary(
   const missingDependencyCount = dependencies.filter((dependency) => dependency.linkType === 'missing').length
   const rootNodeModulesExists = existsSync(path.join(openDesignRoot, 'node_modules'))
   const pnpmVirtualStoreExists = existsSync(path.join(openDesignRoot, 'node_modules', '.pnpm'))
+  const copyPlan = createDependencyCopyPlan(dependencies)
 
   return {
     portable: false,
@@ -447,6 +472,7 @@ function createDependencyLayoutSummary(
       'Only switch dependencyMode to standalone after a package installed in an isolated directory can launch without the source repo node_modules.',
     ],
     dependencies,
+    copyPlan,
   }
 }
 
@@ -487,6 +513,54 @@ function inspectDependencyLink(
   if (stats.isDirectory()) return { ...base, linkType: 'directory' }
   if (stats.isFile()) return { ...base, linkType: 'file' }
   return { ...base, linkType: 'other' }
+}
+
+function createDependencyCopyPlan(dependencies: readonly DependencyLinkSummary[]): DependencyCopyPlan {
+  const entries = dependencies.map(createDependencyCopyPlanEntry)
+  const unresolvedEntryCount = entries.filter((entry) => !entry.sourcePath || entry.sourceKind === 'missing').length
+
+  return {
+    mode: 'dereference-pnpm-symlinks',
+    ready: false,
+    reason: 'This is a copy plan only. It resolves direct runtime dependency symlinks to source directories, but it does not yet compute a complete transitive dependency closure or verify native modules for the target platform.',
+    entryCount: entries.length,
+    uniqueSourceCount: uniqueSorted(entries.map((entry) => entry.sourcePath).filter((value): value is string => Boolean(value))).length,
+    unresolvedEntryCount,
+    blockedBy: [
+      'transitive dependency closure has not been materialized',
+      'native dependency compatibility has not been verified on the bundled Node 24 runtime',
+      'copy output has not been launched from an isolated install root',
+    ],
+    entries,
+  }
+}
+
+function createDependencyCopyPlanEntry(dependency: DependencyLinkSummary): DependencyCopyPlanEntry {
+  const sourcePath = dependency.resolvedTarget ?? (
+    dependency.linkType === 'directory' ? dependency.nodeModulesPath : undefined
+  )
+  return {
+    requestedBy: dependency.requestedBy,
+    requestedByPath: dependency.requestedByPath,
+    name: dependency.name,
+    sourceKind: classifyDependencySource(sourcePath, dependency.linkType),
+    sourcePath,
+    destinationPath: dependency.nodeModulesPath,
+    linkPath: dependency.nodeModulesPath,
+    originalLinkTarget: dependency.linkTarget,
+    targetWithinOpenDesignRoot: dependency.targetWithinOpenDesignRoot,
+  }
+}
+
+function classifyDependencySource(
+  sourcePath: string | undefined,
+  linkType: DependencyLinkSummary['linkType'],
+): DependencyCopyPlanEntry['sourceKind'] {
+  if (!sourcePath || linkType === 'missing') return 'missing'
+  if (sourcePath.includes('node_modules/.pnpm/')) return 'pnpm-store'
+  if (sourcePath.startsWith('apps/') || sourcePath.startsWith('packages/')) return 'workspace-package'
+  if (linkType === 'directory') return 'node-modules-directory'
+  return 'other'
 }
 
 function buildDependencyLayoutNonPortableReasons(options: {
