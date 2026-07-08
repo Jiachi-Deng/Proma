@@ -55,6 +55,8 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
 
   if (manifest.kind !== 'host') {
     const appStateDir = path.join(options.hostStateDir, manifest.id)
+    env.PROMA_HOST_APP_STATE_DIR = appStateDir
+    env.PROMA_HOST_APP_DATA_DIR = path.join(appStateDir, 'data')
     env.HOME = path.join(appStateDir, 'home')
     env.XDG_CONFIG_HOME = path.join(appStateDir, 'config')
     env.XDG_DATA_HOME = path.join(appStateDir, 'data')

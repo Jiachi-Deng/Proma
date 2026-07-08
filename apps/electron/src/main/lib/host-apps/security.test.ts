@@ -65,6 +65,8 @@ describe('buildHostAppEnv', () => {
     const env = buildHostAppEnv(openDesignManifest, { hostStateDir })
     const appStateDir = path.join(hostStateDir, 'open-design')
 
+    expect(env.PROMA_HOST_APP_STATE_DIR).toBe(appStateDir)
+    expect(env.PROMA_HOST_APP_DATA_DIR).toBe(path.join(appStateDir, 'data'))
     expect(env.HOME).toBe(path.join(appStateDir, 'home'))
     expect(env.COREPACK_HOME).toBe(path.join(appStateDir, 'corepack'))
     expect(env.PNPM_HOME).toBe(path.join(appStateDir, 'pnpm-home'))
@@ -73,6 +75,32 @@ describe('buildHostAppEnv', () => {
     expect(env.OD_DATA_DIR).toBe(path.join(appStateDir, 'data'))
     expect(env.OD_PACKAGED_NAMESPACE).toBeUndefined()
     expect(env.OD_RESOURCE_ROOT).toBeUndefined()
+  })
+
+  test('Given external workspace root When building env Then mutable data dirs stay outside install root', () => {
+    const hostStateDir = path.join('/tmp', 'host-state')
+    const workspaceRoot = path.join('/tmp', 'simulator', 'vendor', 'openscience')
+    const env = buildHostAppEnv(openScienceManifest, { hostStateDir, workspaceRoot })
+
+    const mutableDirs = [
+      env.PROMA_HOST_APP_STATE_DIR,
+      env.PROMA_HOST_APP_DATA_DIR,
+      env.HOME,
+      env.XDG_CONFIG_HOME,
+      env.XDG_DATA_HOME,
+      env.XDG_CACHE_HOME,
+      env.XDG_STATE_HOME,
+      env.COREPACK_HOME,
+      env.PNPM_HOME,
+      env.npm_config_cache,
+      env.npm_config_store_dir,
+    ].filter((value): value is string => Boolean(value))
+
+    expect(mutableDirs.length).toBeGreaterThan(0)
+    for (const dir of mutableDirs) {
+      expect(isPathInside(dir, workspaceRoot)).toBe(false)
+      expect(isPathInside(dir, hostStateDir)).toBe(true)
+    }
   })
 
   test('Given OpenDesign packaged headless profile When building env Then provides packaged runtime paths', () => {
@@ -91,6 +119,8 @@ describe('buildHostAppEnv', () => {
     expect(env.OD_DATA_DIR).toBe(path.join(appStateDir, 'data'))
     expect(env.OD_PACKAGED_NAMESPACE).toBe('simulator-open-design')
     expect(env.OD_RESOURCE_ROOT).toBe(workspaceRoot)
+    expect(isPathInside(env.OD_DATA_DIR!, workspaceRoot)).toBe(false)
+    expect(isPathInside(env.OD_DATA_DIR!, hostStateDir)).toBe(true)
   })
 
   test('Given OpenScience workspace When building env Then isolates XDG state', () => {
@@ -105,3 +135,8 @@ describe('buildHostAppEnv', () => {
     expect(env.XDG_STATE_HOME).toBe(path.join(appStateDir, 'state'))
   })
 })
+
+function isPathInside(childPath: string, parentPath: string): boolean {
+  const relativePath = path.relative(parentPath, childPath)
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+}

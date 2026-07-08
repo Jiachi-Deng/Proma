@@ -24,6 +24,7 @@ export interface HostAppInstallPackageOptions {
 export interface HostAppInstallPackageResult {
   installedPath: string
   sha256: string
+  previousInstallBackupPath?: string
 }
 
 const MAX_REDIRECTS = 5
@@ -57,6 +58,7 @@ export async function installHostAppPackage(
   const stagePath = path.join(targetParent, `.${targetName}.installing-${installId}`)
   const backupPath = path.join(targetParent, `.${targetName}.previous-${installId}`)
   let backupCreated = false
+  let previousInstallBackupPath: string | undefined
 
   try {
     emitProgress(options, {
@@ -96,15 +98,16 @@ export async function installHostAppPackage(
     }
     renameWithRetry(stagePath, targetPath)
     if (backupCreated) {
+      previousInstallBackupPath = retainLastKnownGoodInstallBackup({
+        appId: options.manifest.id,
+        backupPath,
+        hostStateDir: options.hostStateDir,
+        installId,
+      })
       backupCreated = false
-      try {
-        rmSyncWithRetry(backupPath, { recursive: true, force: true })
-      } catch (cleanupError) {
-        console.warn(`[Host Apps] 旧模块备份清理失败: ${backupPath}`, cleanupError)
-      }
     }
     emitProgress(options, { stage: 'complete', message: '模块安装完成' })
-    return { installedPath: targetPath, sha256 }
+    return { installedPath: targetPath, sha256, previousInstallBackupPath }
   } catch (error) {
     if (existsSync(stagePath)) {
       rmSyncWithRetry(stagePath, { recursive: true, force: true })
@@ -120,6 +123,28 @@ export async function installHostAppPackage(
       rmSyncWithRetry(backupPath, { recursive: true, force: true })
     }
     await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+function retainLastKnownGoodInstallBackup(options: {
+  appId: string
+  backupPath: string
+  hostStateDir: string
+  installId: string
+}): string {
+  const backupRoot = path.join(options.hostStateDir, 'last-known-good', options.appId)
+  const retainedPath = path.join(backupRoot, options.installId)
+  mkdirSync(backupRoot, { recursive: true })
+  renameWithRetry(options.backupPath, retainedPath)
+  pruneLastKnownGoodInstallBackups(backupRoot, retainedPath)
+  return retainedPath
+}
+
+function pruneLastKnownGoodInstallBackups(backupRoot: string, retainedPath: string): void {
+  const keepName = path.basename(retainedPath)
+  for (const entry of readdirSync(backupRoot, { withFileTypes: true })) {
+    if (entry.name === keepName) continue
+    rmSyncWithRetry(path.join(backupRoot, entry.name), { recursive: true, force: true })
   }
 }
 
@@ -558,11 +583,7 @@ function runDependencyMaterializationCommand(
     }
     const child = spawn(command[0], command.slice(1), {
       cwd,
-      env: {
-        ...process.env,
-        HUSKY: '0',
-        PATH: prependPathPrefixes(options.runtimePathPrefixes, process.env.PATH),
-      },
+      env: buildDependencyMaterializationEnv(options),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const cleanup = () => {
@@ -604,6 +625,32 @@ function runDependencyMaterializationCommand(
 
     signal?.addEventListener('abort', abort, { once: true })
   })
+}
+
+function buildDependencyMaterializationEnv(options: HostAppInstallPackageOptions): NodeJS.ProcessEnv {
+  const installEnvDir = path.join(options.hostStateDir, 'install-env', options.manifest.id)
+  return {
+    HOME: path.join(installEnvDir, 'home'),
+    PATH: prependPathPrefixes(options.runtimePathPrefixes, process.env.PATH),
+    SHELL: process.env.SHELL,
+    TMPDIR: process.env.TMPDIR,
+    USER: process.env.USER,
+    LANG: process.env.LANG,
+    LC_ALL: process.env.LC_ALL,
+    LC_CTYPE: process.env.LC_CTYPE,
+    HUSKY: '0',
+    NO_COLOR: '1',
+    PROMA_HOST_APP_ID: options.manifest.id,
+    PROMA_HOST_STATE_DIR: options.hostStateDir,
+    XDG_CONFIG_HOME: path.join(installEnvDir, 'config'),
+    XDG_DATA_HOME: path.join(installEnvDir, 'data'),
+    XDG_CACHE_HOME: path.join(installEnvDir, 'cache'),
+    XDG_STATE_HOME: path.join(installEnvDir, 'state'),
+    COREPACK_HOME: path.join(installEnvDir, 'corepack'),
+    PNPM_HOME: path.join(installEnvDir, 'pnpm-home'),
+    npm_config_cache: path.join(installEnvDir, 'npm-cache'),
+    npm_config_store_dir: path.join(installEnvDir, 'pnpm-store'),
+  }
 }
 
 function prependPathPrefixes(prefixes: readonly string[] | undefined, existingPath: string | undefined): string | undefined {

@@ -47,6 +47,7 @@ describe('host app installer', () => {
 
   test('Given existing module directory When install package succeeds Then atomically replaces it', async () => {
     const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
     const installedRoot = path.join(root, 'vendor', 'open-design')
     mkdirSync(installedRoot, { recursive: true })
     writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"old-open-design"}', 'utf-8')
@@ -63,15 +64,19 @@ describe('host app installer', () => {
     const result = await installHostAppPackage({
       manifest,
       simulatorRoot: root,
-      hostStateDir: path.join(root, '.state'),
+      hostStateDir,
       allowedWorkspaceRoots: ['vendor'],
     })
 
     expect(result.installedPath).toBe(installedRoot)
+    expect(result.previousInstallBackupPath).toMatch(path.join(hostStateDir, 'last-known-good', 'open-design'))
+    expect(readFileSync(path.join(result.previousInstallBackupPath!, 'package.json'), 'utf-8')).toContain('old-open-design')
+    expect(readFileSync(path.join(result.previousInstallBackupPath!, 'old-only.txt'), 'utf-8')).toBe('old version')
     expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('new-open-design')
     expect(readFileSync(path.join(installedRoot, 'new-only.txt'), 'utf-8')).toBe('new version')
     expect(existsSync(path.join(installedRoot, 'old-only.txt'))).toBe(false)
     expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+    expect(listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')).toEqual([path.basename(result.previousInstallBackupPath!)])
   })
 
   test('Given packaged required artifacts When install package Then artifacts resolve under installed package root', async () => {
@@ -256,6 +261,7 @@ describe('host app installer', () => {
 
   test('Given runtime manager with available module When force install succeeds Then it replaces files', async () => {
     const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
     const installedRoot = path.join(root, 'vendor', 'open-design')
     mkdirSync(installedRoot, { recursive: true })
     writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"stable-open-design"}', 'utf-8')
@@ -267,7 +273,7 @@ describe('host app installer', () => {
     })
     const manager = new HostAppRuntimeManager({
       simulatorRoot: root,
-      hostStateDir: path.join(root, '.state'),
+      hostStateDir,
       allowedWorkspaceRoots: ['vendor'],
       manifests: [manifest],
     })
@@ -277,6 +283,52 @@ describe('host app installer', () => {
     expect(result.ok).toBe(true)
     expect(result.app?.installation?.state).toBe('available')
     expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('new-open-design')
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+    const retainedBackups = listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')
+    expect(retainedBackups.length).toBe(1)
+    expect(readFileSync(path.join(hostStateDir, 'last-known-good', 'open-design', retainedBackups[0]!, 'package.json'), 'utf-8')).toContain('stable-open-design')
+  })
+
+  test('Given repeated successful replacements When install package succeeds Then only latest last-known-good is retained', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"v1-open-design"}', 'utf-8')
+
+    const v2ArchivePath = createZip(root, {
+      'open-design/package.json': '{"name":"v2-open-design"}',
+    })
+
+    const v2Result = await installHostAppPackage({
+      manifest: createManifest(pathToFileURL(v2ArchivePath).toString(), {
+        expectedRootMarkers: ['package.json'],
+      }),
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+    const v2BackupPath = v2Result.previousInstallBackupPath
+
+    const v3ArchivePath = createZip(root, {
+      'open-design/package.json': '{"name":"v3-open-design"}',
+    })
+
+    const v3Result = await installHostAppPackage({
+      manifest: createManifest(pathToFileURL(v3ArchivePath).toString(), {
+        expectedRootMarkers: ['package.json'],
+      }),
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('v3-open-design')
+    expect(v2BackupPath).toBeDefined()
+    expect(v3Result.previousInstallBackupPath).toBeDefined()
+    expect(existsSync(v2BackupPath!)).toBe(false)
+    expect(readFileSync(path.join(v3Result.previousInstallBackupPath!, 'package.json'), 'utf-8')).toContain('v2-open-design')
+    expect(listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')).toEqual([path.basename(v3Result.previousInstallBackupPath!)])
     expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
   })
 
@@ -406,7 +458,22 @@ describe('host app installer', () => {
       "import path from 'node:path'",
       'if (process.argv.slice(2).join(" ") !== "pnpm install --prod --no-frozen-lockfile") process.exit(17)',
       "mkdirSync(path.join(process.cwd(), 'node_modules'), { recursive: true })",
-      `writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ cwd: process.cwd(), path: process.env.PATH, args: process.argv.slice(2) }))`,
+      `writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({
+        cwd: process.cwd(),
+        path: process.env.PATH,
+        args: process.argv.slice(2),
+        home: process.env.HOME,
+        xdgConfigHome: process.env.XDG_CONFIG_HOME,
+        xdgDataHome: process.env.XDG_DATA_HOME,
+        xdgCacheHome: process.env.XDG_CACHE_HOME,
+        xdgStateHome: process.env.XDG_STATE_HOME,
+        corepackHome: process.env.COREPACK_HOME,
+        pnpmHome: process.env.PNPM_HOME,
+        npmCache: process.env.npm_config_cache,
+        npmStore: process.env.npm_config_store_dir,
+        hostStateDir: process.env.PROMA_HOST_STATE_DIR,
+        hostAppId: process.env.PROMA_HOST_APP_ID,
+      }))`,
     ].join('\n'), 'utf-8')
     chmodSync(fakeCorepackPath, 0o755)
 
@@ -442,10 +509,37 @@ describe('host app installer', () => {
       cwd: string
       path: string
       args: string[]
+      home: string
+      xdgConfigHome: string
+      xdgDataHome: string
+      xdgCacheHome: string
+      xdgStateHome: string
+      corepackHome: string
+      pnpmHome: string
+      npmCache: string
+      npmStore: string
+      hostStateDir: string
+      hostAppId: string
     }
     expect(marker.cwd).toContain(`${path.sep}vendor${path.sep}.open-design.installing-`)
     expect(marker.args).toEqual(['pnpm', 'install', '--prod', '--no-frozen-lockfile'])
     expect(marker.path.split(path.delimiter)[0]).toBe(fakeBinDir)
+    expect(marker.hostStateDir).toBe(path.join(root, '.state'))
+    expect(marker.hostAppId).toBe('open-design')
+    for (const dir of [
+      marker.home,
+      marker.xdgConfigHome,
+      marker.xdgDataHome,
+      marker.xdgCacheHome,
+      marker.xdgStateHome,
+      marker.corepackHome,
+      marker.pnpmHome,
+      marker.npmCache,
+      marker.npmStore,
+    ]) {
+      expect(isPathInside(dir, marker.cwd)).toBe(false)
+      expect(isPathInside(dir, path.join(root, '.state', 'install-env', 'open-design'))).toBe(true)
+    }
   })
 
   test('Given dependency materialization command is unsupported When install package Then rejects before activation', async () => {
@@ -580,6 +674,12 @@ function listHiddenInstallDirs(parentDir: string): string[] {
   return readdirSync(parentDir).filter((entry) => (
     entry.includes('.open-design.installing-') || entry.includes('.open-design.previous-')
   ))
+}
+
+function listRetainedLastKnownGoodDirs(hostStateDir: string, appId: string): string[] {
+  const backupRoot = path.join(hostStateDir, 'last-known-good', appId)
+  if (!existsSync(backupRoot)) return []
+  return readdirSync(backupRoot).sort()
 }
 
 async function startDelayedZipServer(body: Buffer): Promise<{ url: string; close: () => Promise<void> }> {
