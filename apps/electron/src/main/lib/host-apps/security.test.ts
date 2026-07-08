@@ -71,6 +71,26 @@ describe('buildHostAppEnv', () => {
     expect(env.npm_config_cache).toBe(path.join(appStateDir, 'npm-cache'))
     expect(env.npm_config_store_dir).toBe(path.join(appStateDir, 'pnpm-store'))
     expect(env.OD_DATA_DIR).toBe(path.join(appStateDir, 'data'))
+    expect(env.OD_PACKAGED_NAMESPACE).toBeUndefined()
+    expect(env.OD_RESOURCE_ROOT).toBeUndefined()
+  })
+
+  test('Given OpenDesign packaged headless profile When building env Then provides packaged runtime paths', () => {
+    const hostStateDir = path.join('/tmp', 'host-state')
+    const workspaceRoot = path.join('/tmp', 'simulator', 'vendor', 'open-design')
+    const packagedManifest = {
+      ...openDesignManifest,
+      adapter: {
+        ...openDesignManifest.adapter,
+        profile: 'packaged-headless',
+      },
+    }
+    const env = buildHostAppEnv(packagedManifest, { hostStateDir, workspaceRoot })
+    const appStateDir = path.join(hostStateDir, 'open-design')
+
+    expect(env.OD_DATA_DIR).toBe(path.join(appStateDir, 'data'))
+    expect(env.OD_PACKAGED_NAMESPACE).toBe('simulator-open-design')
+    expect(env.OD_RESOURCE_ROOT).toBe(workspaceRoot)
   })
 
   test('Given OpenScience workspace When building env Then isolates XDG state', () => {

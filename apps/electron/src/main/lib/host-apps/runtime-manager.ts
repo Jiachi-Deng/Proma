@@ -720,6 +720,7 @@ export class HostAppRuntimeManager {
     return buildHostAppEnv(manifest, {
       hostStateDir: this.hostStateDir,
       pathPrefixes: this.runtimePathPrefixes[manifest.id],
+      workspaceRoot: this.resolveWorkspaceRoot(manifest),
     })
   }
 

@@ -5,6 +5,7 @@ import type { HostAppErrorInfo, HostAppId, HostAppManifest } from '@proma/shared
 export interface HostAppEnvOptions {
   hostStateDir: string
   pathPrefixes?: string[]
+  workspaceRoot?: string
 }
 
 export interface HostAppLogTail {
@@ -67,6 +68,10 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
 
   if (manifest.id === 'open-design') {
     env.OD_DATA_DIR = path.join(options.hostStateDir, 'open-design', 'data')
+    if (manifest.adapter.profile === 'packaged-headless') {
+      env.OD_PACKAGED_NAMESPACE = 'simulator-open-design'
+      if (options.workspaceRoot) env.OD_RESOURCE_ROOT = options.workspaceRoot
+    }
   }
 
   return env

@@ -28,6 +28,7 @@ const startOpenDesign = process.argv.includes('--start-open-design')
 const startOpenScience = process.argv.includes('--start-openscience')
 const assertWorkspaceFill = process.argv.includes('--assert-workspace-fill') || process.env.PROMA_SMOKE_ASSERT_WORKSPACE_FILL === '1'
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
+const openDesignProfile = process.env.PROMA_OPEN_DESIGN_PROFILE?.trim() || 'source-dev'
 const vitePort = 5173
 const loopbackHosts = ['127.0.0.1', '::1'] as const
 const IFRAME_ISOLATION_EXPRESSION = `(() => ({
@@ -121,6 +122,7 @@ function printStartupBanner(env: NodeJS.ProcessEnv): void {
 
   console.log(`[smoke:host-apps] mode=${mode}`)
   console.log(`[smoke:host-apps] flags startOpenDesign=${startOpenDesign} startOpenScience=${startOpenScience} leaveRunning=${leaveRunning} keepOpen=${keepOpen} assertWorkspaceFill=${assertWorkspaceFill}`)
+  if (startOpenDesign) console.log(`[smoke:host-apps] openDesignProfile=${openDesignProfile}`)
   console.log(`[smoke:host-apps] ports vite=${vitePort} cdp=${cdpPort}`)
   console.log(`[smoke:host-apps] paths smokeHome=${smokeHome}`)
   console.log(`[smoke:host-apps] paths smokeUserData=${smokeUserData}`)
@@ -516,8 +518,10 @@ async function startOpenDesignFromUi(
     state.status === 'running' &&
     typeof state.webUrl === 'string' &&
     state.webUrl.length > 0 &&
-    typeof state.daemonUrl === 'string' &&
-    state.daemonUrl.length > 0
+    (isOpenDesignPackagedHeadlessProfile() || (
+      typeof state.daemonUrl === 'string' &&
+      state.daemonUrl.length > 0
+    ))
   ), 120_000)
 
   setStep('open-design-health')
@@ -626,14 +630,23 @@ async function startOpenScienceFromUi(
 async function assertOpenDesignHealth(
   state: { daemonUrl?: string; webUrl?: string; url?: string },
 ): Promise<void> {
-  if (!state.daemonUrl) throw new Error(`OpenDesign daemon URL missing: ${JSON.stringify(state)}`)
   if (!state.webUrl && !state.url) throw new Error(`OpenDesign web URL missing: ${JSON.stringify(state)}`)
+  if (isOpenDesignPackagedHeadlessProfile()) {
+    await waitForHttpOk(state.webUrl ?? state.url ?? '', 'OpenDesign packaged web')
+    return
+  }
+
+  if (!state.daemonUrl) throw new Error(`OpenDesign daemon URL missing: ${JSON.stringify(state)}`)
 
   const daemonHealthUrl = new URL('/api/health', state.daemonUrl).toString()
   await waitForJsonOk(daemonHealthUrl, 'OpenDesign daemon health', (body) => (
     isRecord(body) && body.ok === true
   ))
   await waitForHttpOk(state.webUrl ?? state.url ?? '', 'OpenDesign web')
+}
+
+function isOpenDesignPackagedHeadlessProfile(): boolean {
+  return openDesignProfile === 'packaged-headless'
 }
 
 async function waitForJsonOk(
