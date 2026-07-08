@@ -10,6 +10,7 @@
  * start/health/stop cycle through the renderer UI.
  *
  * Pass --keep-open for manual inspection after the automated checks finish.
+ * Combine it with --leave-running to keep started workspaces running.
  */
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -22,6 +23,7 @@ const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const keepOpen = process.argv.includes('--keep-open')
+const leaveRunning = process.argv.includes('--leave-running')
 const startOpenDesign = process.argv.includes('--start-open-design')
 const startOpenScience = process.argv.includes('--start-openscience')
 const vitePort = 5173
@@ -51,9 +53,10 @@ try {
   electronProcess = startProcess(electronBinary, electronArgs, electronEnv)
 
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
-  const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenDesign, startOpenScience })
+  const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenDesign, startOpenScience, leaveRunning })
 
   console.log(`[smoke:host-apps] ${result.list}`)
+  if (result.runtimeSummary) console.log(`[smoke:host-apps] runtime ${result.runtimeSummary}`)
   console.log('[smoke:host-apps] ok')
   if (keepOpen && electronProcess && !isExited(electronProcess)) {
     console.log('[smoke:host-apps] keeping Electron open for manual inspection; close the window to stop Vite')
@@ -235,8 +238,8 @@ async function waitForPromaTarget(
 
 async function runCdpSmoke(
   webSocketDebuggerUrl: string,
-  options: { startOpenDesign: boolean; startOpenScience: boolean },
-): Promise<{ list: string }> {
+  options: { startOpenDesign: boolean; startOpenScience: boolean; leaveRunning: boolean },
+): Promise<{ list: string; runtimeSummary?: string }> {
   const ws = new WebSocket(webSocketDebuggerUrl)
   let nextId = 1
   const pending = new Map<number, {
@@ -333,12 +336,21 @@ async function runCdpSmoke(
   const hasCatalogUpdateApi = await evaluate('typeof window.electronAPI.onHostAppCatalogUpdated === "function"')
 
   await selectHostAppCard(evaluate, 'open-design')
-  if (options.startOpenDesign) await startAndStopOpenDesign(evaluate)
+  if (options.startOpenDesign) await startOpenDesignFromUi(evaluate, options.leaveRunning)
   await selectHostAppCard(evaluate, 'openscience')
-  if (options.startOpenScience) await startAndStopOpenScience(evaluate)
+  if (options.startOpenScience) await startOpenScienceFromUi(evaluate, options.leaveRunning)
 
   const finalList = await evaluate(
     "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
+    true,
+  ) as string
+  const runtimeSummary = await evaluate(
+    `window.electronAPI.listHostApps().then((result) => result.apps.map((app) => [
+      app.id,
+      app.status,
+      app.runtime?.webUrl || app.runtime?.url || '',
+      app.runtime?.daemonUrl || '',
+    ].join(':')).join(','))`,
     true,
   ) as string
 
@@ -354,11 +366,12 @@ async function runCdpSmoke(
     throw new Error('Host Apps catalog update preload API is not available')
   }
 
-  return { list: finalList }
+  return { list: finalList, runtimeSummary }
 }
 
-async function startAndStopOpenDesign(
+async function startOpenDesignFromUi(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  leaveRunning: boolean,
 ): Promise<void> {
   await selectHostAppCard(evaluate, 'open-design')
 
@@ -374,6 +387,7 @@ async function startAndStopOpenDesign(
   ), 120_000)
 
   await assertOpenDesignHealth(runningState)
+  if (leaveRunning) return
 
   const stopClick = await waitAndClickHostAppCardButton(evaluate, 'open-design', 'stop', '停止')
   if (stopClick !== 'clicked') throw new Error(`Could not stop OpenDesign from UI: ${stopClick}`)
@@ -381,8 +395,9 @@ async function startAndStopOpenDesign(
   await waitForHostAppRuntime(evaluate, 'open-design', (state) => state.status === 'stopped', 30_000)
 }
 
-async function startAndStopOpenScience(
+async function startOpenScienceFromUi(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  leaveRunning: boolean,
 ): Promise<void> {
   await selectHostAppCard(evaluate, 'openscience')
 
@@ -412,6 +427,7 @@ async function startAndStopOpenScience(
   if (health.ok !== true || health.body?.healthy !== true) {
     throw new Error(`OpenScience health check failed: ${JSON.stringify(health)} state=${JSON.stringify(runningState)}`)
   }
+  if (leaveRunning) return
 
   const stopClick = await waitAndClickHostAppCardButton(evaluate, 'openscience', 'stop', '停止')
   if (stopClick !== 'clicked') throw new Error(`Could not stop OpenScience from UI: ${stopClick}`)
