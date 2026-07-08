@@ -16,6 +16,7 @@ export interface HostAppInstallPackageOptions {
   simulatorRoot: string
   hostStateDir: string
   allowedWorkspaceRoots?: readonly string[]
+  runtimePathPrefixes?: readonly string[]
   signal?: AbortSignal
   onProgress?: (payload: HostAppInstallProgressPayload) => void
 }
@@ -472,7 +473,7 @@ async function materializePackageDependencies(
     stage: 'installing',
     message: '正在准备模块依赖',
   })
-  await runDependencyMaterializationCommand(command, packageRoot, options.signal)
+  await runDependencyMaterializationCommand(command, packageRoot, options, options.signal)
 }
 
 async function readDependencyMaterializationReport(filePath: string): Promise<{
@@ -500,17 +501,32 @@ async function readDependencyMaterializationReport(filePath: string): Promise<{
   }
 }
 
-function isAllowedDependencyMaterializationCommand(command: unknown): command is ['bun', 'install', '--offline'] {
-  return Array.isArray(command) &&
+type DependencyMaterializationCommand =
+  | ['bun', 'install', '--offline']
+  | ['corepack', 'pnpm', 'install', '--prod', '--no-frozen-lockfile']
+
+function isAllowedDependencyMaterializationCommand(command: unknown): command is DependencyMaterializationCommand {
+  if (!Array.isArray(command)) return false
+  if (
     command.length === 3 &&
     command[0] === 'bun' &&
     command[1] === 'install' &&
     command[2] === '--offline'
+  ) {
+    return true
+  }
+  return command.length === 5 &&
+    command[0] === 'corepack' &&
+    command[1] === 'pnpm' &&
+    command[2] === 'install' &&
+    command[3] === '--prod' &&
+    command[4] === '--no-frozen-lockfile'
 }
 
 function runDependencyMaterializationCommand(
-  command: ['bun', 'install', '--offline'],
+  command: DependencyMaterializationCommand,
   cwd: string,
+  options: HostAppInstallPackageOptions,
   signal?: AbortSignal,
 ): Promise<void> {
   assertNotAborted(signal)
@@ -526,6 +542,7 @@ function runDependencyMaterializationCommand(
       env: {
         ...process.env,
         HUSKY: '0',
+        PATH: prependPathPrefixes(options.runtimePathPrefixes, process.env.PATH),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -568,6 +585,11 @@ function runDependencyMaterializationCommand(
 
     signal?.addEventListener('abort', abort, { once: true })
   })
+}
+
+function prependPathPrefixes(prefixes: readonly string[] | undefined, existingPath: string | undefined): string | undefined {
+  const runtimePaths = Array.from(new Set((prefixes ?? []).map((item) => item.trim()).filter(Boolean)))
+  return [...runtimePaths, existingPath].filter((item): item is string => Boolean(item)).join(path.delimiter)
 }
 
 function isZipSymlink(entry: AdmZip.IZipEntry): boolean {

@@ -275,6 +275,7 @@ export class HostAppRuntimeManager {
         simulatorRoot: this.simulatorRoot,
         hostStateDir: this.hostStateDir,
         allowedWorkspaceRoots: this.registryOptions.allowedWorkspaceRoots,
+        runtimePathPrefixes: this.runtimePathPrefixes[id],
         signal: abortController.signal,
         onProgress: options.onProgress,
       })

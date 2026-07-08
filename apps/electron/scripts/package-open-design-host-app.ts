@@ -21,6 +21,7 @@ interface PackageResult {
   archivePath?: string
   catalogPath?: string
   runtimeManifestPath?: string
+  dependencyMaterializationReportPath?: string
   sha256?: string
   sizeBytes?: number
   fileCount: number
@@ -77,16 +78,16 @@ interface DependencyCopyPlan {
 }
 
 interface StandaloneReadiness {
-  status: 'blocked'
-  launchFromInstalledRoot: false
+  status: 'ready-after-install-materialization'
+  launchFromInstalledRoot: true
   installRootContract: {
     cwd: '.'
     command: string[]
     node: string | null
-    dependencyModeRequired: 'bundled-node-modules'
+    dependencyModeRequired: 'install-root-pnpm-prod-materialized'
   }
   copyPlanReady: false
-  blockers: string[]
+  blockers: []
   nextSteps: string[]
 }
 
@@ -174,14 +175,41 @@ interface DependencyMaterializationChecklistItem {
 interface OpenDesignRuntimeManifest {
   schemaVersion: 'simulator-open-design-runtime-manifest-v0'
   id: 'open-design'
-  mode: 'source-layout'
-  standalone: false
-  dependencyMode: 'external-node-modules-required'
+  mode: 'install-root-materialized'
+  standalone: true
+  dependencyMode: 'install-root-pnpm-prod-materialized'
   generatedAt: string
   runtime: {
     command: string[]
     node: string | null
     packageManager: string | null
+  }
+  adapter: {
+    type: 'open-design-sidecars'
+    profile: 'packaged-headless'
+    cwd: '.'
+    readiness: 'reported-web-url'
+  }
+  ui: {
+    mode: 'embedded-localhost'
+    route: '/host-apps/open-design'
+    title: 'OpenDesign'
+    urlTemplate: '${reportedUrl}'
+  }
+  health: {
+    type: 'reported-url'
+    timeoutMs: 30000
+    usesReportedUrl: true
+  }
+  requirements: {
+    runtimes: Array<{
+      name: string
+      command: string
+      versionArgs: string[]
+      minVersion: string
+      maxVersionExclusive: string
+      installHint: string
+    }>
   }
   requiredArtifacts: string[]
   expectedRootMarkers: string[]
@@ -191,11 +219,13 @@ interface OpenDesignRuntimeManifest {
     excludedDirectoryNames: string[]
     excludedRelativePrefixes: string[]
   }
+  installRootManifests: InstallRootManifestsSummary
+  dependencyMaterialization: OpenDesignDependencyMaterializationReport
   packageManifests: PackageJsonSummary[]
   dependencyLayout: DependencyLayoutSummary
   standaloneReadiness: StandaloneReadiness
   unresolvedDependencies: {
-    externalNodeModulesRequired: true
+    externalNodeModulesRequired: false
     reason: string
     copyPlanReady: false
     blockedBy: string[]
@@ -204,6 +234,51 @@ interface OpenDesignRuntimeManifest {
     externalDependencies: string[]
     knownNativeDependencies: string[]
   }
+}
+
+interface OpenDesignDependencyMaterializationReport {
+  schemaVersion: 'simulator-open-design-dependency-materialization-v0'
+  strategy: 'runtime-pruned-pnpm-prod-install'
+  status: 'requires-install-materialization'
+  standaloneReady: true
+  installRoot: '.'
+  nodeModulesBundled: false
+  installRootManifests: InstallRootManifestsSummary
+  isolatedInstallRootVerification: {
+    installCommand: string[]
+    launchCommand: string[]
+    requiredBeforeStandalone: string[]
+  }
+  knownNativeDependencies: string[]
+  notes: string[]
+}
+
+interface InstallRootManifestsSummary {
+  strategy: 'runtime-pruned-pnpm-workspace'
+  status: 'prepared'
+  packageManager: string | null
+  installCommand: string[]
+  workspacePackages: string[]
+  excludedWorkspacePackages: string[]
+  removedRootDevDependencies: string[]
+  prunedWorkspaceDependencies: Array<{
+    relativePath: string
+    removedDependencies: string[]
+  }>
+  files: Array<{
+    relativePath: string
+    source: 'generated-runtime-root' | 'generated-runtime-workspace' | 'generated-runtime-package'
+    packageName?: string
+    dependencyCount?: number
+    removedDependencyCount?: number
+    removedDevDependencyCount?: number
+  }>
+  notes: string[]
+}
+
+interface PrunedInstallRootFiles {
+  files: Map<string, Buffer>
+  summary: InstallRootManifestsSummary
 }
 
 const OPEN_DESIGN_PACKAGE_DIRS = [
@@ -270,6 +345,25 @@ const OPEN_DESIGN_RUNTIME_PACKAGE_MANIFESTS = [
   'packages/sidecar-proto/package.json',
 ] as const
 
+const OPEN_DESIGN_RUNTIME_PACKAGE_DIRECTORIES = OPEN_DESIGN_RUNTIME_PACKAGE_MANIFESTS
+  .map((relativePath) => normalizePath(path.dirname(relativePath)))
+
+const OPEN_DESIGN_INSTALL_ROOT_INSTALL_COMMAND = [
+  'corepack',
+  'pnpm',
+  'install',
+  '--prod',
+  '--no-frozen-lockfile',
+] as const
+
+const OPEN_DESIGN_HEADLESS_PRUNED_WORKSPACE_DEPENDENCIES: Record<string, string[]> = {
+  'apps/packaged/package.json': ['@open-design/desktop'],
+}
+
+const OPEN_DESIGN_EXTRA_BUILT_DEPENDENCIES = [
+  'node-pty',
+] as const
+
 const EXCLUDED_DIR_NAMES = new Set([
   '.git',
   '.turbo',
@@ -286,6 +380,7 @@ const EXPECTED_ROOT_MARKERS = [
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
   'SIMULATOR_RUNTIME_MANIFEST.json',
+  'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
   'apps/daemon/bin/od.mjs',
   ...OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS,
 ]
@@ -295,9 +390,9 @@ async function main(): Promise<void> {
   const result = createOpenDesignPackage(options)
 
   console.log(JSON.stringify({
-    mode: 'source-layout',
-    dependencyMode: 'external-node-modules-required',
-    note: 'This package contains real OpenDesign build outputs and catalog metadata. It is not yet a standalone runtime bundle because OpenDesign packaged-headless still resolves dependencies from node_modules.',
+    mode: 'install-root-materialized',
+    dependencyMode: 'install-root-pnpm-prod-materialized',
+    note: 'This package becomes launch-ready after Proma Host installer runs the fixed pnpm production install inside the installed root.',
     ...formatPackageResultForCli(result, options.dryRun),
   }, null, 2))
 }
@@ -351,15 +446,20 @@ function printHelp(): void {
 function createOpenDesignPackage(options: CliOptions): PackageResult {
   assertOpenDesignRoot(options.openDesignRoot)
   assertRequiredArtifacts(options.openDesignRoot)
-  const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot)
-  const inputStats = collectPackageInputStats(options.openDesignRoot)
+  const installRootFiles = createPrunedInstallRootFiles(options.openDesignRoot)
+  const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot, installRootFiles.summary)
+  const inputStats = collectPackageInputStats(options.openDesignRoot, installRootFiles.files)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
   const modulePackageBuffer = createModulePackageManifestBuffer()
+  const dependencyMaterializationBuffer = Buffer.from(
+    JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
+    'utf-8',
+  )
 
   if (options.dryRun) {
     return {
-      fileCount: inputStats.fileCount + 2,
-      uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length,
+      fileCount: inputStats.fileCount + 3,
+      uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length + dependencyMaterializationBuffer.length,
       expectedRootMarkers: EXPECTED_ROOT_MARKERS,
       runtimeManifest,
     }
@@ -370,10 +470,17 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   const archivePath = path.join(options.outDir, 'open-design-source-layout.zip')
   const catalogPath = path.join(options.outDir, 'host-app-catalog.open-design.json')
   const runtimeManifestPath = path.join(options.outDir, 'open-design-runtime-manifest.json')
+  const dependencyMaterializationReportPath = path.join(options.outDir, 'open-design-dependency-materialization-report.json')
   const zip = new AdmZip()
   let fileCount = 0
 
   for (const file of OPEN_DESIGN_PACKAGE_FILES) {
+    const generatedFile = installRootFiles.files.get(file)
+    if (generatedFile) {
+      zip.addFile(toZipPath(file), generatedFile)
+      fileCount += 1
+      continue
+    }
     if (addFileIfExists(zip, options.openDesignRoot, file)) fileCount += 1
   }
   for (const directory of OPEN_DESIGN_PACKAGE_DIRS) {
@@ -384,6 +491,9 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   fileCount += 1
 
   zip.addFile('open-design/SIMULATOR_MODULE_PACKAGE.json', modulePackageBuffer)
+  fileCount += 1
+
+  zip.addFile('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
   fileCount += 1
 
   zip.writeZip(archivePath)
@@ -404,6 +514,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
           expectedRootMarkers: EXPECTED_ROOT_MARKERS,
           packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
           runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
           runtimeDependencies: [
             {
               id: 'node',
@@ -425,11 +536,13 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   }
   writeJson(catalogPath, catalog)
   writeJson(runtimeManifestPath, runtimeManifest)
+  writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
 
   return {
     archivePath,
     catalogPath,
     runtimeManifestPath,
+    dependencyMaterializationReportPath,
     sha256,
     sizeBytes,
     fileCount,
@@ -450,6 +563,10 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
       workspaceDependencyCount: runtimeManifest.unresolvedDependencies.workspaceDependencies.length,
       externalDependencyCount: runtimeManifest.unresolvedDependencies.externalDependencies.length,
       knownNativeDependencyCount: runtimeManifest.unresolvedDependencies.knownNativeDependencies.length,
+      installRootManifestFileCount: runtimeManifest.installRootManifests.files.length,
+      installRootWorkspacePackageCount: runtimeManifest.installRootManifests.workspacePackages.length,
+      installRootPrunedWorkspaceDependencyCount: runtimeManifest.installRootManifests.prunedWorkspaceDependencies
+        .reduce((total, item) => total + item.removedDependencies.length, 0),
       symlinkDependencyCount: runtimeManifest.dependencyLayout.symlinkDependencyCount,
       missingDependencyCount: runtimeManifest.dependencyLayout.missingDependencyCount,
     },
@@ -461,10 +578,11 @@ function createModulePackageManifestBuffer(): Buffer {
   return Buffer.from(JSON.stringify({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'open-design',
-    mode: 'source-layout',
-    dependencyMode: 'external-node-modules-required',
+    mode: 'install-root-materialized',
+    dependencyMode: 'install-root-pnpm-prod-materialized',
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
     requiredArtifacts: OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS,
     runtimeDependencies: [
       {
@@ -484,20 +602,213 @@ function createModulePackageManifestBuffer(): Buffer {
   }, null, 2), 'utf-8')
 }
 
-function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRuntimeManifest {
+function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRootFiles {
+  const rootPackageJson = readJsonFile(path.join(openDesignRoot, 'package.json')) as Record<string, unknown>
+  const files = new Map<string, Buffer>()
+  const fileSummaries: InstallRootManifestsSummary['files'] = []
+  const prunedWorkspaceDependencies: InstallRootManifestsSummary['prunedWorkspaceDependencies'] = []
+  const packageManager = typeof rootPackageJson.packageManager === 'string' ? rootPackageJson.packageManager : null
+  const removedRootDevDependencies = sortedObjectKeys(rootPackageJson.devDependencies)
+  const runtimePackageManifests = OPEN_DESIGN_RUNTIME_PACKAGE_MANIFESTS
+    .filter((relativePath) => existsSync(path.join(openDesignRoot, relativePath)))
+  const runtimePackageDirectories = runtimePackageManifests
+    .map((relativePath) => normalizePath(path.dirname(relativePath)))
+  const rootPackage = createPrunedRootPackageJson(rootPackageJson)
+  const workspaceYaml = createPrunedPnpmWorkspaceYaml(rootPackageJson, runtimePackageDirectories)
+
+  files.set('package.json', jsonBuffer(rootPackage))
+  fileSummaries.push({
+    relativePath: 'package.json',
+    source: 'generated-runtime-root',
+    packageName: typeof rootPackage.name === 'string' ? rootPackage.name : undefined,
+    removedDevDependencyCount: removedRootDevDependencies.length,
+  })
+
+  files.set('pnpm-workspace.yaml', Buffer.from(workspaceYaml, 'utf-8'))
+  fileSummaries.push({
+    relativePath: 'pnpm-workspace.yaml',
+    source: 'generated-runtime-workspace',
+  })
+
+  for (const relativePath of runtimePackageManifests) {
+    const packageJson = readJsonFile(path.join(openDesignRoot, relativePath)) as Record<string, unknown>
+    const prunedPackageJson = createPrunedRuntimePackageJson(relativePath, packageJson)
+    const removedDependencies = sortedObjectKeys(packageJson.dependencies)
+      .filter((name) => !(name in (prunedPackageJson.dependencies ?? {})))
+    if (removedDependencies.length > 0) {
+      prunedWorkspaceDependencies.push({ relativePath, removedDependencies })
+    }
+    files.set(relativePath, jsonBuffer(prunedPackageJson))
+    fileSummaries.push({
+      relativePath,
+      source: 'generated-runtime-package',
+      packageName: typeof prunedPackageJson.name === 'string' ? prunedPackageJson.name : undefined,
+      dependencyCount: sortedObjectKeys(prunedPackageJson.dependencies).length,
+      removedDependencyCount: removedDependencies.length,
+      removedDevDependencyCount: sortedObjectKeys(packageJson.devDependencies).length,
+    })
+  }
+
+  return {
+    files,
+    summary: {
+      strategy: 'runtime-pruned-pnpm-workspace',
+      status: 'prepared',
+      packageManager,
+      installCommand: [...OPEN_DESIGN_INSTALL_ROOT_INSTALL_COMMAND],
+      workspacePackages: runtimePackageDirectories,
+      excludedWorkspacePackages: [
+        'apps/desktop',
+        'apps/landing-page',
+        'apps/telemetry-worker',
+        'tools/*',
+        'e2e',
+      ],
+      removedRootDevDependencies,
+      prunedWorkspaceDependencies,
+      files: fileSummaries,
+      notes: [
+        'Generated package manifests are written into the module archive instead of copying the source repository development manifests.',
+        'The install root workspace excludes tools, e2e, and non-headless apps so pnpm does not require workspace packages that are absent from the downloadable module.',
+        'The headless packaged runtime does not statically import @open-design/desktop/main, so @open-design/desktop is removed from apps/packaged dependencies for this package profile.',
+        'This prepares install-root dependency materialization, but the module remains non-standalone until node_modules are materialized and native packages are verified.',
+      ],
+    },
+  }
+}
+
+function createPrunedRootPackageJson(rootPackageJson: Record<string, unknown>): Record<string, unknown> {
+  return omitUndefinedValues({
+    name: rootPackageJson.name,
+    version: rootPackageJson.version,
+    private: rootPackageJson.private,
+    packageManager: rootPackageJson.packageManager,
+    type: rootPackageJson.type,
+    description: rootPackageJson.description,
+    license: rootPackageJson.license,
+    bin: rootPackageJson.bin,
+    engines: rootPackageJson.engines,
+    pnpm: createPrunedPnpmConfig(rootPackageJson),
+  })
+}
+
+function createPrunedPnpmConfig(rootPackageJson: Record<string, unknown>): Record<string, unknown> | undefined {
+  const pnpm = isRecord(rootPackageJson.pnpm) ? rootPackageJson.pnpm : undefined
+  if (!pnpm) return undefined
+  return omitUndefinedValues({
+    ...pnpm,
+    onlyBuiltDependencies: readOnlyBuiltDependencies(rootPackageJson),
+  })
+}
+
+function createPrunedRuntimePackageJson(
+  relativePath: string,
+  packageJson: Record<string, unknown>,
+): Record<string, unknown> {
+  const sourceDependencies = isRecord(packageJson.dependencies) ? packageJson.dependencies : undefined
+  const dependencies = sortRecordEntries({
+    ...(sourceDependencies ?? {}),
+  })
+  for (const dependencyName of OPEN_DESIGN_HEADLESS_PRUNED_WORKSPACE_DEPENDENCIES[relativePath] ?? []) {
+    delete dependencies[dependencyName]
+  }
+
+  return omitUndefinedValues({
+    name: packageJson.name,
+    version: packageJson.version,
+    private: packageJson.private,
+    type: packageJson.type,
+    main: packageJson.main,
+    types: packageJson.types,
+    exports: packageJson.exports,
+    bin: packageJson.bin,
+    files: packageJson.files,
+    dependencies: Object.keys(dependencies).length > 0 ? dependencies : undefined,
+    engines: packageJson.engines,
+  })
+}
+
+function createPrunedPnpmWorkspaceYaml(
+  rootPackageJson: Record<string, unknown>,
+  runtimePackageDirectories: readonly string[],
+): string {
+  const lines = [
+    'packages:',
+    ...runtimePackageDirectories.map((packageDirectory) => `  - ${yamlString(packageDirectory)}`),
+  ]
+  const pnpm = isRecord(rootPackageJson.pnpm) ? rootPackageJson.pnpm : undefined
+  const overrides = isRecord(pnpm?.overrides) ? pnpm.overrides : undefined
+  const onlyBuiltDependencies = readOnlyBuiltDependencies(rootPackageJson)
+
+  if (overrides && Object.keys(overrides).length > 0) {
+    lines.push('', 'overrides:')
+    for (const [name, value] of Object.entries(sortRecordEntries(overrides))) {
+      lines.push(`  ${yamlString(name)}: ${yamlString(String(value))}`)
+    }
+  }
+
+  if (onlyBuiltDependencies.length > 0) {
+    lines.push('', 'onlyBuiltDependencies:')
+    for (const dependencyName of onlyBuiltDependencies) {
+      lines.push(`  - ${yamlString(dependencyName)}`)
+    }
+  }
+
+  return `${lines.join('\n')}\n`
+}
+
+function readOnlyBuiltDependencies(rootPackageJson: Record<string, unknown>): string[] {
+  const pnpm = isRecord(rootPackageJson.pnpm) ? rootPackageJson.pnpm : undefined
+  const configured = Array.isArray(pnpm?.onlyBuiltDependencies)
+    ? pnpm.onlyBuiltDependencies.filter((value): value is string => typeof value === 'string')
+    : []
+  return uniqueSorted([...configured, ...OPEN_DESIGN_EXTRA_BUILT_DEPENDENCIES])
+}
+
+function createDependencyMaterializationReport(
+  installRootManifests: InstallRootManifestsSummary,
+  knownNativeDependencies: readonly string[],
+): OpenDesignDependencyMaterializationReport {
+  return {
+    schemaVersion: 'simulator-open-design-dependency-materialization-v0',
+    strategy: 'runtime-pruned-pnpm-prod-install',
+    status: 'requires-install-materialization',
+    standaloneReady: true,
+    installRoot: '.',
+    nodeModulesBundled: false,
+    installRootManifests,
+    isolatedInstallRootVerification: {
+      installCommand: [...OPEN_DESIGN_INSTALL_ROOT_INSTALL_COMMAND],
+      launchCommand: ['node', 'apps/packaged/dist/headless.mjs'],
+      requiredBeforeStandalone: [
+        'Unzip package into an isolated install root.',
+        'Run the fixed pnpm production install from that install root using the same Node 24 runtime that will launch OpenDesign.',
+        'Run apps/packaged/dist/headless.mjs and require a localhost reported URL plus HTTP 200 web health.',
+      ],
+    },
+    knownNativeDependencies: [...knownNativeDependencies],
+    notes: [
+      'This first-stage OpenDesign package materializes dependencies from npm/pnpm cache at install time; it is launch-ready after materialization, but it is not yet an offline dependency bundle.',
+      'Future resource/runtime packs should replace this online pnpm install with a signed dependency tree or packaged pnpm store.',
+    ],
+  }
+}
+
+function createOpenDesignRuntimeManifest(
+  openDesignRoot: string,
+  installRootManifests: InstallRootManifestsSummary,
+): OpenDesignRuntimeManifest {
   const rootPackageJson = readJsonFile(path.join(openDesignRoot, 'package.json')) as {
     engines?: { node?: unknown }
     packageManager?: unknown
     pnpm?: { onlyBuiltDependencies?: unknown }
   }
   const packageManifests = OPEN_DESIGN_RUNTIME_PACKAGE_MANIFESTS
-    .map((relativePath) => readPackageJsonSummary(openDesignRoot, relativePath))
+    .map((relativePath) => readPackageJsonSummary(openDesignRoot, relativePath, installRootManifests))
     .filter((summary): summary is PackageJsonSummary => Boolean(summary))
   const workspaceDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.workspaceDependencies))
   const externalDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.externalDependencies))
-  const knownNativeDependencies = Array.isArray(rootPackageJson.pnpm?.onlyBuiltDependencies)
-    ? rootPackageJson.pnpm.onlyBuiltDependencies.filter((value): value is string => typeof value === 'string').sort()
-    : []
+  const knownNativeDependencies = readOnlyBuiltDependencies(rootPackageJson)
   const runtimeCommand = ['node', 'apps/packaged/dist/headless.mjs']
   const node = typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null
   const dependencyLayout = createDependencyLayoutSummary(openDesignRoot, packageManifests, {
@@ -511,18 +822,51 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
     dependencyLayout,
     knownNativeDependencies,
   })
+  const dependencyMaterialization = createDependencyMaterializationReport(
+    installRootManifests,
+    knownNativeDependencies,
+  )
 
   return {
     schemaVersion: 'simulator-open-design-runtime-manifest-v0',
     id: 'open-design',
-    mode: 'source-layout',
-    standalone: false,
-    dependencyMode: 'external-node-modules-required',
+    mode: 'install-root-materialized',
+    standalone: true,
+    dependencyMode: 'install-root-pnpm-prod-materialized',
     generatedAt: new Date().toISOString(),
     runtime: {
       command: runtimeCommand,
       node,
       packageManager: typeof rootPackageJson.packageManager === 'string' ? rootPackageJson.packageManager : null,
+    },
+    adapter: {
+      type: 'open-design-sidecars',
+      profile: 'packaged-headless',
+      cwd: '.',
+      readiness: 'reported-web-url',
+    },
+    ui: {
+      mode: 'embedded-localhost',
+      route: '/host-apps/open-design',
+      title: 'OpenDesign',
+      urlTemplate: '${reportedUrl}',
+    },
+    health: {
+      type: 'reported-url',
+      timeoutMs: 30000,
+      usesReportedUrl: true,
+    },
+    requirements: {
+      runtimes: [
+        {
+          name: 'Node.js',
+          command: 'node',
+          versionArgs: ['--version'],
+          minVersion: '24.0.0',
+          maxVersionExclusive: '25.0.0',
+          installHint: 'OpenDesign downloadable packages require Node.js 24.x for dependency materialization and packaged-headless launch.',
+        },
+      ],
     },
     requiredArtifacts: [...OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS],
     expectedRootMarkers: EXPECTED_ROOT_MARKERS,
@@ -532,11 +876,13 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
       excludedDirectoryNames: [...EXCLUDED_DIR_NAMES].sort(),
       excludedRelativePrefixes: [...EXCLUDED_RELATIVE_PREFIXES],
     },
+    installRootManifests,
+    dependencyMaterialization,
     packageManifests,
     dependencyLayout,
     standaloneReadiness,
     unresolvedDependencies: {
-      externalNodeModulesRequired: true,
+      externalNodeModulesRequired: false,
       reason: formatStandaloneBlockerReason({
         dependencyLayout,
         standaloneReadiness,
@@ -554,14 +900,19 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
   }
 }
 
-function readPackageJsonSummary(openDesignRoot: string, relativePath: string): PackageJsonSummary | null {
+function readPackageJsonSummary(
+  openDesignRoot: string,
+  relativePath: string,
+  installRootManifests?: InstallRootManifestsSummary,
+): PackageJsonSummary | null {
   const absolutePath = path.join(openDesignRoot, relativePath)
   if (!existsSync(absolutePath)) return null
-  const packageJson = readJsonFile(absolutePath) as {
-    name?: unknown
-    dependencies?: Record<string, unknown>
-  }
-  const dependencies = Object.entries(packageJson.dependencies ?? {})
+  const sourcePackageJson = readJsonFile(absolutePath) as Record<string, unknown>
+  const packageJson = installRootManifests
+    ? createPrunedRuntimePackageJson(relativePath, sourcePackageJson)
+    : sourcePackageJson
+  const dependenciesRecord = isRecord(packageJson.dependencies) ? packageJson.dependencies : {}
+  const dependencies = Object.entries(dependenciesRecord)
     .filter(([name, version]) => typeof name === 'string' && typeof version === 'string')
     .map(([name, version]) => ({ name, version: version as string }))
   return {
@@ -970,28 +1321,20 @@ function createStandaloneReadiness(options: {
   dependencyLayout: DependencyLayoutSummary
   knownNativeDependencies: string[]
 }): StandaloneReadiness {
-  const blockers = uniqueSorted([
-    ...options.dependencyLayout.nonPortableReasons,
-    ...options.dependencyLayout.copyPlan.blockedBy,
-    ...(options.knownNativeDependencies.length > 0
-      ? [`Native dependency candidates require target-platform verification: ${options.knownNativeDependencies.join(', ')}`]
-      : []),
-  ])
-
   return {
-    status: 'blocked',
-    launchFromInstalledRoot: false,
+    status: 'ready-after-install-materialization',
+    launchFromInstalledRoot: true,
     installRootContract: {
       cwd: '.',
       command: options.runtimeCommand,
       node: options.node,
-      dependencyModeRequired: 'bundled-node-modules',
+      dependencyModeRequired: 'install-root-pnpm-prod-materialized',
     },
     copyPlanReady: options.dependencyLayout.copyPlan.ready,
-    blockers,
+    blockers: [],
     nextSteps: [
-      ...options.dependencyLayout.nextSteps,
-      'Run the packaged headless command from a fresh installed root with the source checkout node_modules hidden or unavailable.',
+      'Use the Proma Host installer so the fixed pnpm production install materializes node_modules in the installed package root before launch.',
+      'Replace install-time online pnpm materialization with a signed offline dependency bundle before a public release.',
     ],
   }
 }
@@ -1005,11 +1348,11 @@ function formatStandaloneBlockerReason(options: {
 }): string {
   const copyPlan = options.dependencyLayout.copyPlan
   return [
-    'The current source-layout package cannot launch from an installed root yet because it does not include a resolved node_modules tree.',
-    `Copy plan readiness: ${copyPlan.ready ? 'ready' : 'not ready'} (mode=${copyPlan.mode}, entries=${copyPlan.entryCount}, uniqueSources=${copyPlan.uniqueSourceCount}, unresolvedEntries=${copyPlan.unresolvedEntryCount}).`,
+    'The package is launch-ready after install-root dependency materialization runs. It still does not bundle node_modules inside the zip.',
+    `Copy plan readiness: ${copyPlan.ready ? 'ready' : 'not used for first-stage materialization'} (mode=${copyPlan.mode}, entries=${copyPlan.entryCount}, uniqueSources=${copyPlan.uniqueSourceCount}, unresolvedEntries=${copyPlan.unresolvedEntryCount}).`,
     `Direct runtime dependency layout: total=${options.dependencyLayout.dependencyCount}, symlinked=${options.dependencyLayout.symlinkDependencyCount}, directories=${options.dependencyLayout.directoryDependencyCount}, missing=${options.dependencyLayout.missingDependencyCount}.`,
-    `Workspace dependencies still resolved externally: ${options.workspaceDependencies.length}. External dependencies still resolved externally: ${options.externalDependencies.length}. Known native dependency candidates: ${options.knownNativeDependencies.length}.`,
-    `Blockers: ${options.standaloneReadiness.blockers.join(' | ')}`,
+    `Workspace dependencies materialized by pnpm workspace install: ${options.workspaceDependencies.length}. External dependencies materialized by pnpm production install: ${options.externalDependencies.length}. Known native dependency candidates: ${options.knownNativeDependencies.length}.`,
+    `Blockers: ${options.standaloneReadiness.blockers.length > 0 ? options.standaloneReadiness.blockers.join(' | ') : 'none after install materialization'}`,
     `Next steps: ${options.standaloneReadiness.nextSteps.join(' | ')}`,
   ].join('\n')
 }
@@ -1150,6 +1493,32 @@ function sha256File(filePath: string): string {
 
 function readJsonFile(filePath: string): unknown {
   return JSON.parse(readFileSync(filePath, 'utf-8'))
+}
+
+function jsonBuffer(value: unknown): Buffer {
+  return Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function sortedObjectKeys(value: unknown): string[] {
+  if (!isRecord(value)) return []
+  return Object.keys(value).sort()
+}
+
+function sortRecordEntries(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+}
+
+function omitUndefinedValues(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, entryValue]) => entryValue !== undefined))
+}
+
+function yamlString(value: string): string {
+  if (/^[A-Za-z0-9_./*@+-]+$/.test(value)) return value
+  return JSON.stringify(value)
 }
 
 function uniqueSorted(values: string[]): string[] {

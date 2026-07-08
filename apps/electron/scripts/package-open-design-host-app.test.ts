@@ -14,6 +14,35 @@ type DryRunPackageOutput = {
     standalone: boolean
     dependencyMode: string
     runtime: { command: string[]; node: string | null; packageManager: string | null }
+    adapter: { type: string; profile: string; cwd: string; readiness: string }
+    installRootManifests: {
+      strategy: string
+      status: string
+      installCommand: string[]
+      workspacePackages: string[]
+      removedRootDevDependencies: string[]
+      prunedWorkspaceDependencies: Array<{ relativePath: string; removedDependencies: string[] }>
+    }
+    dependencyMaterialization: {
+      strategy: string
+      status: string
+      standaloneReady: boolean
+      installRoot: string
+      nodeModulesBundled: boolean
+      isolatedInstallRootVerification: {
+        installCommand: string[]
+        launchCommand: string[]
+      }
+      knownNativeDependencies: string[]
+    }
+    packageManifests: Array<{
+      name: string
+      relativePath: string
+      packageDirectory: string
+      dependencies: string[]
+      workspaceDependencies: string[]
+      externalDependencies: string[]
+    }>
     dependencyLayout: {
       portable: boolean
       symlinkDependencyCount: number
@@ -120,7 +149,11 @@ type DryRunPackageOutput = {
   }
   runtimeManifestSummary: {
     standalone: boolean
+    dependencyMode: string
     externalDependencyCount: number
+    installRootManifestFileCount: number
+    installRootWorkspacePackageCount: number
+    installRootPrunedWorkspaceDependencyCount: number
   }
 }
 
@@ -173,6 +206,7 @@ describe('OpenDesign host app package builder', () => {
           expectedRootMarkers: string[]
           packageManifestPath: string
           runtimeManifestPath: string
+          dependencyMaterializationReportPath: string
           runtimeDependencies: Array<{
             id: string
             name?: string
@@ -195,6 +229,7 @@ describe('OpenDesign host app package builder', () => {
     expect(installation?.sizeBytes).toBeGreaterThan(0)
     expect(installation?.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
     expect(installation?.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(installation?.dependencyMaterializationReportPath).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(installation?.runtimeDependencies).toContainEqual({
       id: 'node',
       name: 'Node.js',
@@ -227,18 +262,21 @@ describe('OpenDesign host app package builder', () => {
     expect(entries).toContain('open-design/apps/web/.next/static/chunks/app.js')
     expect(entries).toContain('open-design/SIMULATOR_MODULE_PACKAGE.json')
     expect(entries).toContain('open-design/SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(entries).toContain('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     const modulePackage = JSON.parse(new AdmZip(archivePath)
       .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
       runtimeManifest: string
+      dependencyMaterializationReport: string
       runtimeDependencies: Array<{ id: string }>
       resourceDependencies: Array<{ id: string }>
     }
     expect(modulePackage.runtimeManifest).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'node' }))
     expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'open-design-resources' }))
   })
 
-  test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports unresolved runtime dependencies without writing artifacts', async () => {
+  test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
     const root = makeTempDir('proma-open-design-dry-run-')
     const openDesignRoot = path.join(root, 'open-design')
     const outDir = path.join(root, 'out')
@@ -252,32 +290,167 @@ describe('OpenDesign host app package builder', () => {
     expect(existsSync(path.join(outDir, 'host-app-catalog.open-design.json'))).toBe(false)
 
     const output = JSON.parse(result.stdout) as DryRunPackageOutput
-    expect(output.runtimeManifest.standalone).toBe(false)
-    expect(output.runtimeManifest.dependencyMode).toBe('external-node-modules-required')
+    expect(output.runtimeManifest.standalone).toBe(true)
+    expect(output.runtimeManifest.dependencyMode).toBe('install-root-pnpm-prod-materialized')
     expect(output.runtimeManifest.runtime.command).toEqual(['node', 'apps/packaged/dist/headless.mjs'])
     expect(output.runtimeManifest.runtime.node).toBe('~24')
     expect(output.runtimeManifest.runtime.packageManager).toBe('pnpm@10.33.2')
+    expect(output.runtimeManifest.adapter).toEqual({
+      type: 'open-design-sidecars',
+      profile: 'packaged-headless',
+      cwd: '.',
+      readiness: 'reported-web-url',
+    })
+    expect(output.runtimeManifest.installRootManifests).toMatchObject({
+      strategy: 'runtime-pruned-pnpm-workspace',
+      status: 'prepared',
+      installCommand: ['corepack', 'pnpm', 'install', '--prod', '--no-frozen-lockfile'],
+    })
+    expect(output.runtimeManifest.dependencyMaterialization).toMatchObject({
+      strategy: 'runtime-pruned-pnpm-prod-install',
+      status: 'requires-install-materialization',
+      standaloneReady: true,
+      installRoot: '.',
+      nodeModulesBundled: false,
+      isolatedInstallRootVerification: {
+        installCommand: ['corepack', 'pnpm', 'install', '--prod', '--no-frozen-lockfile'],
+        launchCommand: ['node', 'apps/packaged/dist/headless.mjs'],
+      },
+    })
+    expect(output.runtimeManifest.dependencyMaterialization.knownNativeDependencies).toContain('node-pty')
     expect(output.runtimeManifest.standaloneReadiness).toMatchObject({
-      status: 'blocked',
-      launchFromInstalledRoot: false,
+      status: 'ready-after-install-materialization',
+      launchFromInstalledRoot: true,
       copyPlanReady: false,
       installRootContract: {
         cwd: '.',
         command: ['node', 'apps/packaged/dist/headless.mjs'],
         node: '~24',
-        dependencyModeRequired: 'bundled-node-modules',
+        dependencyModeRequired: 'install-root-pnpm-prod-materialized',
       },
     })
-    expect(output.runtimeManifest.standaloneReadiness.nextSteps.some((step) => /installed root/i.test(step))).toBe(true)
-    expect(output.runtimeManifest.unresolvedDependencies.externalNodeModulesRequired).toBe(true)
+    expect(output.runtimeManifest.standaloneReadiness.blockers).toEqual([])
+    expect(output.runtimeManifest.standaloneReadiness.nextSteps.some((step) => /pnpm production install/i.test(step))).toBe(true)
+    expect(output.runtimeManifest.unresolvedDependencies.externalNodeModulesRequired).toBe(false)
     expect(output.runtimeManifest.unresolvedDependencies.copyPlanReady).toBe(false)
-    expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Copy plan readiness: not ready')
+    expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('launch-ready after install-root dependency materialization')
     expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Direct runtime dependency layout:')
     expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Next steps:')
     expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@open-design/daemon')
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('next')
-    expect(output.runtimeManifestSummary.standalone).toBe(false)
+    expect(output.runtimeManifestSummary.standalone).toBe(true)
+    expect(output.runtimeManifestSummary.dependencyMode).toBe('install-root-pnpm-prod-materialized')
     expect(output.runtimeManifestSummary.externalDependencyCount).toBeGreaterThan(0)
+    expect(output.runtimeManifestSummary.installRootManifestFileCount).toBeGreaterThan(0)
+  })
+
+  test('Given source root devDependencies and tools workspace When package CLI runs Then install-root metadata only reports runtime package dependencies', async () => {
+    const root = makeTempDir('proma-open-design-pruned-runtime-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'package.json'), {
+      name: 'open-design',
+      private: true,
+      packageManager: 'pnpm@10.33.2',
+      engines: { node: '~24' },
+      devDependencies: {
+        '@open-design/build-tools': 'workspace:*',
+        '@playwright/test': '1.56.1',
+        tsx: '4.21.0',
+        typescript: '5.9.3',
+      },
+    })
+    writeText(path.join(openDesignRoot, 'pnpm-workspace.yaml'), [
+      'packages:',
+      '  - apps/*',
+      '  - packages/*',
+      '  - tools/*',
+      '',
+    ].join('\n'))
+    writeJson(path.join(openDesignRoot, 'tools/build-tools/package.json'), {
+      name: '@open-design/build-tools',
+      dependencies: {
+        execa: '9.6.0',
+        '@open-design/diagnostics': 'workspace:*',
+      },
+      devDependencies: {
+        vitest: '3.2.4',
+      },
+    })
+
+    const result = await runPackageCli(openDesignRoot, outDir)
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const archivePath = path.join(outDir, 'open-design-source-layout.zip')
+    const runtimeManifestPath = path.join(outDir, 'open-design-runtime-manifest.json')
+    expect(existsSync(archivePath)).toBe(true)
+    expect(existsSync(runtimeManifestPath)).toBe(true)
+
+    const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf-8')) as DryRunPackageOutput['runtimeManifest']
+    const archiveRuntimeManifest = JSON.parse(new AdmZip(archivePath)
+      .readAsText('open-design/SIMULATOR_RUNTIME_MANIFEST.json')) as DryRunPackageOutput['runtimeManifest']
+    const dependencyLayout = runtimeManifest.dependencyLayout
+    const materializationPlan = dependencyLayout.copyPlan.materializationPlan
+    const sourceOnlyDependencies = [
+      '@open-design/build-tools',
+      '@open-design/diagnostics',
+      '@playwright/test',
+      'execa',
+      'tsx',
+      'typescript',
+      'vitest',
+    ]
+
+    expect(archiveRuntimeManifest).toEqual(runtimeManifest)
+    expect(runtimeManifest.packageManifests.map((manifest) => manifest.relativePath).sort()).toEqual([
+      'apps/packaged/package.json',
+      'apps/web/package.json',
+    ])
+    expect(runtimeManifest.unresolvedDependencies.workspaceDependencies).toEqual([
+      '@open-design/daemon',
+      '@open-design/web',
+    ])
+    expect(runtimeManifest.unresolvedDependencies.externalDependencies).toEqual([
+      'next',
+      'react',
+    ])
+    expect(materializationPlan).toMatchObject({
+      strategy: 'pruned-dereferenced-node-modules',
+      installRootRelativePath: '.',
+      nodeModulesRoot: 'node_modules',
+    })
+    expect(materializationPlan.directEntryPoints.map((entry) => entry.name).sort()).toEqual([
+      '@open-design/daemon',
+      '@open-design/web',
+      'next',
+      'react',
+    ])
+
+    const metadataDependencyNames = new Set([
+      ...runtimeManifest.packageManifests.flatMap((manifest) => [
+        manifest.name,
+        ...manifest.dependencies,
+        ...manifest.workspaceDependencies,
+        ...manifest.externalDependencies,
+      ]),
+      ...dependencyLayout.dependencies.map((dependency) => dependency.name),
+      ...dependencyLayout.copyPlan.entries.map((entry) => entry.name),
+      ...materializationPlan.directEntryPoints.map((entry) => entry.name),
+      ...materializationPlan.transitiveClosure.queue.flatMap((entry) => [
+        entry.requestedBy,
+        entry.dependencyName,
+      ]),
+      ...materializationPlan.blockedNativePackages.map((blockedPackage) => blockedPackage.name),
+      ...runtimeManifest.unresolvedDependencies.workspaceDependencies,
+      ...runtimeManifest.unresolvedDependencies.externalDependencies,
+    ])
+
+    for (const sourceOnlyDependency of sourceOnlyDependencies) {
+      expect(metadataDependencyNames.has(sourceOnlyDependency)).toBe(false)
+    }
   })
 
   test('Given fake OpenDesign root with pnpm symlinked dependency When dry-run CLI runs Then it reports non-portable layout and resolved-target copy plan', async () => {
@@ -393,18 +566,18 @@ describe('OpenDesign host app package builder', () => {
     expect(copyPlan.blockedBy.some((reason) => /transitive/i.test(reason))).toBe(true)
     expect(copyPlan.blockedBy.some((reason) => /native/i.test(reason) && /verif/i.test(reason))).toBe(true)
     expect(copyPlan.uniqueSourceCount).toBeGreaterThan(0)
-    expect(standaloneReadiness.status).toBe('blocked')
-    expect(standaloneReadiness.launchFromInstalledRoot).toBe(false)
+    expect(standaloneReadiness.status).toBe('ready-after-install-materialization')
+    expect(standaloneReadiness.launchFromInstalledRoot).toBe(true)
     expect(standaloneReadiness.copyPlanReady).toBe(false)
-    expect(standaloneReadiness.blockers.some((reason) => /transitive/i.test(reason))).toBe(true)
-    expect(standaloneReadiness.blockers.some((reason) => /pnpm|\.pnpm/i.test(reason))).toBe(true)
-    expect(standaloneReadiness.nextSteps.some((step) => /isolated|installed root/i.test(step))).toBe(true)
+    expect(standaloneReadiness.blockers).toEqual([])
+    expect(standaloneReadiness.nextSteps.some((step) => /pnpm production install/i.test(step))).toBe(true)
     expect(unresolvedDependencies.copyPlanReady).toBe(false)
     expect(unresolvedDependencies.blockedBy).toEqual(standaloneReadiness.blockers)
     expect(unresolvedDependencies.nextSteps).toEqual(standaloneReadiness.nextSteps)
-    expect(unresolvedDependencies.reason).toContain('Copy plan readiness: not ready')
+    expect(unresolvedDependencies.externalNodeModulesRequired).toBe(false)
+    expect(unresolvedDependencies.reason).toContain('Copy plan readiness: not used for first-stage materialization')
     expect(unresolvedDependencies.reason).toContain('Blockers:')
-    expect(unresolvedDependencies.reason).toContain('transitive dependency closure')
+    expect(unresolvedDependencies.reason).toContain('none after install materialization')
     expect(nextCopyPlanEntry).toMatchObject({
       name: 'next',
       sourcePath: 'node_modules/.pnpm/next@16.2.6/node_modules/next',

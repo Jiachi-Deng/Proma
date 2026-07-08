@@ -70,11 +70,19 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
     env.OD_DATA_DIR = path.join(options.hostStateDir, 'open-design', 'data')
     if (manifest.adapter.profile === 'packaged-headless') {
       env.OD_PACKAGED_NAMESPACE = 'simulator-open-design'
-      if (options.workspaceRoot) env.OD_RESOURCE_ROOT = options.workspaceRoot
+      if (options.workspaceRoot) env.OD_RESOURCE_ROOT = realpathIfExists(options.workspaceRoot)
     }
   }
 
   return env
+}
+
+function realpathIfExists(value: string): string {
+  try {
+    return fs.realpathSync(value)
+  } catch {
+    return value
+  }
 }
 
 function prependPathPrefixes(prefixes: string[] | undefined, existingPath: string | undefined): string | undefined {

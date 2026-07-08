@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -313,6 +313,60 @@ describe('host app installer', () => {
 
     expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
     expect(existsSync(path.join(result.installedPath, 'node_modules'))).toBe(true)
+  })
+
+  test('Given pnpm dependency materialization report When install package Then runs fixed pnpm prod install with runtime path prefix', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-bin')
+    const markerPath = path.join(root, 'pnpm-materialized.json')
+    mkdirSync(fakeBinDir, { recursive: true })
+    const fakeCorepackPath = path.join(fakeBinDir, 'corepack')
+    writeFileSync(fakeCorepackPath, [
+      '#!/usr/bin/env bun',
+      "import { mkdirSync, writeFileSync } from 'node:fs'",
+      "import path from 'node:path'",
+      'if (process.argv.slice(2).join(" ") !== "pnpm install --prod --no-frozen-lockfile") process.exit(17)',
+      "mkdirSync(path.join(process.cwd(), 'node_modules'), { recursive: true })",
+      `writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ cwd: process.cwd(), path: process.env.PATH, args: process.argv.slice(2) }))`,
+    ].join('\n'), 'utf-8')
+    chmodSync(fakeCorepackPath, 0o755)
+
+    const archivePath = createZip(root, {
+      'open-design/package.json': JSON.stringify({
+        name: 'open-design',
+        private: true,
+      }),
+      'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+        schemaVersion: 'simulator-open-design-dependency-materialization-v0',
+        installRoot: '.',
+        isolatedInstallRootVerification: {
+          installCommand: ['corepack', 'pnpm', 'install', '--prod', '--no-frozen-lockfile'],
+        },
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      runtimePathPrefixes: [fakeBinDir],
+    })
+
+    expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
+    expect(existsSync(path.join(result.installedPath, 'node_modules'))).toBe(true)
+    const marker = JSON.parse(readFileSync(markerPath, 'utf-8')) as {
+      cwd: string
+      path: string
+      args: string[]
+    }
+    expect(marker.cwd).toContain(`${path.sep}vendor${path.sep}.open-design.installing-`)
+    expect(marker.args).toEqual(['pnpm', 'install', '--prod', '--no-frozen-lockfile'])
+    expect(marker.path.split(path.delimiter)[0]).toBe(fakeBinDir)
   })
 
   test('Given dependency materialization command is unsupported When install package Then rejects before activation', async () => {
