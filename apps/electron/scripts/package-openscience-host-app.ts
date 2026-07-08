@@ -434,6 +434,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
         id: 'openscience',
         installation: {
           source: 'downloadable',
+          channel: 'stable',
           version: packageVersion,
           installHint: 'OpenScience install-root package with offline Bun dependency materialization.',
           downloadUrl: pathToFileURL(archivePath).toString(),
@@ -516,6 +517,7 @@ function createModulePackageManifestBuffer(
   return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'openscience',
+    channel: 'stable',
     version,
     mode: 'install-root-materialized',
     dependencyMode: 'install-root-bun-offline-materialized',

@@ -170,6 +170,7 @@ describe('OpenScience host app package builder', () => {
         id: string
         installation: {
           source: string
+          channel: string
           version?: string
           downloadUrl: string
           archiveType: string
@@ -196,6 +197,7 @@ describe('OpenScience host app package builder', () => {
     const installation = catalog.packages[0]?.installation
     expect(catalog.packages[0]?.id).toBe('openscience')
     expect(installation?.source).toBe('downloadable')
+    expect(installation?.channel).toBe('stable')
     expect(installation?.version).toBe('0.2.0')
     expect(installation?.downloadUrl).toBe(pathToFileURL(archivePath).toString())
     expect(installation?.archiveType).toBe('zip')
@@ -394,6 +396,7 @@ describe('OpenScience host app package builder', () => {
     expect(entries).toContain('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
 
     const modulePackage = readZipJson(new AdmZip(archivePath), 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
+      channel: string
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
       runtimeDependencies: Array<{ id: string }>
       resourceDependencies: Array<{ id: string }>
@@ -411,6 +414,7 @@ describe('OpenScience host app package builder', () => {
       dependencyMaterializationReport: string
       dependencyMaterialization: DependencyMaterializationReport
     }
+    expect(modulePackage.channel).toBe('stable')
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
       .toContain('frontend/workspace/dist/index.html')
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'skills')?.requiredArtifacts)

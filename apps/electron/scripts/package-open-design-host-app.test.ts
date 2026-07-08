@@ -199,6 +199,7 @@ describe('OpenDesign host app package builder', () => {
       packages: Array<{
         id: string
         installation: {
+          channel: string
           version?: string
           downloadUrl: string
           archiveType: string
@@ -224,6 +225,7 @@ describe('OpenDesign host app package builder', () => {
     }
     const installation = catalog.packages[0]?.installation
     expect(catalog.packages[0]?.id).toBe('open-design')
+    expect(installation?.channel).toBe('stable')
     expect(installation?.version).toBe('0.1.0')
     expect(installation?.downloadUrl).toBe(pathToFileURL(archivePath).toString())
     expect(installation?.archiveType).toBe('zip')
@@ -267,11 +269,13 @@ describe('OpenDesign host app package builder', () => {
     expect(entries).toContain('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     const modulePackage = JSON.parse(new AdmZip(archivePath)
       .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
+      channel: string
       runtimeManifest: string
       dependencyMaterializationReport: string
       runtimeDependencies: Array<{ id: string }>
       resourceDependencies: Array<{ id: string }>
     }
+    expect(modulePackage.channel).toBe('stable')
     expect(modulePackage.runtimeManifest).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'node' }))

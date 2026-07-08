@@ -507,6 +507,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
         id: 'open-design',
         installation: {
           source: 'downloadable',
+          channel: 'stable',
           version: packageVersion,
           installHint: 'OpenDesign source-layout package generated from local build outputs. Dependencies are not bundled yet.',
           downloadUrl: pathToFileURL(archivePath).toString(),
@@ -580,6 +581,7 @@ function createModulePackageManifestBuffer(version: string | undefined): Buffer 
   return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'open-design',
+    channel: 'stable',
     version,
     mode: 'install-root-materialized',
     dependencyMode: 'install-root-pnpm-prod-materialized',
