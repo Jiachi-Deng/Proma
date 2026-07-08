@@ -40,6 +40,27 @@ type DryRunPackageOutput = {
       requiredArtifacts: string[]
     }>
     requiredArtifacts: string[]
+    launchReadyContract: {
+      launchReady: boolean
+      status: string
+      installRoot: string
+      cwd: string
+      command: string[]
+      adapterType: string
+      profile: string
+      healthUrlTemplate: string
+      blockedBy: string[]
+      requiredBeforeStart: string[]
+    }
+    standaloneBlockers: {
+      standaloneReady: boolean
+      blockers: Array<{
+        id: string
+        severity: string
+        evidence: string[]
+        requiredBeforeStandalone: string[]
+      }>
+    }
     unresolvedDependencies: {
       externalBunWorkspaceRequired: boolean
       workspaceDependencies: string[]
@@ -48,6 +69,9 @@ type DryRunPackageOutput = {
   }
   runtimeManifestSummary: {
     dependencyMode: string
+    standalone: boolean
+    launchReady: boolean
+    standaloneBlockerCount: number
     requiredArtifactGroupCount: number
     reportedUrlSource: string
     healthUrlTemplate: string
@@ -154,15 +178,64 @@ describe('OpenScience host app package builder', () => {
 
     const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf-8')) as {
       id: string
+      standalone: boolean
+      dependencyMode: string
       adapter: { readiness: { source: string; pattern: string } }
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
       health: { urlTemplate: string; usesReportedUrl: boolean }
+      launchReadyContract: {
+        launchReady: boolean
+        status: string
+        installRoot: string
+        cwd: string
+        command: string[]
+        adapterType: string
+        profile: string
+        healthUrlTemplate: string
+        blockedBy: string[]
+      }
+      standaloneBlockers: {
+        standaloneReady: boolean
+        blockers: Array<{ id: string; evidence: string[] }>
+      }
     }
     expect(runtimeManifest.id).toBe('openscience')
+    expect(runtimeManifest.standalone).toBe(false)
+    expect(runtimeManifest.dependencyMode).toBe('external-bun-workspace-required')
     expect(runtimeManifest.adapter.readiness.source).toBe('stdout')
     expect(runtimeManifest.adapter.readiness.pattern).toContain('<reportedUrl>')
     expect(runtimeManifest.health.urlTemplate).toBe('${reportedUrl}/global/health')
     expect(runtimeManifest.health.usesReportedUrl).toBe(true)
+    expect(runtimeManifest.launchReadyContract).toMatchObject({
+      launchReady: false,
+      status: 'blocked',
+      installRoot: '.',
+      cwd: '.',
+      adapterType: 'openscience-cli',
+      profile: 'cli-serve',
+      healthUrlTemplate: '${reportedUrl}/global/health',
+    })
+    expect(runtimeManifest.launchReadyContract.command).toEqual([
+      'bun',
+      'run',
+      '--cwd',
+      'backend/cli',
+      '--conditions=browser',
+      'src/index.ts',
+      '--print-logs',
+      '--log-level',
+      'INFO',
+      'serve',
+      '--port',
+      '0',
+      '--cors',
+      '${promaOrigin}',
+    ])
+    expect(runtimeManifest.launchReadyContract.blockedBy).toContain('bun-workspace-dependencies-not-packaged')
+    expect(runtimeManifest.standaloneBlockers.standaloneReady).toBe(false)
+    expect(runtimeManifest.standaloneBlockers.blockers.map((blocker) => blocker.id)).toContain('runtime-manager-standalone-gate')
+    expect(runtimeManifest.standaloneBlockers.blockers.find((blocker) => blocker.id === 'bun-workspace-dependencies-not-packaged')?.evidence)
+      .toContain('packageInputs.excludedDirectoryNames includes node_modules')
     expect(runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
       'adapter',
       'server',
@@ -191,6 +264,16 @@ describe('OpenScience host app package builder', () => {
       runtimeDependencies: Array<{ id: string }>
       resourceDependencies: Array<{ id: string }>
       reportedUrl: { source: string; healthUrlTemplate: string }
+      launchReadyContract: {
+        launchReady: boolean
+        cwd: string
+        command: string[]
+        blockedBy: string[]
+      }
+      standaloneBlockers: {
+        standaloneReady: boolean
+        blockers: Array<{ id: string; evidence: string[] }>
+      }
     }
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
       .toContain('frontend/workspace/dist/index.html')
@@ -203,6 +286,15 @@ describe('OpenScience host app package builder', () => {
       source: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',
     })
+    expect(modulePackage.launchReadyContract).toMatchObject({
+      launchReady: false,
+      cwd: '.',
+    })
+    expect(modulePackage.launchReadyContract.command).toEqual(runtimeManifest.launchReadyContract.command)
+    expect(modulePackage.launchReadyContract.blockedBy).toContain('source-layout-runtime-requires-install-root-dependency-materialization')
+    expect(modulePackage.standaloneBlockers.standaloneReady).toBe(false)
+    expect(modulePackage.standaloneBlockers.blockers.find((blocker) => blocker.id === 'bun-workspace-dependencies-not-packaged')?.evidence)
+      .toContain('workspaceDependencies: @synsci/plugin, @synsci/ui')
   })
 
   test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
@@ -251,6 +343,30 @@ describe('OpenScience host app package builder', () => {
       urlTemplate: '${reportedUrl}/global/health',
       usesReportedUrl: true,
     })
+    expect(output.runtimeManifest.launchReadyContract).toMatchObject({
+      launchReady: false,
+      status: 'blocked',
+      installRoot: '.',
+      cwd: '.',
+      adapterType: 'openscience-cli',
+      profile: 'cli-serve',
+      healthUrlTemplate: '${reportedUrl}/global/health',
+    })
+    expect(output.runtimeManifest.launchReadyContract.command).toEqual(output.runtimeManifest.runtime.command)
+    expect(output.runtimeManifest.launchReadyContract.blockedBy).toEqual([
+      'bun-workspace-dependencies-not-packaged',
+      'source-layout-runtime-requires-install-root-dependency-materialization',
+    ])
+    expect(output.runtimeManifest.launchReadyContract.requiredBeforeStart.join('\n')).toContain('installed OpenScience root')
+    expect(output.runtimeManifest.standaloneBlockers.standaloneReady).toBe(false)
+    expect(output.runtimeManifest.standaloneBlockers.blockers.map((blocker) => blocker.id)).toEqual([
+      'bun-workspace-dependencies-not-packaged',
+      'runtime-manager-standalone-gate',
+    ])
+    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.severity).toBe('blocking')
+    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('workspaceDependencies: @synsci/plugin, @synsci/ui')
+    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('externalDependencies: @synsci/plugin, hono, solid-js')
+    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.requiredBeforeStandalone.join('\n')).toContain('installed root')
     expect(output.runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
       'adapter',
       'server',
@@ -267,6 +383,9 @@ describe('OpenScience host app package builder', () => {
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('hono')
     expect(output.runtimeManifestSummary).toMatchObject({
       dependencyMode: 'external-bun-workspace-required',
+      standalone: false,
+      launchReady: false,
+      standaloneBlockerCount: 2,
       requiredArtifactGroupCount: 4,
       reportedUrlSource: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',

@@ -56,6 +56,33 @@ interface ReportedUrlSemantics {
   healthUrlTemplate: '${reportedUrl}/global/health'
 }
 
+interface LaunchReadyContract {
+  schemaVersion: 'simulator-host-app-launch-contract-v0'
+  launchReady: false
+  status: 'blocked'
+  installRoot: '.'
+  cwd: '.'
+  command: string[]
+  adapterType: 'openscience-cli'
+  profile: 'cli-serve'
+  readiness: ReportedUrlSemantics
+  uiUrlTemplate: '${reportedUrl}'
+  healthUrlTemplate: '${reportedUrl}/global/health'
+  requiredBeforeStart: string[]
+  blockedBy: string[]
+}
+
+interface StandaloneBlockerMetadata {
+  standaloneReady: false
+  blockers: Array<{
+    id: string
+    severity: 'blocking'
+    reason: string
+    evidence: string[]
+    requiredBeforeStandalone: string[]
+  }>
+}
+
 interface OpenScienceRuntimeManifest {
   schemaVersion: 'simulator-openscience-runtime-manifest-v0'
   id: 'openscience'
@@ -95,6 +122,8 @@ interface OpenScienceRuntimeManifest {
     excludedDirectoryNames: string[]
   }
   packageManifests: PackageJsonSummary[]
+  launchReadyContract: LaunchReadyContract
+  standaloneBlockers: StandaloneBlockerMetadata
   unresolvedDependencies: {
     externalBunWorkspaceRequired: true
     reason: string
@@ -132,6 +161,17 @@ const REPORTED_URL_SEMANTICS: ReportedUrlSemantics = {
   uiUrl: 'reportedUrl',
   healthUrlTemplate: '${reportedUrl}/global/health',
 }
+
+const LAUNCH_READY_BLOCKED_BY = [
+  'bun-workspace-dependencies-not-packaged',
+  'source-layout-runtime-requires-install-root-dependency-materialization',
+] as const
+
+const LAUNCH_READY_REQUIRED_BEFORE_START = [
+  'Materialize the Bun workspace dependency graph inside the installed OpenScience root before runtime-manager starts the package.',
+  'Bundle or install the external package dependencies used by backend/cli and frontend/workspace.',
+  'Only switch standalone to true after an isolated installed root can run the serve command and pass /global/health.',
+] as const
 
 const SOURCE_REQUIRED_ARTIFACT_GROUPS: readonly ArtifactGroup[] = [
   {
@@ -271,7 +311,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   const runtimeManifest = createOpenScienceRuntimeManifest(options.openScienceRoot)
   const inputStats = collectPackageInputStats(options.openScienceRoot)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer()
+  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest)
 
   if (options.dryRun) {
     return {
@@ -373,6 +413,8 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
       packageManifestCount: runtimeManifest.packageManifests.length,
       workspaceDependencyCount: runtimeManifest.unresolvedDependencies.workspaceDependencies.length,
       externalDependencyCount: runtimeManifest.unresolvedDependencies.externalDependencies.length,
+      launchReady: runtimeManifest.launchReadyContract.launchReady,
+      standaloneBlockerCount: runtimeManifest.standaloneBlockers.blockers.length,
       reportedUrlSource: runtimeManifest.adapter.readiness.source,
       healthUrlTemplate: runtimeManifest.health.urlTemplate,
     },
@@ -380,7 +422,7 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
   }
 }
 
-function createModulePackageManifestBuffer(): Buffer {
+function createModulePackageManifestBuffer(runtimeManifest: OpenScienceRuntimeManifest): Buffer {
   return Buffer.from(JSON.stringify({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'openscience',
@@ -388,6 +430,8 @@ function createModulePackageManifestBuffer(): Buffer {
     dependencyMode: 'external-bun-workspace-required',
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    launchReadyContract: runtimeManifest.launchReadyContract,
+    standaloneBlockers: runtimeManifest.standaloneBlockers,
     requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
     requiredArtifactGroups: SOURCE_REQUIRED_ARTIFACT_GROUPS,
     runtimeDependencies: [
@@ -423,6 +467,7 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
     .filter((summary): summary is PackageJsonSummary => Boolean(summary))
   const workspaceDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.workspaceDependencies))
   const externalDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.externalDependencies))
+  const launchReadyContract = createLaunchReadyContract()
 
   return {
     schemaVersion: 'simulator-openscience-runtime-manifest-v0',
@@ -468,12 +513,70 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
       excludedDirectoryNames: [...EXCLUDED_DIR_NAMES].sort(),
     },
     packageManifests,
+    launchReadyContract,
+    standaloneBlockers: createStandaloneBlockers(workspaceDependencies, externalDependencies),
     unresolvedDependencies: {
       externalBunWorkspaceRequired: true,
       reason: 'The current source-layout package does not include a materialized Bun workspace dependency tree. OpenScience serve still expects workspace dependencies to be installed before launch.',
       workspaceDependencies,
       externalDependencies,
     },
+  }
+}
+
+function createLaunchReadyContract(): LaunchReadyContract {
+  return {
+    schemaVersion: 'simulator-host-app-launch-contract-v0',
+    launchReady: false,
+    status: 'blocked',
+    installRoot: '.',
+    cwd: '.',
+    command: [...OPENSCIENCE_RUNTIME_COMMAND],
+    adapterType: 'openscience-cli',
+    profile: 'cli-serve',
+    readiness: REPORTED_URL_SEMANTICS,
+    uiUrlTemplate: '${reportedUrl}',
+    healthUrlTemplate: '${reportedUrl}/global/health',
+    requiredBeforeStart: [...LAUNCH_READY_REQUIRED_BEFORE_START],
+    blockedBy: [...LAUNCH_READY_BLOCKED_BY],
+  }
+}
+
+function createStandaloneBlockers(
+  workspaceDependencies: readonly string[],
+  externalDependencies: readonly string[],
+): StandaloneBlockerMetadata {
+  return {
+    standaloneReady: false,
+    blockers: [
+      {
+        id: 'bun-workspace-dependencies-not-packaged',
+        severity: 'blocking',
+        reason: 'The package intentionally excludes node_modules and does not include a materialized Bun workspace dependency graph.',
+        evidence: [
+          `workspaceDependencies: ${workspaceDependencies.length > 0 ? workspaceDependencies.join(', ') : '(none detected in package manifests)'}`,
+          `externalDependencies: ${externalDependencies.length > 0 ? externalDependencies.join(', ') : '(none detected in package manifests)'}`,
+          'packageInputs.excludedDirectoryNames includes node_modules',
+        ],
+        requiredBeforeStandalone: [
+          'Copy or install dependencies into the installed root, including workspace:* packages referenced by OpenScience packages.',
+          'Verify the installed root can run the launchReadyContract.command with launchReadyContract.cwd as the process cwd.',
+        ],
+      },
+      {
+        id: 'runtime-manager-standalone-gate',
+        severity: 'blocking',
+        reason: 'Proma runtime-manager only starts downloadable packages whose runtime manifest sets standalone to true; this manifest remains false until dependency bundling is solved.',
+        evidence: [
+          'standalone: false',
+          'dependencyMode: external-bun-workspace-required',
+        ],
+        requiredBeforeStandalone: [
+          'Keep source profile fallback disabled for downloadable packages.',
+          'Flip standalone only after isolated install-root launch and health checks pass.',
+        ],
+      },
+    ],
   }
 }
 
