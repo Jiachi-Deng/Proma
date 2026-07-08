@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, screen, shell } from 'electron'
+import type { WebFrameMain } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'node:url'
@@ -107,7 +108,7 @@ import { feishuBridgeManager } from './lib/feishu-bridge-manager'
 import { getFeishuMultiBotConfig } from './lib/feishu-config'
 import { stopFeishuSyncSleepBlocker, syncFeishuSyncSleepBlocker } from './lib/feishu-sleep-blocker'
 import { getPersistableMainWindowState, hideMacMainWindowAfterClose } from './lib/main-window-lifecycle'
-import { decideRendererNavigation, decideWindowOpen } from './lib/window-navigation-security'
+import { decideFrameNavigation, decideRendererNavigation, decideWindowOpen } from './lib/window-navigation-security'
 import { dingtalkBridgeManager } from './lib/dingtalk-bridge-manager'
 import { getDingTalkMultiBotConfig } from './lib/dingtalk-config'
 import { wechatBridge } from './lib/wechat-bridge'
@@ -242,6 +243,14 @@ function installWindowsZoomInFallback(win: BrowserWindow): void {
     const currentZoomLevel = win.webContents.getZoomLevel()
     win.webContents.setZoomLevel(Math.min(currentZoomLevel + 0.5, 9))
   })
+}
+
+function getFrameUrl(frame: WebFrameMain | null | undefined): string | undefined {
+  try {
+    return frame && !frame.isDestroyed() ? frame.url : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -406,6 +415,20 @@ function createWindow(): void {
     if (decision.openExternal) {
       void shell.openExternal(url)
     }
+  })
+
+  mainWindow.webContents.on('will-frame-navigate', (details) => {
+    if (details.isMainFrame) return
+
+    const decision = decideFrameNavigation({
+      url: details.url,
+      isMainFrame: false,
+      currentFrameUrl: getFrameUrl(details.frame),
+      initiatorUrl: getFrameUrl(details.initiator),
+    }, navigationPolicy)
+
+    if (decision.allow) return
+    details.preventDefault()
   })
 
   // 拦截 window.open / target="_blank" 链接

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import {
+  decideFrameNavigation,
   decideRendererNavigation,
   decideWindowOpen,
   DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
@@ -75,5 +76,85 @@ describe('decideWindowOpen', () => {
       devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
       referrerUrl: 'http://127.0.0.1:64343/',
     })).toEqual({ allow: false, openExternal: false })
+  })
+})
+
+describe('decideFrameNavigation', () => {
+  test('Given main frame navigation When checking policy Then reuses renderer navigation decision', () => {
+    expect(decideFrameNavigation({
+      url: 'https://example.com/docs',
+      isMainFrame: true,
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: false, openExternal: true })
+  })
+
+  test('Given host app frame self navigation When target stays on same origin Then allows it', () => {
+    expect(decideFrameNavigation({
+      url: 'http://127.0.0.1:64343/project/1',
+      isMainFrame: false,
+      currentFrameUrl: 'http://127.0.0.1:64343/',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: true, openExternal: false })
+  })
+
+  test('Given host app frame navigation When target is external Then denies without opening externally', () => {
+    expect(decideFrameNavigation({
+      url: 'https://example.com/docs',
+      isMainFrame: false,
+      currentFrameUrl: 'http://127.0.0.1:64343/',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: false, openExternal: false })
+  })
+
+  test('Given host app frame navigation When target is Proma dev renderer Then denies it', () => {
+    expect(decideFrameNavigation({
+      url: 'http://localhost:5173/settings',
+      isMainFrame: false,
+      currentFrameUrl: 'http://127.0.0.1:64343/',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: false, openExternal: false })
+  })
+
+  test('Given host app frame navigation When target is another loopback origin Then denies it', () => {
+    expect(decideFrameNavigation({
+      url: 'http://127.0.0.1:4096/',
+      isMainFrame: false,
+      currentFrameUrl: 'http://127.0.0.1:64343/',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: false, openExternal: false })
+  })
+
+  test('Given host app initiated child frame navigation When target stays on initiator origin Then allows it', () => {
+    expect(decideFrameNavigation({
+      url: 'http://127.0.0.1:64343/embed',
+      isMainFrame: false,
+      currentFrameUrl: 'about:blank',
+      initiatorUrl: 'http://127.0.0.1:64343/',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: true, openExternal: false })
+  })
+
+  test('Given non-host iframe navigation When checking policy Then leaves existing embeds alone', () => {
+    expect(decideFrameNavigation({
+      url: 'https://www.youtube.com/embed/demo',
+      isMainFrame: false,
+      currentFrameUrl: 'https://www.youtube.com/embed/old',
+      initiatorUrl: 'http://localhost:5173/settings',
+    }, {
+      isDev: true,
+      devRendererOrigin: DEFAULT_PROMA_DEV_RENDERER_ORIGIN,
+    })).toEqual({ allow: true, openExternal: false })
   })
 })

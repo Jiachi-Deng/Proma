@@ -12,6 +12,13 @@ export interface WindowOpenPolicy extends RendererNavigationPolicy {
   referrerUrl?: string
 }
 
+export interface FrameNavigationInput {
+  url: string
+  isMainFrame: boolean
+  currentFrameUrl?: string
+  initiatorUrl?: string
+}
+
 export interface NavigationDecision {
   allow: boolean
   openExternal: boolean
@@ -43,6 +50,28 @@ export function decideWindowOpen(url: string, policy: WindowOpenPolicy): Navigat
   }
 }
 
+export function decideFrameNavigation(input: FrameNavigationInput, policy: RendererNavigationPolicy): NavigationDecision {
+  if (input.isMainFrame) {
+    return decideRendererNavigation(input.url, policy)
+  }
+
+  if (isHostAppFrameUrl(input.currentFrameUrl, policy)) {
+    return {
+      allow: isSameHostAppFrameOrigin(input.url, input.currentFrameUrl, policy),
+      openExternal: false,
+    }
+  }
+
+  if (isHostAppFrameUrl(input.initiatorUrl, policy)) {
+    return {
+      allow: isSameHostAppFrameOrigin(input.url, input.initiatorUrl, policy),
+      openExternal: false,
+    }
+  }
+
+  return { allow: true, openExternal: false }
+}
+
 export function isPromaRendererUrl(url: string, policy: RendererNavigationPolicy): boolean {
   if (policy.isDev) {
     return isSameHttpOrigin(url, policy.devRendererOrigin ?? DEFAULT_PROMA_DEV_RENDERER_ORIGIN)
@@ -56,6 +85,14 @@ function shouldOpenBlockedUrlExternally(url: string, policy: RendererNavigationP
   return isHttpOrHttpsUrl(url) && !isPromaRendererUrl(url, policy) && !isLoopbackHttpUrl(url)
 }
 
+function isHostAppFrameUrl(url: string | undefined, policy: RendererNavigationPolicy): url is string {
+  return Boolean(url && isLoopbackHttpUrl(url) && !isPromaRendererUrl(url, policy))
+}
+
+function isSameHostAppFrameOrigin(url: string, expectedUrl: string, policy: RendererNavigationPolicy): boolean {
+  return isHostAppFrameUrl(url, policy) && getOrigin(url) === getOrigin(expectedUrl)
+}
+
 function isSameHttpOrigin(url: string, expectedOrigin: string): boolean {
   try {
     const parsedUrl = new URL(url)
@@ -63,6 +100,14 @@ function isSameHttpOrigin(url: string, expectedOrigin: string): boolean {
     return parsedUrl.origin === parsedOrigin.origin
   } catch {
     return false
+  }
+}
+
+function getOrigin(url: string): string | null {
+  try {
+    return new URL(url).origin
+  } catch {
+    return null
   }
 }
 
