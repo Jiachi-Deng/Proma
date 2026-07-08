@@ -219,6 +219,19 @@ export interface HostAppInstallationInfo {
   installedAt?: string
   updateAvailable?: boolean
   rollbackAvailable?: boolean
+  resourceDependencyStatuses?: HostAppResourceDependencyInfo[]
+}
+
+export interface HostAppResourceDependencyInfo {
+  id: string
+  name?: string
+  required: boolean
+  delivery?: HostAppPackageDependencyDelivery
+  requestedVersion?: string
+  available: boolean
+  installedVersion?: string
+  resourceRoot?: string
+  reason?: string
 }
 
 export interface HostAppRuntimeInfo {

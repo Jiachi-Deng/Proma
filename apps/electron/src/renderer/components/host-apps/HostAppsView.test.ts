@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   canRollbackHostApp,
   canUpdateHostApp,
+  getHostAppResourcePackLabel,
   getHostAppUpdateActionLabel,
   getHostAppVersionLabel,
   HOST_APP_IFRAME_REFERRER_POLICY,
@@ -120,6 +121,60 @@ describe('Host App update affordance', () => {
         source: 'bundled-source',
         installedVersion: '1.0.0',
         catalogChannel: 'stable',
+      },
+    }))).toBeNull()
+  })
+
+  test('given resource packs are available when rendering metadata then label shows available count', () => {
+    expect(getHostAppResourcePackLabel(createHostAppState({
+      id: 'openscience',
+      status: 'stopped',
+      installation: {
+        state: 'available',
+        source: 'downloadable',
+        resourceDependencyStatuses: [
+          {
+            id: 'openscience-skills',
+            name: 'OpenScience skills',
+            required: true,
+            delivery: 'resource-pack',
+            requestedVersion: '>=1.0.0',
+            available: true,
+            installedVersion: '1.0.0',
+          },
+        ],
+      },
+    }))).toBe('资源包 1/1')
+  })
+
+  test('given required resource pack is missing when rendering metadata then label shows missing status', () => {
+    expect(getHostAppResourcePackLabel(createHostAppState({
+      id: 'openscience',
+      status: 'missing',
+      installation: {
+        state: 'not-installed',
+        source: 'downloadable',
+        resourceDependencyStatuses: [
+          {
+            id: 'openscience-skills',
+            name: 'OpenScience skills',
+            required: true,
+            delivery: 'resource-pack',
+            available: false,
+            reason: 'No usable OpenScience skills manifest found',
+          },
+        ],
+      },
+    }))).toBe('资源包缺失')
+  })
+
+  test('given module has no resource packs when rendering metadata then label is hidden', () => {
+    expect(getHostAppResourcePackLabel(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: {
+        state: 'available',
+        source: 'downloadable',
       },
     }))).toBeNull()
   })

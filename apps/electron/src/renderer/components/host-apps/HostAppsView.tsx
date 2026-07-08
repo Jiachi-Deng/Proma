@@ -615,6 +615,7 @@ function HostAppCard({
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
   const versionLabel = getHostAppVersionLabel(app)
+  const resourcePackLabel = getHostAppResourcePackLabel(app)
 
   return (
     <div
@@ -651,6 +652,11 @@ function HostAppCard({
           {versionLabel && (
             <div className="mt-1 truncate text-[11px] text-foreground/38">
               {versionLabel}
+            </div>
+          )}
+          {resourcePackLabel && (
+            <div className="mt-1 truncate text-[11px] text-foreground/38">
+              {resourcePackLabel}
             </div>
           )}
         </div>
@@ -787,6 +793,7 @@ function HostAppPreview({
   const canRollback = canRollbackHostApp(app)
   const updateLabel = getHostAppUpdateActionLabel(app, busy)
   const versionLabel = getHostAppVersionLabel(app)
+  const resourcePackLabel = getHostAppResourcePackLabel(app)
 
   if (isNativeHost) {
     return (
@@ -812,6 +819,11 @@ function HostAppPreview({
           {versionLabel && (
             <div className="mt-1 text-[12px] text-foreground/40">
               {versionLabel}
+            </div>
+          )}
+          {resourcePackLabel && (
+            <div className="mt-1 text-[12px] text-foreground/40">
+              {resourcePackLabel}
             </div>
           )}
           {errorDetails && (
@@ -1045,6 +1057,16 @@ export function getHostAppVersionLabel(app: HostAppState): string | null {
 
   if (catalogChannel) parts.push(catalogChannel)
   return parts.length > 0 ? parts.join(' · ') : null
+}
+
+export function getHostAppResourcePackLabel(app: HostAppState): string | null {
+  const statuses = app.installation?.resourceDependencyStatuses
+  if (!statuses || statuses.length === 0) return null
+
+  if (statuses.some((item) => item.required && !item.available)) return '资源包缺失'
+
+  const available = statuses.filter((item) => item.available).length
+  return `资源包 ${available}/${statuses.length}`
 }
 
 function formatHostAppVersion(version: string | undefined): string | null {

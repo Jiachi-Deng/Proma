@@ -8,6 +8,7 @@ import type {
   HostAppInstallProgressPayload,
   HostAppManifest,
   HostAppModuleCatalog,
+  HostAppResourceDependencyInfo,
   HostAppRuntimeInfo,
   HostAppState,
 } from '@proma/shared'
@@ -25,7 +26,7 @@ import {
 } from './installer'
 import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 import { isHostAppCatalogVersionNewer } from './version-policy'
-import { installResourcePackDependency } from './resource-pack-installer'
+import { installResourcePackDependency, readResourcePackInstalledRecord } from './resource-pack-installer'
 import { resolveResourcePackDependencies } from './resource-packs'
 
 interface ManagedHostApp {
@@ -594,6 +595,7 @@ export class HostAppRuntimeManager {
     if (!app.installation || app.installation.source !== 'downloadable') return app
     const installedRecord = readHostAppInstalledPackageRecord(this.hostStateDir, app.id)
     const rollbackAvailable = hasHostAppRollbackBackup(this.hostStateDir, app.id)
+    const resourceDependencyStatuses = this.resourceDependencyStatusesFor(app.manifest)
     const catalogVersion = app.installation.catalogVersion
     const catalogChannel = app.installation.catalogChannel
     const installedVersion = installedRecord?.version
@@ -611,8 +613,35 @@ export class HostAppRuntimeManager {
           installedChannel,
         }),
         rollbackAvailable,
+        resourceDependencyStatuses,
       },
     }
+  }
+
+  private resourceDependencyStatusesFor(
+    manifest: HostAppManifest | undefined,
+  ): HostAppResourceDependencyInfo[] | undefined {
+    const dependencies = manifest?.installation?.resourceDependencies
+    if (!dependencies || dependencies.length === 0) return undefined
+
+    const resolution = resolveResourcePackDependencies(dependencies, {
+      resourcesDirs: this.resourcePackResourcesDirs,
+    })
+
+    return resolution.dependencies.map((item) => {
+      const record = readResourcePackInstalledRecord(this.hostStateDir, item.dependency.id)
+      return {
+        id: item.dependency.id,
+        name: item.dependency.name ?? item.pack?.name,
+        required: item.required,
+        delivery: item.dependency.delivery ?? 'resource-pack',
+        requestedVersion: item.dependency.version,
+        available: item.available,
+        installedVersion: record?.version ?? item.pack?.version,
+        resourceRoot: record?.resourceRoot ?? item.pack?.resourceRoot,
+        reason: item.reason ?? item.pack?.reason,
+      }
+    })
   }
 
   private applyInstallError(

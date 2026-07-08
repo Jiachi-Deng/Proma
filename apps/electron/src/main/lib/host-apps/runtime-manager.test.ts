@@ -506,6 +506,15 @@ describe('HostAppRuntimeManager lifecycle', () => {
       },
     })
 
+    expect(manager.get('openscience')?.installation?.resourceDependencyStatuses?.[0]).toMatchObject({
+      id: 'openscience-skills',
+      name: 'OpenScience skills',
+      required: true,
+      delivery: 'resource-pack',
+      requestedVersion: '>=1.0.0',
+      available: false,
+    })
+
     const install = await manager.install('openscience', {
       onProgress: (payload) => {
         if (payload.message) progressMessages.push(payload.message)
@@ -514,6 +523,16 @@ describe('HostAppRuntimeManager lifecycle', () => {
 
     expect(install.ok).toBe(true)
     expect(install.app?.installation?.state).toBe('available')
+    expect(install.app?.installation?.resourceDependencyStatuses?.[0]).toMatchObject({
+      id: 'openscience-skills',
+      name: 'OpenScience skills',
+      required: true,
+      delivery: 'resource-pack',
+      requestedVersion: '>=1.0.0',
+      available: true,
+      installedVersion: '1.0.0',
+      resourceRoot: path.join(resourcesDir, 'resource-packs', 'openscience-skills'),
+    })
     expect(progressMessages).toContain('安装资源包 OpenScience skills')
     expect(readFileSync(path.join(root, 'vendor', 'openscience', 'package.json'), 'utf-8')).toContain('openscience')
     expect(readFileSync(
