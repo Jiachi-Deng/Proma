@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  canUpdateHostApp,
   HOST_APP_IFRAME_REFERRER_POLICY,
   HOST_APP_IFRAME_SANDBOX,
 } from './HostAppsView'
+import type { HostAppState } from '@proma/shared'
 
 describe('Host App iframe isolation policy', () => {
   test('given embedded workspace iframe when policy is applied then it keeps narrow sandbox permissions', () => {
@@ -24,3 +26,70 @@ describe('Host App iframe isolation policy', () => {
     expect(HOST_APP_IFRAME_REFERRER_POLICY).toBe('no-referrer')
   })
 })
+
+describe('Host App update affordance', () => {
+  test('given downloadable module is available and stopped when checking update affordance then it can update', () => {
+    expect(canUpdateHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable' },
+    }))).toBe(true)
+  })
+
+  test('given downloadable module is running when checking update affordance then it must stop first', () => {
+    expect(canUpdateHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'running',
+      installation: { state: 'available', source: 'downloadable' },
+    }))).toBe(false)
+  })
+
+  test('given built-in Proma module when checking update affordance then it cannot update through module installer', () => {
+    expect(canUpdateHostApp(createHostAppState({
+      id: 'proma',
+      status: 'active',
+      kind: 'host',
+      installation: { state: 'available', source: 'bundled-source' },
+    }))).toBe(false)
+  })
+})
+
+function createHostAppState(input: {
+  id: HostAppState['id']
+  status: HostAppState['status']
+  kind?: NonNullable<HostAppState['manifest']>['kind']
+  installation: NonNullable<HostAppState['installation']>
+}): HostAppState {
+  return {
+    id: input.id,
+    status: input.status,
+    manifest: {
+      schemaVersion: 'module-manifest-v0',
+      id: input.id,
+      name: input.id,
+      kind: input.kind ?? 'external-workspace',
+      workspacePath: '',
+      adapter: {
+        type: input.id === 'openscience' ? 'openscience-cli' : input.id === 'open-design' ? 'open-design-sidecars' : 'native-host',
+      },
+      ui: {
+        mode: input.kind === 'host' ? 'native-host' : 'embedded-localhost',
+        route: '',
+        title: input.id,
+      },
+      permissions: {
+        filesystem: { read: [], write: [] },
+        network: { loopback: true, external: 'deny' },
+        secrets: 'none',
+        process: { spawn: 'deny' },
+        hostApi: { allowedMethods: [] },
+      },
+      lifecycle: {
+        autostart: false,
+        restartPolicy: 'never',
+        shutdown: 'host-managed',
+      },
+    },
+    installation: input.installation,
+  }
+}

@@ -65,10 +65,13 @@ export const HOST_APP_IFRAME_REFERRER_POLICY = 'no-referrer'
 
 type ElectronApiWithHostAppInstaller = typeof window.electronAPI & {
   installHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
+  updateHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
   cancelHostAppInstall?: (id: HostAppId) => Promise<boolean>
   onHostAppInstallProgress?: (callback: (payload: HostAppInstallProgressPayload) => void) => () => void
   onHostAppCatalogUpdated?: (callback: (event: HostAppCatalogUpdatedPayload) => void) => () => void
 }
+
+type HostAppPackageOperation = 'install' | 'update'
 
 type HostAppCatalogUpdatedPayload = {
   refreshedAt: string
@@ -228,13 +231,16 @@ export function HostAppsView(): React.ReactElement {
     }
   }, [refresh])
 
-  const handleInstall = React.useCallback(async (appId: HostAppId) => {
-    const installHostApp = getInstallHostAppApi()
-    if (!installHostApp) {
+  const handlePackageOperation = React.useCallback(async (appId: HostAppId, operation: HostAppPackageOperation) => {
+    const hostAppApi = operation === 'install' ? getInstallHostAppApi() : getUpdateHostAppApi()
+    const actionLabel = operation === 'install' ? '安装' : '更新'
+    if (!hostAppApi) {
       const errorInfo: HostAppErrorInfo = {
-        code: 'HOST_APP_INSTALL_API_MISSING',
-        message: '安装接口尚未接入',
-        details: '需要 main/preload 暴露 window.electronAPI.installHostApp(id)。',
+        code: operation === 'install' ? 'HOST_APP_INSTALL_API_MISSING' : 'HOST_APP_UPDATE_API_MISSING',
+        message: `${actionLabel}接口尚未接入`,
+        details: operation === 'install'
+          ? '需要 main/preload 暴露 window.electronAPI.installHostApp(id)。'
+          : '需要 main/preload 暴露 window.electronAPI.updateHostApp(id)。',
       }
       toast.error(errorInfo.message, { description: errorInfo.details })
       setApps((prev) => setHostAppError(prev, appId, errorInfo))
@@ -245,18 +251,18 @@ export function HostAppsView(): React.ReactElement {
     setBusyId(appId)
     setInstallProgress((prev) => ({
       ...prev,
-      [appId]: { id: appId, stage: 'installing', message: '准备安装' },
+      [appId]: { id: appId, stage: 'installing', message: `准备${actionLabel}` },
     }))
     try {
-      const result = await installHostApp(appId)
+      const result = await hostAppApi(appId)
       if (!result.ok) {
         if (isCancelledHostAppInstall(appId, result.error?.message, cancelledInstallIdsRef.current)) {
           await refresh()
           return
         }
         const errorInfo = result.error ?? {
-          code: 'HOST_APP_INSTALL_FAILED',
-          message: '安装失败',
+          code: operation === 'install' ? 'HOST_APP_INSTALL_FAILED' : 'HOST_APP_UPDATE_FAILED',
+          message: `${actionLabel}失败`,
         }
         toast.error(errorInfo.message, { description: errorInfo.details })
         if (result.app) {
@@ -274,13 +280,17 @@ export function HostAppsView(): React.ReactElement {
       } else {
         await refresh()
       }
-      toast.success('已安装')
+      toast.success(operation === 'install' ? '已安装' : '已更新')
     } catch (err) {
       if (isCancelledHostAppInstall(appId, err, cancelledInstallIdsRef.current)) {
         await refresh()
         return
       }
-      const errorInfo = toHostAppError('HOST_APP_INSTALL_FAILED', '安装失败', err)
+      const errorInfo = toHostAppError(
+        operation === 'install' ? 'HOST_APP_INSTALL_FAILED' : 'HOST_APP_UPDATE_FAILED',
+        `${actionLabel}失败`,
+        err,
+      )
       toast.error(errorInfo.message, { description: errorInfo.details })
       setApps((prev) => setHostAppError(prev, appId, errorInfo))
     } finally {
@@ -289,6 +299,14 @@ export function HostAppsView(): React.ReactElement {
       setInstallProgress((prev) => removeHostAppInstallProgress(prev, appId))
     }
   }, [refresh])
+
+  const handleInstall = React.useCallback(async (appId: HostAppId) => {
+    await handlePackageOperation(appId, 'install')
+  }, [handlePackageOperation])
+
+  const handleUpdate = React.useCallback(async (appId: HostAppId) => {
+    await handlePackageOperation(appId, 'update')
+  }, [handlePackageOperation])
 
   const handleCancelInstall = React.useCallback(async (appId: HostAppId) => {
     const cancelHostAppInstall = getCancelHostAppInstallApi()
@@ -405,6 +423,7 @@ export function HostAppsView(): React.ReactElement {
                       onStart={() => void handleStart(app.id)}
                       onStop={() => void handleStop(app.id)}
                       onInstall={() => void handleInstall(app.id)}
+                      onUpdate={() => void handleUpdate(app.id)}
                       onCancelInstall={() => void handleCancelInstall(app.id)}
                     />
                   )
@@ -419,6 +438,7 @@ export function HostAppsView(): React.ReactElement {
                   url={selectedUrl}
                   onStart={() => void handleStart(selectedApp.id)}
                   onInstall={() => void handleInstall(selectedApp.id)}
+                  onUpdate={() => void handleUpdate(selectedApp.id)}
                   onCancelInstall={() => void handleCancelInstall(selectedApp.id)}
                   onOpenExternal={selectedUrl ? () => handleOpenExternal(selectedUrl) : undefined}
                   busy={
@@ -517,6 +537,7 @@ function HostAppCard({
   onStart,
   onStop,
   onInstall,
+  onUpdate,
   onCancelInstall,
 }: {
   app: HostAppState
@@ -528,11 +549,13 @@ function HostAppCard({
   onStart: () => void
   onStop: () => void
   onInstall: () => void
+  onUpdate: () => void
   onCancelInstall: () => void
 }): React.ReactElement {
   const url = getHostAppUrl(app)
   const canStart = app.manifest?.kind !== 'host' && app.status !== 'missing' && app.installation?.state !== 'not-installed'
   const canInstall = canInstallHostApp(app)
+  const canUpdate = canUpdateHostApp(app)
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
 
@@ -616,19 +639,36 @@ function HostAppCard({
               <span>{busy ? '安装中' : '安装'}</span>
             </button>
           ) : (
-            <button
-              type="button"
-              data-host-app-action="start"
-              disabled={!canStart || busy}
-              onClick={(event) => {
-                event.stopPropagation()
-                onStart()
-              }}
-              className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
-            >
-              {busy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-              <span>启动</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-host-app-action="start"
+                disabled={!canStart || busy}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onStart()
+                }}
+                className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
+              >
+                {busy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+                <span>启动</span>
+              </button>
+              {canUpdate && (
+                <button
+                  type="button"
+                  data-host-app-action="update"
+                  disabled={busy}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onUpdate()
+                  }}
+                  className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium bg-foreground/[0.06] text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
+                >
+                  {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                  <span>{busy ? '更新中' : '更新'}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
@@ -644,6 +684,7 @@ function HostAppPreview({
   cancellingInstall,
   onStart,
   onInstall,
+  onUpdate,
   onCancelInstall,
   onOpenExternal,
 }: {
@@ -654,6 +695,7 @@ function HostAppPreview({
   cancellingInstall: boolean
   onStart: () => void
   onInstall: () => void
+  onUpdate: () => void
   onCancelInstall: () => void
   onOpenExternal?: () => void
 }): React.ReactElement {
@@ -662,6 +704,7 @@ function HostAppPreview({
   const errorDetails = app.lastError?.details ?? app.installation?.message
   const notInstalled = app.installation?.state === 'not-installed'
   const canInstall = canInstallHostApp(app)
+  const canUpdate = canUpdateHostApp(app)
 
   if (isNativeHost) {
     return (
@@ -698,22 +741,36 @@ function HostAppPreview({
               />
             </div>
           ) : (
-            <button
-              type="button"
-              data-host-app-action={canInstall ? 'install' : 'start'}
-              disabled={busy || (!canInstall && (app.status === 'missing' || notInstalled))}
-              onClick={canInstall ? onInstall : onStart}
-              className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
-            >
-              {busy ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : canInstall ? (
-                <Download size={14} />
-              ) : (
-                <Play size={14} />
+            <div className="mt-4 inline-flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                data-host-app-action={canInstall ? 'install' : 'start'}
+                disabled={busy || (!canInstall && (app.status === 'missing' || notInstalled))}
+                onClick={canInstall ? onInstall : onStart}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
+              >
+                {busy ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : canInstall ? (
+                  <Download size={14} />
+                ) : (
+                  <Play size={14} />
+                )}
+                <span>{canInstall ? (busy ? '安装中' : '安装') : notInstalled ? '等待安装' : '启动'}</span>
+              </button>
+              {canUpdate && (
+                <button
+                  type="button"
+                  data-host-app-action="update"
+                  disabled={busy}
+                  onClick={onUpdate}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-foreground/[0.06] px-3 text-[13px] font-medium text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
+                >
+                  {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  <span>{busy ? '更新中' : '更新'}</span>
+                </button>
               )}
-              <span>{canInstall ? (busy ? '安装中' : '安装') : notInstalled ? '等待安装' : '启动'}</span>
-            </button>
+            </div>
           )}
         </div>
       </div>
@@ -854,6 +911,17 @@ function canInstallHostApp(app: HostAppState): boolean {
   )
 }
 
+export function canUpdateHostApp(app: HostAppState): boolean {
+  return (
+    app.manifest?.kind !== 'host' &&
+    app.installation?.state === 'available' &&
+    app.installation.source === 'downloadable' &&
+    !BUSY_STATUSES.has(app.status) &&
+    app.status !== 'running' &&
+    app.status !== 'active'
+  )
+}
+
 function isHostAppInstallInProgress(progress: HostAppInstallProgressPayload | null): boolean {
   return progress != null && progress.stage !== 'complete'
 }
@@ -873,6 +941,11 @@ function getInstallProgressPercent(progress: HostAppInstallProgressPayload): num
 function getInstallHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult>) | null {
   const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
   return typeof electronAPI.installHostApp === 'function' ? electronAPI.installHostApp.bind(electronAPI) : null
+}
+
+function getUpdateHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult>) | null {
+  const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
+  return typeof electronAPI.updateHostApp === 'function' ? electronAPI.updateHostApp.bind(electronAPI) : null
 }
 
 function getCancelHostAppInstallApi(): ((id: HostAppId) => Promise<boolean>) | null {

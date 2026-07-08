@@ -8,6 +8,7 @@ import {
   type HostAppStartInput,
   type HostAppState,
   type HostAppStopInput,
+  type HostAppUpdateInput,
 } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 
@@ -52,6 +53,24 @@ export function registerHostAppIpc(runtimeManager: HostAppRuntimeManager): void 
             event.sender.send(HOST_APP_IPC_CHANNELS.INSTALL_PROGRESS, payload)
           } catch (error) {
             console.warn('[Host Apps] 安装进度事件发送失败', error)
+          }
+        },
+      })
+    },
+  )
+
+  ipcMain.handle(
+    HOST_APP_IPC_CHANNELS.UPDATE,
+    async (event, input: unknown): Promise<HostAppActionResult> => {
+      const parsed = parseUpdateInput(input)
+      return runtimeManager.install(parsed.id, {
+        force: true,
+        onProgress: (payload) => {
+          if (event.sender.isDestroyed()) return
+          try {
+            event.sender.send(HOST_APP_IPC_CHANNELS.INSTALL_PROGRESS, payload)
+          } catch (error) {
+            console.warn('[Host Apps] 更新进度事件发送失败', error)
           }
         },
       })
@@ -104,6 +123,11 @@ function parseStartInput(input: unknown): HostAppStartInput {
 
 function parseInstallInput(input: unknown): HostAppInstallInput {
   if (!isRecord(input)) throw new Error('安装 Host App 需要传入对象参数')
+  return { id: parseHostAppId(input.id) }
+}
+
+function parseUpdateInput(input: unknown): HostAppUpdateInput {
+  if (!isRecord(input)) throw new Error('更新 Host App 需要传入对象参数')
   return { id: parseHostAppId(input.id) }
 }
 
