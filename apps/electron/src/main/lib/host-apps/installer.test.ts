@@ -9,7 +9,7 @@ import AdmZip from 'adm-zip'
 import JSZip from 'jszip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
-import { installHostAppPackage } from './installer'
+import { installHostAppPackage, rollbackHostAppPackage } from './installer'
 import { checkHostAppRequirements } from './requirements'
 
 let tempDir: string | null = null
@@ -329,6 +329,84 @@ describe('host app installer', () => {
     expect(existsSync(v2BackupPath!)).toBe(false)
     expect(readFileSync(path.join(v3Result.previousInstallBackupPath!, 'package.json'), 'utf-8')).toContain('v2-open-design')
     expect(listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')).toEqual([path.basename(v3Result.previousInstallBackupPath!)])
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
+
+  test('Given last-known-good backup exists When rollback package Then restores it as active install root', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"v1-open-design"}', 'utf-8')
+
+    const v2ArchivePath = createZip(root, {
+      'open-design/package.json': '{"name":"v2-open-design"}',
+      'open-design/version.txt': 'v2',
+    })
+    await installHostAppPackage({
+      manifest: createManifest(pathToFileURL(v2ArchivePath).toString(), {
+        expectedRootMarkers: ['package.json', 'version.txt'],
+      }),
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    const v3ArchivePath = createZip(root, {
+      'open-design/package.json': '{"name":"v3-open-design"}',
+      'open-design/version.txt': 'v3',
+    })
+    const v3Manifest = createManifest(pathToFileURL(v3ArchivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'version.txt'],
+    })
+    const v3Result = await installHostAppPackage({
+      manifest: v3Manifest,
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    expect(readFileSync(path.join(installedRoot, 'version.txt'), 'utf-8')).toBe('v3')
+    expect(v3Result.previousInstallBackupPath).toBeDefined()
+    const previousInstallBackupPath = v3Result.previousInstallBackupPath
+    if (!previousInstallBackupPath) throw new Error('expected previous install backup path')
+    expect(readFileSync(path.join(previousInstallBackupPath, 'version.txt'), 'utf-8')).toBe('v2')
+
+    const rollback = await rollbackHostAppPackage({
+      manifest: v3Manifest,
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    expect(rollback.installedPath).toBe(installedRoot)
+    expect(rollback.restoredFromBackupPath).toBe(previousInstallBackupPath)
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('v2-open-design')
+    expect(readFileSync(path.join(installedRoot, 'version.txt'), 'utf-8')).toBe('v2')
+    expect(existsSync(previousInstallBackupPath)).toBe(false)
+    expect(listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')).toEqual([])
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
+
+  test('Given no last-known-good backup When rollback package Then rejects without changing active install root', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"current-open-design"}', 'utf-8')
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"unused-open-design"}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString())
+
+    await expect(rollbackHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('没有可回滚的 last-known-good')
+
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('current-open-design')
     expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
   })
 
@@ -672,7 +750,9 @@ function isPathInside(childPath: string, parentPath: string): boolean {
 function listHiddenInstallDirs(parentDir: string): string[] {
   if (!existsSync(parentDir)) return []
   return readdirSync(parentDir).filter((entry) => (
-    entry.includes('.open-design.installing-') || entry.includes('.open-design.previous-')
+    entry.includes('.open-design.installing-') ||
+    entry.includes('.open-design.previous-') ||
+    entry.includes('.open-design.rollback-current-')
   ))
 }
 

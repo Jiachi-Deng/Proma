@@ -5,6 +5,7 @@ import {
   type HostAppId,
   type HostAppInstallInput,
   type HostAppListResult,
+  type HostAppRollbackInput,
   type HostAppStartInput,
   type HostAppState,
   type HostAppStopInput,
@@ -78,6 +79,14 @@ export function registerHostAppIpc(runtimeManager: HostAppRuntimeManager): void 
   )
 
   ipcMain.handle(
+    HOST_APP_IPC_CHANNELS.ROLLBACK,
+    async (_, input: unknown): Promise<HostAppActionResult> => {
+      const parsed = parseRollbackInput(input)
+      return runtimeManager.rollback(parsed.id)
+    },
+  )
+
+  ipcMain.handle(
     HOST_APP_IPC_CHANNELS.INSTALL_CANCEL,
     async (_, input: unknown): Promise<boolean> => {
       const parsed = parseInstallInput(input)
@@ -128,6 +137,11 @@ function parseInstallInput(input: unknown): HostAppInstallInput {
 
 function parseUpdateInput(input: unknown): HostAppUpdateInput {
   if (!isRecord(input)) throw new Error('更新 Host App 需要传入对象参数')
+  return { id: parseHostAppId(input.id) }
+}
+
+function parseRollbackInput(input: unknown): HostAppRollbackInput {
+  if (!isRecord(input)) throw new Error('回滚 Host App 需要传入对象参数')
   return { id: parseHostAppId(input.id) }
 }
 

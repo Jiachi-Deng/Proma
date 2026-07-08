@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -607,6 +607,60 @@ describe('HostAppRuntimeManager lifecycle', () => {
     const stop = await manager.stop('openscience')
     expect(stop.ok).toBe(true)
   })
+
+  test('Given stopped downloadable module has last-known-good When rollback requested Then restores previous install', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    const backupRoot = path.join(hostStateDir, 'last-known-good', 'open-design', 'backup-1')
+    mkdirSync(installedRoot, { recursive: true })
+    mkdirSync(backupRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"v3-open-design"}', 'utf-8')
+    writeFileSync(path.join(installedRoot, 'version.txt'), 'v3', 'utf-8')
+    writeFileSync(path.join(backupRoot, 'package.json'), '{"name":"v2-open-design"}', 'utf-8')
+    writeFileSync(path.join(backupRoot, 'version.txt'), 'v2', 'utf-8')
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createDownloadableOpenDesignManifest()],
+    })
+
+    expect(manager.get('open-design')?.installation?.state).toBe('available')
+
+    const rollback = await manager.rollback('open-design')
+
+    expect(rollback.ok).toBe(true)
+    expect(rollback.app?.installation?.state).toBe('available')
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('v2-open-design')
+    expect(readFileSync(path.join(installedRoot, 'version.txt'), 'utf-8')).toBe('v2')
+    expect(existsSync(backupRoot)).toBe(false)
+    expect(listHiddenRuntimeInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
+
+  test('Given module is running When rollback requested Then rollback requires stopping first', async () => {
+    const root = makeTempRoot()
+    mkdirSync(path.join(root, 'vendor', 'openscience'), { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'openscience', 'package.json'), '{"name":"openscience"}', 'utf-8')
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createDownloadableLongRunningNativeManifest()],
+    })
+
+    const start = await manager.start('openscience')
+    expect(start.ok).toBe(true)
+
+    const rollback = await manager.rollback('openscience')
+
+    expect(rollback.ok).toBe(false)
+    expect(rollback.error?.code).toBe('HOST_APP_ROLLBACK_REQUIRES_STOP')
+    expect(manager.get('openscience')?.status).toBe('running')
+
+    const stop = await manager.stop('openscience')
+    expect(stop.ok).toBe(true)
+  })
 })
 
 function makeTempRoot(): string {
@@ -742,6 +796,41 @@ function isPidAlive(pid: number | undefined): boolean {
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function listHiddenRuntimeInstallDirs(parentDir: string): string[] {
+  if (!existsSync(parentDir)) return []
+  return readdirSync(parentDir).filter((entry) => (
+    entry.includes('.open-design.rollback-current-') ||
+    entry.includes('.open-design.installing-') ||
+    entry.includes('.open-design.previous-')
+  ))
+}
+
+function createDownloadableOpenDesignManifest(): HostAppManifest {
+  const manifest = createOpenDesignRuntimeManifest()
+  return {
+    ...manifest,
+    installation: {
+      source: 'downloadable',
+      downloadUrl: 'file:///unused-open-design.zip',
+      archiveType: 'zip',
+      expectedRootMarkers: ['package.json'],
+    },
+  }
+}
+
+function createDownloadableLongRunningNativeManifest(): HostAppManifest {
+  const manifest = createLongRunningNativeManifest()
+  return {
+    ...manifest,
+    installation: {
+      source: 'downloadable',
+      downloadUrl: 'file:///unused-openscience.zip',
+      archiveType: 'zip',
+      expectedRootMarkers: ['package.json'],
+    },
+  }
 }
 
 function createOpenDesignRuntimeManifest(): HostAppManifest {

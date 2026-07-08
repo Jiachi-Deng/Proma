@@ -27,6 +27,16 @@ export interface HostAppInstallPackageResult {
   previousInstallBackupPath?: string
 }
 
+export type HostAppRollbackPackageOptions = Pick<
+  HostAppInstallPackageOptions,
+  'manifest' | 'simulatorRoot' | 'hostStateDir' | 'allowedWorkspaceRoots'
+>
+
+export interface HostAppRollbackPackageResult {
+  installedPath: string
+  restoredFromBackupPath: string
+}
+
 const MAX_REDIRECTS = 5
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
@@ -126,6 +136,49 @@ export async function installHostAppPackage(
   }
 }
 
+export async function rollbackHostAppPackage(
+  options: HostAppRollbackPackageOptions,
+): Promise<HostAppRollbackPackageResult> {
+  const targetPath = resolveInstallTargetPath(options)
+  const rollbackSourcePath = resolveLatestLastKnownGoodInstallBackup(options.hostStateDir, options.manifest.id)
+  if (!rollbackSourcePath) {
+    throw new Error(`模块没有可回滚的 last-known-good 版本: ${options.manifest.name}`)
+  }
+
+  const rollbackId = `${Date.now()}-${process.pid}`
+  const targetParent = path.dirname(targetPath)
+  const targetName = path.basename(targetPath)
+  const currentPath = path.join(targetParent, `.${targetName}.rollback-current-${rollbackId}`)
+  let currentMoved = false
+
+  try {
+    await mkdir(targetParent, { recursive: true })
+    if (existsSync(targetPath)) {
+      renameWithRetry(targetPath, currentPath)
+      currentMoved = true
+    }
+    renameWithRetry(rollbackSourcePath, targetPath)
+    if (currentMoved) {
+      rmSyncWithRetry(currentPath, { recursive: true, force: true })
+      currentMoved = false
+    }
+    return { installedPath: targetPath, restoredFromBackupPath: rollbackSourcePath }
+  } catch (error) {
+    if (existsSync(targetPath)) {
+      rmSyncWithRetry(targetPath, { recursive: true, force: true })
+    }
+    if (currentMoved && existsSync(currentPath)) {
+      currentMoved = false
+      renameWithRetry(currentPath, targetPath)
+    }
+    throw error
+  } finally {
+    if (currentMoved && existsSync(currentPath)) {
+      rmSyncWithRetry(currentPath, { recursive: true, force: true })
+    }
+  }
+}
+
 function retainLastKnownGoodInstallBackup(options: {
   appId: string
   backupPath: string
@@ -138,6 +191,21 @@ function retainLastKnownGoodInstallBackup(options: {
   renameWithRetry(options.backupPath, retainedPath)
   pruneLastKnownGoodInstallBackups(backupRoot, retainedPath)
   return retainedPath
+}
+
+function resolveLatestLastKnownGoodInstallBackup(hostStateDir: string, appId: string): string | null {
+  const backupRoot = resolveLastKnownGoodInstallBackupRoot(hostStateDir, appId)
+  if (!existsSync(backupRoot)) return null
+  const backupPaths = readdirSync(backupRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(backupRoot, entry.name))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+
+  return backupPaths[0] ?? null
+}
+
+function resolveLastKnownGoodInstallBackupRoot(hostStateDir: string, appId: string): string {
+  return path.join(hostStateDir, 'last-known-good', appId)
 }
 
 function pruneLastKnownGoodInstallBackups(backupRoot: string, retainedPath: string): void {

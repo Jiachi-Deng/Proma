@@ -12,6 +12,7 @@ export const HOST_APP_IPC_CHANNELS = {
   GET: 'host-app:get',
   INSTALL: 'host-app:install',
   UPDATE: 'host-app:update',
+  ROLLBACK: 'host-app:rollback',
   INSTALL_CANCEL: 'host-app:install-cancel',
   INSTALL_PROGRESS: 'host-app:install-progress',
   CATALOG_UPDATED: 'host-app:catalog-updated',
@@ -263,6 +264,10 @@ export interface HostAppInstallInput {
 }
 
 export interface HostAppUpdateInput {
+  id: HostAppId
+}
+
+export interface HostAppRollbackInput {
   id: HostAppId
 }
 

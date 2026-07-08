@@ -17,7 +17,7 @@ import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec
 import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
 import { checkHostAppRequirements } from './requirements'
-import { installHostAppPackage } from './installer'
+import { installHostAppPackage, rollbackHostAppPackage } from './installer'
 import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 
 interface ManagedHostApp {
@@ -358,6 +358,66 @@ export class HostAppRuntimeManager {
     if (!controller) return false
     controller.abort()
     return true
+  }
+
+  async rollback(id: HostAppId): Promise<HostAppActionResult> {
+    const current = this.get(id)
+    if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    if (isRuntimeManagedStatus(current.status)) {
+      return {
+        ok: false,
+        app: current,
+        error: {
+          code: 'HOST_APP_ROLLBACK_REQUIRES_STOP',
+          message: `模块运行中，回滚前请先停止: ${current.manifest?.name ?? id}`,
+        },
+      }
+    }
+    if (this.installControllers.has(id)) {
+      return {
+        ok: false,
+        app: current,
+        error: {
+          code: 'HOST_APP_INSTALL_IN_PROGRESS',
+          message: `模块正在安装中，暂不能回滚: ${current.manifest?.name ?? id}`,
+        },
+      }
+    }
+
+    const installation = current.installation
+    if (!installation || installation.source !== 'downloadable') {
+      const error: HostAppErrorInfo = {
+        code: 'HOST_APP_ROLLBACK_UNSUPPORTED',
+        message: `模块不支持由 Host 自动回滚: ${current.manifest?.name ?? id}`,
+        details: installation?.message,
+      }
+      return { ok: false, app: this.applyInstallError(id, current, error), error }
+    }
+
+    const manifest = current.manifest
+    if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
+
+    try {
+      await rollbackHostAppPackage({
+        manifest,
+        simulatorRoot: this.simulatorRoot,
+        hostStateDir: this.hostStateDir,
+        allowedWorkspaceRoots: this.registryOptions.allowedWorkspaceRoots,
+      })
+      this.apps.delete(id)
+      const rolledBackState = this.get(id)
+      if (!rolledBackState || rolledBackState.installation?.state !== 'available') {
+        const error: HostAppErrorInfo = {
+          code: 'HOST_APP_ROLLBACK_REFRESH_FAILED',
+          message: `模块已回滚但状态刷新失败: ${manifest.name}`,
+        }
+        return { ok: false, app: rolledBackState ?? current, error }
+      }
+      return { ok: true, app: rolledBackState }
+    } catch (error) {
+      const errorInfo = toHostAppError('HOST_APP_ROLLBACK_FAILED', `模块回滚失败: ${manifest.name}`, error)
+      return { ok: false, app: this.applyInstallError(id, current, errorInfo), error: errorInfo }
+    }
   }
 
   async stop(id: HostAppId): Promise<HostAppActionResult> {
