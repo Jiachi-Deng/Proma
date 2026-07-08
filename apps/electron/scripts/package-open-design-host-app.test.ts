@@ -199,6 +199,7 @@ describe('OpenDesign host app package builder', () => {
       packages: Array<{
         id: string
         installation: {
+          version?: string
           downloadUrl: string
           archiveType: string
           sha256: string
@@ -223,6 +224,7 @@ describe('OpenDesign host app package builder', () => {
     }
     const installation = catalog.packages[0]?.installation
     expect(catalog.packages[0]?.id).toBe('open-design')
+    expect(installation?.version).toBe('0.1.0')
     expect(installation?.downloadUrl).toBe(pathToFileURL(archivePath).toString())
     expect(installation?.archiveType).toBe('zip')
     expect(installation?.sha256).toMatch(/^[a-f0-9]{64}$/)
@@ -717,6 +719,7 @@ function makeTempDir(prefix: string): string {
 function createMinimalOpenDesignRoot(openDesignRoot: string): void {
   writeJson(path.join(openDesignRoot, 'package.json'), {
     name: 'open-design',
+    version: '0.1.0',
     private: true,
     packageManager: 'pnpm@10.33.2',
     engines: { node: '~24' },

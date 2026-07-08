@@ -135,6 +135,7 @@ export interface HostAppRequirementsManifest {
 
 export interface HostAppInstallationManifest {
   source: HostAppInstallSource
+  version?: string
   installHint?: string
   downloadUrl?: string
   fallbackUrl?: string

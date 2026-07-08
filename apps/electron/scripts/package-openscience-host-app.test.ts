@@ -170,6 +170,7 @@ describe('OpenScience host app package builder', () => {
         id: string
         installation: {
           source: string
+          version?: string
           downloadUrl: string
           archiveType: string
           sha256: string
@@ -195,6 +196,7 @@ describe('OpenScience host app package builder', () => {
     const installation = catalog.packages[0]?.installation
     expect(catalog.packages[0]?.id).toBe('openscience')
     expect(installation?.source).toBe('downloadable')
+    expect(installation?.version).toBe('0.2.0')
     expect(installation?.downloadUrl).toBe(pathToFileURL(archivePath).toString())
     expect(installation?.archiveType).toBe('zip')
     expect(installation?.sha256).toMatch(/^[a-f0-9]{64}$/)
@@ -588,6 +590,7 @@ function makeTempDir(prefix: string): string {
 function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeJson(path.join(openScienceRoot, 'package.json'), {
     name: '@synsci/monorepo',
+    version: '0.2.0',
     private: true,
     packageManager: 'bun@1.3.5',
     workspaces: {

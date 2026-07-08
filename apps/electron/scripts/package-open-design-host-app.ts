@@ -446,11 +446,12 @@ function printHelp(): void {
 function createOpenDesignPackage(options: CliOptions): PackageResult {
   assertOpenDesignRoot(options.openDesignRoot)
   assertRequiredArtifacts(options.openDesignRoot)
+  const packageVersion = readPackageVersion(options.openDesignRoot)
   const installRootFiles = createPrunedInstallRootFiles(options.openDesignRoot)
   const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot, installRootFiles.summary)
   const inputStats = collectPackageInputStats(options.openDesignRoot, installRootFiles.files)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer()
+  const modulePackageBuffer = createModulePackageManifestBuffer(packageVersion)
   const dependencyMaterializationBuffer = Buffer.from(
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
@@ -506,6 +507,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
         id: 'open-design',
         installation: {
           source: 'downloadable',
+          version: packageVersion,
           installHint: 'OpenDesign source-layout package generated from local build outputs. Dependencies are not bundled yet.',
           downloadUrl: pathToFileURL(archivePath).toString(),
           archiveType: 'zip',
@@ -574,10 +576,11 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
   }
 }
 
-function createModulePackageManifestBuffer(): Buffer {
-  return Buffer.from(JSON.stringify({
+function createModulePackageManifestBuffer(version: string | undefined): Buffer {
+  return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'open-design',
+    version,
     mode: 'install-root-materialized',
     dependencyMode: 'install-root-pnpm-prod-materialized',
     createdAt: new Date().toISOString(),
@@ -599,7 +602,7 @@ function createModulePackageManifestBuffer(): Buffer {
         required: true,
       },
     ],
-  }, null, 2), 'utf-8')
+  }), null, 2), 'utf-8')
 }
 
 function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRootFiles {
@@ -1493,6 +1496,13 @@ function sha256File(filePath: string): string {
 
 function readJsonFile(filePath: string): unknown {
   return JSON.parse(readFileSync(filePath, 'utf-8'))
+}
+
+function readPackageVersion(root: string): string | undefined {
+  const packageJson = readJsonFile(path.join(root, 'package.json')) as { version?: unknown }
+  return typeof packageJson.version === 'string' && packageJson.version.trim().length > 0
+    ? packageJson.version.trim()
+    : undefined
 }
 
 function jsonBuffer(value: unknown): Buffer {

@@ -24,6 +24,7 @@ describe('host app module catalog', () => {
     const root = makeTempRoot()
     const catalogPath = path.join(root, 'host-app-catalog.json')
     const catalog = createCatalog('file:///tmp/open-design.zip', {
+      version: '1.2.3',
       packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
       runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
       dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
@@ -48,6 +49,7 @@ describe('host app module catalog', () => {
 
     expect(loaded?.schemaVersion).toBe('host-app-module-catalog-v0')
     expect(loaded?.packages[0]?.id).toBe('open-design')
+    expect(loaded?.packages[0]?.installation.version).toBe('1.2.3')
     expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/open-design.zip')
     expect(loaded?.packages[0]?.installation.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
     expect(loaded?.packages[0]?.installation.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
@@ -246,6 +248,7 @@ describe('host app module catalog', () => {
     })
     const downloadUrl = pathToFileURL(archivePath).toString()
     const catalog = createCatalog(downloadUrl, {
+      version: '2.0.0',
       sha256: sha256File(archivePath),
       sizeBytes: readFileSync(archivePath).byteLength,
     })
@@ -259,6 +262,7 @@ describe('host app module catalog', () => {
 
     expect(app?.installation?.state).toBe('not-installed')
     expect(app?.installation?.source).toBe('downloadable')
+    expect(app?.manifest?.installation?.version).toBe('2.0.0')
     expect(app?.manifest?.installation?.downloadUrl).toBe(downloadUrl)
     expect(app?.manifest?.installation?.sha256).toBe(sha256File(archivePath))
   })

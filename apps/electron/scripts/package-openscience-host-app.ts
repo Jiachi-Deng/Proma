@@ -371,13 +371,14 @@ function printHelp(): void {
 function createOpenSciencePackage(options: CliOptions): PackageResult {
   assertOpenScienceRoot(options.openScienceRoot)
   assertRequiredArtifacts(options.openScienceRoot)
+  const packageVersion = readPackageVersion(options.openScienceRoot)
   const runtimeManifest = createOpenScienceRuntimeManifest(options.openScienceRoot)
   const inputStats = collectPackageInputStats(
     options.openScienceRoot,
     runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory),
   )
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest)
+  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
   const dependencyMaterializationBuffer = Buffer.from(
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
@@ -433,6 +434,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
         id: 'openscience',
         installation: {
           source: 'downloadable',
+          version: packageVersion,
           installHint: 'OpenScience install-root package with offline Bun dependency materialization.',
           downloadUrl: pathToFileURL(archivePath).toString(),
           archiveType: 'zip',
@@ -507,10 +509,14 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
   }
 }
 
-function createModulePackageManifestBuffer(runtimeManifest: OpenScienceRuntimeManifest): Buffer {
-  return Buffer.from(JSON.stringify({
+function createModulePackageManifestBuffer(
+  runtimeManifest: OpenScienceRuntimeManifest,
+  version: string | undefined,
+): Buffer {
+  return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'openscience',
+    version,
     mode: 'install-root-materialized',
     dependencyMode: 'install-root-bun-offline-materialized',
     createdAt: new Date().toISOString(),
@@ -542,7 +548,7 @@ function createModulePackageManifestBuffer(runtimeManifest: OpenScienceRuntimeMa
       },
     ],
     reportedUrl: REPORTED_URL_SEMANTICS,
-  }, null, 2), 'utf-8')
+  }), null, 2), 'utf-8')
 }
 
 function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceRuntimeManifest {
@@ -1044,12 +1050,23 @@ function readJsonFile(filePath: string): unknown {
   return JSON.parse(readFileSync(filePath, 'utf-8'))
 }
 
+function readPackageVersion(root: string): string | undefined {
+  const packageJson = readJsonFile(path.join(root, 'package.json')) as { version?: unknown }
+  return typeof packageJson.version === 'string' && packageJson.version.trim().length > 0
+    ? packageJson.version.trim()
+    : undefined
+}
+
 function flattenRequiredArtifacts(groups: readonly ArtifactGroup[]): string[] {
   return uniqueSorted(groups.flatMap((group) => group.requiredArtifacts))
 }
 
 function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort()
+}
+
+function omitUndefinedValues(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined))
 }
 
 function writeJson(filePath: string, value: unknown): void {

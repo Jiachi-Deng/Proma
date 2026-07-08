@@ -166,6 +166,7 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
 
   return {
     source: value.source as HostAppInstallSource,
+    version: optionalString(value.version, 'version'),
     installHint: optionalString(value.installHint, 'installHint'),
     downloadUrl: optionalString(value.downloadUrl, 'downloadUrl'),
     fallbackUrl: optionalString(value.fallbackUrl, 'fallbackUrl'),
