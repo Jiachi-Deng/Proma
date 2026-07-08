@@ -325,12 +325,22 @@ describe('host app module catalog', () => {
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
 
     manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
+      version: '0.9.9',
+      expectedRootMarkers: ['package.json'],
+    }))
+
+    const [olderCatalogApp] = manager.list()
+
+    expect(olderCatalogApp?.installation?.catalogVersion).toBe('0.9.9')
+    expect(olderCatalogApp?.installation?.installedVersion).toBe('1.0.0')
+    expect(olderCatalogApp?.installation?.updateAvailable).toBe(false)
+
+    manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
       version: '2.0.0',
       expectedRootMarkers: ['package.json'],
     }))
 
     const [updatedCatalogApp] = manager.list()
-
     expect(updatedCatalogApp?.installation?.catalogVersion).toBe('2.0.0')
     expect(updatedCatalogApp?.installation?.installedVersion).toBe('1.0.0')
     expect(updatedCatalogApp?.installation?.updateAvailable).toBe(true)

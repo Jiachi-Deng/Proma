@@ -24,6 +24,7 @@ import {
   rollbackHostAppPackage,
 } from './installer'
 import { resolveInstalledPackageLaunchManifest } from './package-metadata'
+import { isHostAppCatalogVersionNewer } from './version-policy'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -577,7 +578,7 @@ export class HostAppRuntimeManager {
         installedVersion,
         installedSha256: installedRecord?.sha256,
         installedAt: installedRecord?.installedAt,
-        updateAvailable: catalogVersion != null && installedVersion != null && catalogVersion !== installedVersion,
+        updateAvailable: isHostAppCatalogVersionNewer(catalogVersion, installedVersion),
         rollbackAvailable,
       },
     }
