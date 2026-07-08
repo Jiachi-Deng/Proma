@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import path from 'node:path'
-import { createSimulatorHostAppCatalogRefreshOptions } from './host-apps-config'
+import {
+  createSimulatorHostAppCatalogRefreshOptions,
+  createSimulatorHostAppRuntimeOptions,
+} from './host-apps-config'
 
-const catalogEnvKeys = [
+const hostAppConfigEnvKeys = [
   'PROMA_HOST_APP_CATALOG_URL',
   'PROMA_HOST_STATE_DIR',
   'PROMA_HOST_APP_CATALOG_CACHE_PATH',
@@ -11,25 +14,38 @@ const catalogEnvKeys = [
   'PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH',
   'PROMA_HOST_APP_CATALOG_SHA256',
   'PROMA_HOST_APP_CATALOG_TIMEOUT_MS',
+  'PROMA_SIMULATOR_ROOT',
 ] as const
 
-type CatalogEnvKey = typeof catalogEnvKeys[number]
+type HostAppConfigEnvKey = typeof hostAppConfigEnvKeys[number]
 
-const originalEnv = catalogEnvKeys.reduce<Record<CatalogEnvKey, string | undefined>>((values, key) => {
+const originalEnv = hostAppConfigEnvKeys.reduce<Record<HostAppConfigEnvKey, string | undefined>>((values, key) => {
   values[key] = process.env[key]
   return values
-}, {} as Record<CatalogEnvKey, string | undefined>)
+}, {} as Record<HostAppConfigEnvKey, string | undefined>)
 
 beforeEach(() => {
-  for (const key of catalogEnvKeys) delete process.env[key]
+  for (const key of hostAppConfigEnvKeys) delete process.env[key]
 })
 
 afterEach(() => {
-  for (const key of catalogEnvKeys) {
+  for (const key of hostAppConfigEnvKeys) {
     const value = originalEnv[key]
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
+})
+
+describe('createSimulatorHostAppRuntimeOptions', () => {
+  test('Given simulator root override When creating runtime options Then uses the override', () => {
+    const simulatorRoot = path.join('/tmp', 'custom-simulator-root')
+    process.env.PROMA_HOST_STATE_DIR = path.join('/tmp', 'proma-host-state-runtime')
+    process.env.PROMA_SIMULATOR_ROOT = simulatorRoot
+
+    expect(createSimulatorHostAppRuntimeOptions()).toMatchObject({
+      simulatorRoot,
+    })
+  })
 })
 
 describe('createSimulatorHostAppCatalogRefreshOptions', () => {

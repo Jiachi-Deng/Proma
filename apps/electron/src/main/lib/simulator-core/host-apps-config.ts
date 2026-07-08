@@ -11,6 +11,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
 
   return {
     startDir: __dirname,
+    simulatorRoot: process.env.PROMA_SIMULATOR_ROOT,
     manifests: DEFAULT_HOST_APP_MANIFESTS,
     moduleCatalog: loadHostAppModuleCatalog(catalogPath, {
       expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
