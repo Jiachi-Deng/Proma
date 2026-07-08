@@ -30,6 +30,15 @@ const assertWorkspaceFill = process.argv.includes('--assert-workspace-fill') || 
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const vitePort = 5173
 const loopbackHosts = ['127.0.0.1', '::1'] as const
+const IFRAME_ISOLATION_EXPRESSION = `(() => ({
+  href: location.href,
+  hasElectronAPI: Boolean(window.electronAPI),
+  electronAPIType: typeof window.electronAPI,
+  hasRequire: typeof require !== 'undefined',
+  hasProcessGlobal: typeof process !== 'undefined',
+  hasElectronProcess: typeof process !== 'undefined' && Boolean(process.versions?.electron),
+  hasIpcRenderer: Boolean(window.ipcRenderer),
+}))()`
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
 const smokeUserData = resolve(smokeHome, 'user-data')
@@ -451,6 +460,8 @@ async function startOpenDesignFromUi(
 
   setStep('open-design-health')
   await assertOpenDesignHealth(runningState)
+  setStep('assert-open-design-iframe-isolation')
+  await waitForHostAppIframeIsolation('open-design', runningState.webUrl ?? runningState.url ?? '')
   if (assertWorkspaceFill) {
     setStep('assert-open-design-workspace-fill')
     await waitForWorkspaceIframeFill(evaluate, 'open-design', 'OpenDesign')
@@ -535,6 +546,8 @@ async function startOpenScienceFromUi(
   if (web.ok !== true) {
     throw new Error(`OpenScience renderer web check failed: ${JSON.stringify(web)} state=${JSON.stringify(runningState)}`)
   }
+  setStep('assert-openscience-iframe-isolation')
+  await waitForHostAppIframeIsolation('openscience', runningState.url ?? '')
   if (assertWorkspaceFill) {
     setStep('assert-openscience-workspace-fill')
     await waitForWorkspaceIframeFill(evaluate, 'openscience', 'OpenScience')
@@ -690,6 +703,287 @@ interface HostAppRuntimeSnapshot {
   webUrl?: string
   daemonUrl?: string
   lastError?: unknown
+}
+
+async function waitForHostAppIframeIsolation(
+  appId: HostAppIdForSmoke,
+  expectedUrl: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  if (!expectedUrl) throw new Error(`Cannot assert iframe isolation for ${appId}: missing runtime URL`)
+
+  const expectedOrigin = new URL(expectedUrl).origin
+  const deadline = Date.now() + timeoutMs
+  let lastSummary = 'not-attempted'
+
+  while (Date.now() < deadline) {
+    const targets = (await listCdpTargets()).filter((target) => (
+      target.type === 'iframe' &&
+      Boolean(target.webSocketDebuggerUrl) &&
+      isSameOriginUrl(target.url, expectedOrigin)
+    ))
+
+    if (targets.length > 0) {
+      try {
+        const snapshots = await Promise.all(targets.map(readIframeIsolationSnapshot))
+        assertIframeIsolationSnapshots(appId, snapshots)
+        return
+      } catch (error) {
+        lastSummary = error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    const frameSnapshots = await readPageFrameIsolationSnapshots(expectedOrigin)
+    if (frameSnapshots.length > 0) {
+      assertIframeIsolationSnapshots(appId, frameSnapshots)
+      return
+    }
+
+    lastSummary = `no iframe contexts for origin ${expectedOrigin}; targets=${formatCdpTargetSummary(await listCdpTargets())}`
+    await sleep(250)
+  }
+
+  throw new Error(`Timed out asserting Host App iframe isolation for ${appId}: ${lastSummary}`)
+}
+
+function assertIframeIsolationSnapshots(appId: HostAppIdForSmoke, snapshots: HostAppIframeIsolationSnapshot[]): void {
+  const leaked = snapshots.filter((snapshot) => (
+    snapshot.hasElectronAPI ||
+    snapshot.hasRequire ||
+    snapshot.hasElectronProcess ||
+    snapshot.hasIpcRenderer
+  ))
+  if (leaked.length > 0) {
+    throw new Error(`Host App iframe leaked privileged APIs for ${appId}: ${JSON.stringify(leaked)}`)
+  }
+  console.log(`[smoke:host-apps] security ${appId} iframe isolation ok: ${snapshots.map((snapshot) => snapshot.href).join(',')}`)
+}
+
+async function listCdpTargets(): Promise<CdpTargetSummary[]> {
+  return await fetchWithTimeout(`http://127.0.0.1:${cdpPort}/json/list`, 2000).then((response) => response.json()) as CdpTargetSummary[]
+}
+
+async function readIframeIsolationSnapshot(target: CdpTargetSummary): Promise<HostAppIframeIsolationSnapshot> {
+  if (!target.webSocketDebuggerUrl) throw new Error(`CDP iframe target has no websocket URL: ${target.url}`)
+
+  const value = await evaluateCdpTarget(
+    target.webSocketDebuggerUrl,
+    IFRAME_ISOLATION_EXPRESSION,
+  ) as Omit<HostAppIframeIsolationSnapshot, 'targetId'>
+
+  return {
+    targetId: target.id,
+    ...value,
+  }
+}
+
+async function readPageFrameIsolationSnapshots(expectedOrigin: string): Promise<HostAppIframeIsolationSnapshot[]> {
+  const pageTarget = (await listCdpTargets()).find((target) => (
+    target.type === 'page' &&
+    target.url === `http://localhost:${vitePort}/` &&
+    Boolean(target.webSocketDebuggerUrl)
+  ))
+  if (!pageTarget?.webSocketDebuggerUrl) return []
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  let nextId = 1
+  const contexts: CdpExecutionContextSummary[] = []
+  const pending = new Map<number, {
+    resolve: (value: unknown) => void
+    reject: (error: Error) => void
+  }>()
+
+  ws.addEventListener('message', (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number
+      method?: string
+      params?: { context?: CdpExecutionContextSummary }
+      result?: unknown
+      error?: unknown
+    }
+    if (message.method === 'Runtime.executionContextCreated' && message.params?.context) {
+      contexts.push(message.params.context)
+      return
+    }
+    if (message.id == null) return
+    const entry = pending.get(message.id)
+    if (!entry) return
+    pending.delete(message.id)
+    if (message.error) entry.reject(new Error(JSON.stringify(message.error)))
+    else entry.resolve(message.result)
+  })
+
+  await new Promise<void>((resolveOpen, rejectOpen) => {
+    ws.addEventListener('open', () => resolveOpen(), { once: true })
+    ws.addEventListener('error', () => rejectOpen(new Error('CDP page websocket failed to open')), { once: true })
+  })
+
+  const call = (method: string, params: Record<string, unknown> = {}) => {
+    const id = nextId++
+    const promise = new Promise<unknown>((resolveCall, rejectCall) => {
+      pending.set(id, { resolve: resolveCall, reject: rejectCall })
+    })
+    ws.send(JSON.stringify({ id, method, params }))
+    return promise
+  }
+
+  try {
+    await call('Runtime.enable')
+    await call('Page.enable')
+    await sleep(250)
+
+    const frameTreeResult = await call('Page.getFrameTree') as { frameTree?: CdpFrameTree }
+    const frames = flattenCdpFrameTree(frameTreeResult.frameTree)
+    const matchingFrames = frames.filter((frame) => isSameOriginUrl(frame.url, expectedOrigin))
+    const snapshots: HostAppIframeIsolationSnapshot[] = []
+
+    for (const frame of matchingFrames) {
+      const context = contexts.find((item) => (
+        item.auxData?.isDefault === true &&
+        item.auxData.frameId === frame.id
+      ))
+      if (!context) continue
+
+      const response = await call('Runtime.evaluate', {
+        expression: IFRAME_ISOLATION_EXPRESSION,
+        contextId: context.id,
+        returnByValue: true,
+      }) as {
+        result?: { value?: Omit<HostAppIframeIsolationSnapshot, 'targetId'> }
+        exceptionDetails?: { text?: string }
+      }
+      if (response.exceptionDetails) {
+        throw new Error(response.exceptionDetails.text ?? 'Runtime.evaluate failed')
+      }
+      if (response.result?.value) {
+        snapshots.push({
+          targetId: frame.id,
+          ...response.result.value,
+        })
+      }
+    }
+
+    return snapshots
+  } finally {
+    await closeWebSocket(ws)
+  }
+}
+
+async function evaluateCdpTarget(webSocketDebuggerUrl: string, expression: string): Promise<unknown> {
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  let nextId = 1
+  const pending = new Map<number, {
+    resolve: (value: unknown) => void
+    reject: (error: Error) => void
+  }>()
+
+  ws.addEventListener('message', (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number
+      result?: unknown
+      error?: unknown
+    }
+    if (message.id == null) return
+    const entry = pending.get(message.id)
+    if (!entry) return
+    pending.delete(message.id)
+    if (message.error) entry.reject(new Error(JSON.stringify(message.error)))
+    else entry.resolve(message.result)
+  })
+
+  await new Promise<void>((resolveOpen, rejectOpen) => {
+    ws.addEventListener('open', () => resolveOpen(), { once: true })
+    ws.addEventListener('error', () => rejectOpen(new Error('CDP iframe websocket failed to open')), { once: true })
+  })
+
+  const call = (method: string, params: Record<string, unknown> = {}) => {
+    const id = nextId++
+    const promise = new Promise<unknown>((resolveCall, rejectCall) => {
+      pending.set(id, { resolve: resolveCall, reject: rejectCall })
+    })
+    ws.send(JSON.stringify({ id, method, params }))
+    return promise
+  }
+
+  try {
+    await call('Runtime.enable')
+    const response = await call('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+    }) as {
+      result?: { value?: unknown }
+      exceptionDetails?: { text?: string }
+    }
+    if (response.exceptionDetails) {
+      throw new Error(response.exceptionDetails.text ?? 'Runtime.evaluate failed')
+    }
+    return response.result?.value
+  } finally {
+    await closeWebSocket(ws)
+  }
+}
+
+function isSameOriginUrl(value: string, expectedOrigin: string): boolean {
+  try {
+    return new URL(value).origin === expectedOrigin
+  } catch {
+    return false
+  }
+}
+
+function flattenCdpFrameTree(frameTree: CdpFrameTree | undefined): CdpFrameSummary[] {
+  if (!frameTree) return []
+  return [
+    frameTree.frame,
+    ...(frameTree.childFrames ?? []).flatMap(flattenCdpFrameTree),
+  ]
+}
+
+function formatCdpTargetSummary(targets: CdpTargetSummary[]): string {
+  return targets
+    .map((target) => `${target.type}:${target.url}`)
+    .slice(0, 12)
+    .join(',')
+}
+
+interface CdpFrameTree {
+  frame: CdpFrameSummary
+  childFrames?: CdpFrameTree[]
+}
+
+interface CdpFrameSummary {
+  id: string
+  url: string
+}
+
+interface CdpExecutionContextSummary {
+  id: number
+  origin: string
+  name: string
+  auxData?: {
+    isDefault?: boolean
+    frameId?: string
+    type?: string
+  }
+}
+
+interface CdpTargetSummary {
+  id: string
+  type: string
+  url: string
+  title?: string
+  webSocketDebuggerUrl?: string
+}
+
+interface HostAppIframeIsolationSnapshot {
+  targetId: string
+  href: string
+  hasElectronAPI: boolean
+  electronAPIType: string
+  hasRequire: boolean
+  hasProcessGlobal: boolean
+  hasElectronProcess: boolean
+  hasIpcRenderer: boolean
 }
 
 async function waitForWorkspaceIframeFill(
