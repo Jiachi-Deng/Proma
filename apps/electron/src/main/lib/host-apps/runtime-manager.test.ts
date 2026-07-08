@@ -68,20 +68,7 @@ describe('HostAppRuntimeManager lifecycle', () => {
     const web = await startOpenDesignWebServer()
     const daemonUrl = serverUrl(daemon.server)
     const webUrl = serverUrl(web)
-    writeExecutable(
-      path.join(fakeBinDir, 'corepack'),
-      [
-        '#!/bin/sh',
-        `printf '%s\\n' ${shellQuote(JSON.stringify({
-          started: {
-            daemon: { status: { url: daemonUrl } },
-            web: { status: { url: webUrl } },
-          },
-        }))}`,
-        "trap 'exit 0' TERM INT",
-        'while true; do /bin/sleep 1; done',
-      ].join('\n'),
-    )
+    writeOpenDesignCorepack(fakeBinDir, daemonUrl, webUrl)
 
     const manager = new HostAppRuntimeManager({
       simulatorRoot: root,
@@ -113,6 +100,48 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(failed.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
     await waitFor(() => !isPidAlive(parentPid), 'OpenDesign parent process exit')
     expect(manager.get('open-design')?.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
+  })
+
+  test('Given OpenDesign web UI health fails while daemon is alive When monitor runs Then state becomes error', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
+    mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
+    mkdirSync(fakeBinDir, { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(path.join(fakeBinDir, 'node'), '#!/bin/sh\necho v24.11.1\n')
+    const daemon = await startOpenDesignHealthServer()
+    const web = await startOpenDesignWebServer()
+    const daemonUrl = serverUrl(daemon.server)
+    const webUrl = serverUrl(web)
+    writeOpenDesignCorepack(fakeBinDir, daemonUrl, webUrl)
+
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createOpenDesignRuntimeManifest()],
+      runtimePathPrefixes: {
+        'open-design': [fakeBinDir],
+      },
+      healthMonitorIntervalMs: 25,
+    })
+
+    const start = await manager.start('open-design')
+    expect(start.ok).toBe(true)
+    const running = await waitForState(manager, 'open-design', 'running')
+    await waitFor(() => daemon.healthHits() > 0, 'OpenDesign daemon health hit')
+    const parentPid = running.runtime?.pid
+    expect(isPidAlive(parentPid)).toBe(true)
+
+    await closeServer(web)
+    removeTestServer(web)
+    expect(isPidAlive(parentPid)).toBe(true)
+
+    const failed = await waitForState(manager, 'open-design', 'error')
+    expect(failed.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
+    expect(failed.lastError?.message).toContain('web UI')
+    await waitFor(() => !isPidAlive(parentPid), 'OpenDesign parent process exit')
+    expect(manager.get('open-design')?.lastError?.message).toContain('web UI')
   })
 
   test('Given managed process is stopped When child exits Then state remains stopped', async () => {
@@ -208,6 +237,23 @@ function closeServer(server: Server): Promise<void> {
 function writeExecutable(filePath: string, content: string): void {
   writeFileSync(filePath, `${content}\n`, 'utf-8')
   chmodSync(filePath, 0o755)
+}
+
+function writeOpenDesignCorepack(fakeBinDir: string, daemonUrl: string, webUrl: string): void {
+  writeExecutable(
+    path.join(fakeBinDir, 'corepack'),
+    [
+      '#!/bin/sh',
+      `printf '%s\\n' ${shellQuote(JSON.stringify({
+        started: {
+          daemon: { status: { url: daemonUrl } },
+          web: { status: { url: webUrl } },
+        },
+      }))}`,
+      "trap 'exit 0' TERM INT",
+      'while true; do /bin/sleep 1; done',
+    ].join('\n'),
+  )
 }
 
 async function waitForFile(filePath: string): Promise<void> {

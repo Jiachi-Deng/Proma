@@ -30,15 +30,29 @@ export const openDesignAdapter: HostAppAdapter = {
 
   async checkHealth(runtime: HostAppRuntimeInfo): Promise<HostAppHealthResult> {
     if (!runtime.daemonUrl) return { ok: false, error: { code: 'OPEN_DESIGN_DAEMON_URL_MISSING', message: 'OpenDesign 缺少 daemon URL' } }
+    const webUrl = runtime.webUrl ?? runtime.url
+    if (!webUrl) return { ok: false, error: { code: 'OPEN_DESIGN_WEB_URL_MISSING', message: 'OpenDesign 缺少 web UI URL' } }
 
-    const health = await checkHttpHealth(new URL('/api/health', runtime.daemonUrl).toString(), 3000)
-    if (!health.ok) {
+    const daemonHealth = await checkHttpHealth(new URL('/api/health', runtime.daemonUrl).toString(), 3000)
+    if (!daemonHealth.ok) {
       return {
         ok: false,
         error: {
           code: 'OPEN_DESIGN_HEALTH_FAILED',
           message: 'OpenDesign daemon 健康检查失败',
-          details: health.error ?? `HTTP ${health.statusCode ?? 'unknown'}`,
+          details: daemonHealth.error ?? `HTTP ${daemonHealth.statusCode ?? 'unknown'}`,
+        },
+      }
+    }
+
+    const webHealth = await checkHttpHealth(webUrl, 3000)
+    if (!webHealth.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'OPEN_DESIGN_HEALTH_FAILED',
+          message: 'OpenDesign web UI 健康检查失败',
+          details: webHealth.error ?? `HTTP ${webHealth.statusCode ?? 'unknown'}`,
         },
       }
     }
