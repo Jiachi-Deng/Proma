@@ -71,6 +71,7 @@ interface DependencyCopyPlan {
   entryCount: number
   uniqueSourceCount: number
   unresolvedEntryCount: number
+  materializationPlan: DependencyMaterializationPlan
   blockedBy: string[]
   entries: DependencyCopyPlanEntry[]
 }
@@ -99,6 +100,75 @@ interface DependencyCopyPlanEntry {
   linkPath: string
   originalLinkTarget?: string
   targetWithinOpenDesignRoot?: boolean
+}
+
+interface DependencyMaterializationPlan {
+  strategy: 'pruned-dereferenced-node-modules'
+  status: 'blocked'
+  installRootRelativePath: '.'
+  nodeModulesRoot: 'node_modules'
+  directEntryPoints: DependencyMaterializationEntryPoint[]
+  transitiveClosure: {
+    status: 'blocked'
+    entryPointCount: number
+    dependencyNameCount: number
+    resolvedPackageCount: number
+    unresolvedPackageCount: number
+    traversalFields: Array<'dependencies' | 'optionalDependencies'>
+    queue: DependencyMaterializationQueueEntry[]
+  }
+  blockedNativePackages: DependencyNativePackageBlocker[]
+  isolatedInstallRootVerification: {
+    status: 'blocked'
+    commands: DependencyVerificationCommand[]
+  }
+  checklist: DependencyMaterializationChecklistItem[]
+}
+
+interface DependencyMaterializationEntryPoint {
+  requestedBy: string
+  requestedByPath: string
+  name: string
+  sourcePath?: string
+  destinationPath: string
+  sourceKind: DependencyCopyPlanEntry['sourceKind']
+}
+
+interface DependencyMaterializationQueueEntry {
+  requestedBy: string
+  requestedByPath: string
+  dependencyName: string
+  dependencyRange: string
+  sourcePackagePath?: string
+  sourcePackageName?: string
+  resolvedPath?: string
+  destinationPath: string
+  status: 'resolved' | 'unresolved' | 'skipped-peer'
+  sourceKind: DependencyCopyPlanEntry['sourceKind'] | 'peer-dependency'
+}
+
+interface DependencyNativePackageBlocker {
+  name: string
+  reason: string
+  packagePath?: string
+  requestedBy?: string[]
+}
+
+interface DependencyVerificationCommand {
+  id: string
+  cwd: '<isolated-install-root>/open-design'
+  command: string[]
+  node: string | null
+  environment: Record<string, string>
+  purpose: string
+}
+
+interface DependencyMaterializationChecklistItem {
+  id: string
+  status: 'blocked' | 'pending'
+  description: string
+  command?: string[]
+  dependsOn?: string[]
 }
 
 interface OpenDesignRuntimeManifest {
@@ -428,11 +498,16 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
   const knownNativeDependencies = Array.isArray(rootPackageJson.pnpm?.onlyBuiltDependencies)
     ? rootPackageJson.pnpm.onlyBuiltDependencies.filter((value): value is string => typeof value === 'string').sort()
     : []
-  const dependencyLayout = createDependencyLayoutSummary(openDesignRoot, packageManifests)
   const runtimeCommand = ['node', 'apps/packaged/dist/headless.mjs']
+  const node = typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null
+  const dependencyLayout = createDependencyLayoutSummary(openDesignRoot, packageManifests, {
+    knownNativeDependencies,
+    runtimeCommand,
+    node,
+  })
   const standaloneReadiness = createStandaloneReadiness({
     runtimeCommand,
-    node: typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null,
+    node,
     dependencyLayout,
     knownNativeDependencies,
   })
@@ -446,7 +521,7 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
     generatedAt: new Date().toISOString(),
     runtime: {
       command: runtimeCommand,
-      node: typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null,
+      node,
       packageManager: typeof rootPackageJson.packageManager === 'string' ? rootPackageJson.packageManager : null,
     },
     requiredArtifacts: [...OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS],
@@ -508,6 +583,11 @@ function readPackageJsonSummary(openDesignRoot: string, relativePath: string): P
 function createDependencyLayoutSummary(
   openDesignRoot: string,
   packageManifests: readonly PackageJsonSummary[],
+  options: {
+    knownNativeDependencies: readonly string[]
+    runtimeCommand: string[]
+    node: string | null
+  },
 ): DependencyLayoutSummary {
   const dependencies = packageManifests.flatMap((summary) => (
     summary.dependencies.map((dependencyName) => inspectDependencyLink(openDesignRoot, summary, dependencyName))
@@ -517,7 +597,7 @@ function createDependencyLayoutSummary(
   const missingDependencyCount = dependencies.filter((dependency) => dependency.linkType === 'missing').length
   const rootNodeModulesExists = existsSync(path.join(openDesignRoot, 'node_modules'))
   const pnpmVirtualStoreExists = existsSync(path.join(openDesignRoot, 'node_modules', '.pnpm'))
-  const copyPlan = createDependencyCopyPlan(dependencies)
+  const copyPlan = createDependencyCopyPlan(openDesignRoot, dependencies, options)
 
   return {
     portable: false,
@@ -582,17 +662,27 @@ function inspectDependencyLink(
   return { ...base, linkType: 'other' }
 }
 
-function createDependencyCopyPlan(dependencies: readonly DependencyLinkSummary[]): DependencyCopyPlan {
+function createDependencyCopyPlan(
+  openDesignRoot: string,
+  dependencies: readonly DependencyLinkSummary[],
+  options: {
+    knownNativeDependencies: readonly string[]
+    runtimeCommand: string[]
+    node: string | null
+  },
+): DependencyCopyPlan {
   const entries = dependencies.map(createDependencyCopyPlanEntry)
   const unresolvedEntryCount = entries.filter((entry) => !entry.sourcePath || entry.sourceKind === 'missing').length
+  const materializationPlan = createDependencyMaterializationPlan(openDesignRoot, entries, options)
 
   return {
     mode: 'dereference-pnpm-symlinks',
     ready: false,
-    reason: 'This is a copy plan only. It resolves direct runtime dependency symlinks to source directories, but it does not yet compute a complete transitive dependency closure or verify native modules for the target platform.',
+    reason: 'This is a materialization plan only. It resolves direct runtime dependency entry points and records the transitive closure queue, but it does not yet write a pruned node_modules tree or verify native modules for the target platform.',
     entryCount: entries.length,
     uniqueSourceCount: uniqueSorted(entries.map((entry) => entry.sourcePath).filter((value): value is string => Boolean(value))).length,
     unresolvedEntryCount,
+    materializationPlan,
     blockedBy: [
       'transitive dependency closure has not been materialized',
       'native dependency compatibility has not been verified on the bundled Node 24 runtime',
@@ -600,6 +690,230 @@ function createDependencyCopyPlan(dependencies: readonly DependencyLinkSummary[]
     ],
     entries,
   }
+}
+
+function createDependencyMaterializationPlan(
+  openDesignRoot: string,
+  entries: readonly DependencyCopyPlanEntry[],
+  options: {
+    knownNativeDependencies: readonly string[]
+    runtimeCommand: string[]
+    node: string | null
+  },
+): DependencyMaterializationPlan {
+  const directEntryPoints = entries.map((entry) => ({
+    requestedBy: entry.requestedBy,
+    requestedByPath: entry.requestedByPath,
+    name: entry.name,
+    sourcePath: entry.sourcePath,
+    destinationPath: entry.destinationPath,
+    sourceKind: entry.sourceKind,
+  }))
+  const transitiveQueue = createTransitiveClosureQueue(openDesignRoot, entries)
+  const blockedNativePackages = createBlockedNativePackages(openDesignRoot, entries, transitiveQueue, options.knownNativeDependencies)
+  const commands = createIsolatedInstallRootVerificationCommands(options.runtimeCommand, options.node)
+
+  return {
+    strategy: 'pruned-dereferenced-node-modules',
+    status: 'blocked',
+    installRootRelativePath: '.',
+    nodeModulesRoot: 'node_modules',
+    directEntryPoints,
+    transitiveClosure: {
+      status: 'blocked',
+      entryPointCount: directEntryPoints.length,
+      dependencyNameCount: uniqueSorted(transitiveQueue.map((entry) => entry.dependencyName)).length,
+      resolvedPackageCount: transitiveQueue.filter((entry) => entry.status === 'resolved').length,
+      unresolvedPackageCount: transitiveQueue.filter((entry) => entry.status === 'unresolved').length,
+      traversalFields: ['dependencies', 'optionalDependencies'],
+      queue: transitiveQueue,
+    },
+    blockedNativePackages,
+    isolatedInstallRootVerification: {
+      status: 'blocked',
+      commands,
+    },
+    checklist: [
+      {
+        id: 'materialize-direct-entry-points',
+        status: entries.some((entry) => entry.sourceKind === 'missing') ? 'blocked' : 'pending',
+        description: 'Copy each direct runtime dependency from sourcePath to destinationPath with symlinks dereferenced and package-manager metadata pruned.',
+      },
+      {
+        id: 'materialize-transitive-closure',
+        status: transitiveQueue.some((entry) => entry.status === 'unresolved') ? 'blocked' : 'pending',
+        description: 'Walk dependencies and optionalDependencies from every copied package until the runtime closure is present under the install-root node_modules tree.',
+        dependsOn: ['materialize-direct-entry-points'],
+      },
+      {
+        id: 'verify-native-packages',
+        status: blockedNativePackages.length > 0 ? 'blocked' : 'pending',
+        description: 'Rebuild or verify native package candidates against the bundled Node 24 runtime and target platform before marking the package standalone.',
+        dependsOn: ['materialize-transitive-closure'],
+      },
+      {
+        id: 'launch-from-isolated-install-root',
+        status: 'blocked',
+        description: 'Launch the packaged headless runtime from an isolated install root where the source checkout node_modules is unavailable.',
+        command: commands[0]?.command,
+        dependsOn: ['verify-native-packages'],
+      },
+    ],
+  }
+}
+
+function createTransitiveClosureQueue(
+  openDesignRoot: string,
+  entries: readonly DependencyCopyPlanEntry[],
+): DependencyMaterializationQueueEntry[] {
+  return entries.flatMap((entry) => {
+    if (!entry.sourcePath) return []
+    const packageJsonPath = path.join(openDesignRoot, entry.sourcePath, 'package.json')
+    if (!existsSync(packageJsonPath)) return []
+    const packageJson = readJsonFile(packageJsonPath) as {
+      name?: unknown
+      dependencies?: Record<string, unknown>
+      optionalDependencies?: Record<string, unknown>
+      peerDependencies?: Record<string, unknown>
+    }
+    const sourcePackageName = typeof packageJson.name === 'string' ? packageJson.name : entry.name
+    return [
+      ...dependencyQueueEntries(openDesignRoot, entry, sourcePackageName, packageJson.dependencies ?? {}),
+      ...dependencyQueueEntries(openDesignRoot, entry, sourcePackageName, packageJson.optionalDependencies ?? {}),
+      ...Object.entries(packageJson.peerDependencies ?? {})
+        .filter(([name, version]) => typeof name === 'string' && typeof version === 'string')
+        .map(([name, version]) => ({
+          requestedBy: sourcePackageName,
+          requestedByPath: entry.sourcePath as string,
+          dependencyName: name,
+          dependencyRange: version as string,
+          sourcePackagePath: entry.sourcePath,
+          sourcePackageName,
+          destinationPath: dependencyDestinationPath(entry.destinationPath, name),
+          status: 'skipped-peer' as const,
+          sourceKind: 'peer-dependency' as const,
+        })),
+    ]
+  }).sort((left, right) => `${left.requestedBy}:${left.dependencyName}`.localeCompare(`${right.requestedBy}:${right.dependencyName}`))
+}
+
+function dependencyQueueEntries(
+  openDesignRoot: string,
+  entry: DependencyCopyPlanEntry,
+  sourcePackageName: string,
+  dependencyVersions: Record<string, unknown>,
+): DependencyMaterializationQueueEntry[] {
+  return Object.entries(dependencyVersions)
+    .filter(([name, version]) => typeof name === 'string' && typeof version === 'string')
+    .map(([name, version]) => {
+      const resolvedPath = resolveTransitiveDependencyPath(openDesignRoot, entry.sourcePath as string, name)
+      return {
+        requestedBy: sourcePackageName,
+        requestedByPath: entry.sourcePath as string,
+        dependencyName: name,
+        dependencyRange: version as string,
+        sourcePackagePath: entry.sourcePath,
+        sourcePackageName,
+        resolvedPath,
+        destinationPath: dependencyDestinationPath(entry.destinationPath, name),
+        status: resolvedPath ? 'resolved' as const : 'unresolved' as const,
+        sourceKind: resolvedPath ? classifyDependencySource(resolvedPath, 'directory') : 'missing',
+      }
+    })
+}
+
+function resolveTransitiveDependencyPath(
+  openDesignRoot: string,
+  sourcePath: string,
+  dependencyName: string,
+): string | undefined {
+  const sourcePathParts = sourcePath.split('/')
+  const nodeModulesIndex = sourcePathParts.lastIndexOf('node_modules')
+  const packageStoreNodeModulesRoot = nodeModulesIndex >= 0
+    ? sourcePathParts.slice(0, nodeModulesIndex + 1).join('/')
+    : path.dirname(sourcePath)
+  const packageStoreNodeModulesPath = path.join(openDesignRoot, packageStoreNodeModulesRoot, ...dependencyName.split('/'))
+  if (existsSync(packageStoreNodeModulesPath)) {
+    return normalizePath(path.relative(openDesignRoot, packageStoreNodeModulesPath))
+  }
+  const packageLocalNodeModulesPath = path.join(openDesignRoot, sourcePath, 'node_modules', ...dependencyName.split('/'))
+  if (existsSync(packageLocalNodeModulesPath)) {
+    return normalizePath(path.relative(openDesignRoot, packageLocalNodeModulesPath))
+  }
+  return undefined
+}
+
+function dependencyDestinationPath(entryDestinationPath: string, dependencyName: string): string {
+  const pathParts = entryDestinationPath.split('/')
+  const nodeModulesIndex = pathParts.lastIndexOf('node_modules')
+  const nodeModulesRoot = nodeModulesIndex >= 0
+    ? pathParts.slice(0, nodeModulesIndex + 1).join('/')
+    : path.dirname(entryDestinationPath)
+  return normalizePath(path.join(nodeModulesRoot, ...dependencyName.split('/')))
+}
+
+function createBlockedNativePackages(
+  openDesignRoot: string,
+  entries: readonly DependencyCopyPlanEntry[],
+  transitiveQueue: readonly DependencyMaterializationQueueEntry[],
+  knownNativeDependencies: readonly string[],
+): DependencyNativePackageBlocker[] {
+  const packageNames = uniqueSorted([
+    ...knownNativeDependencies,
+    ...entries
+      .filter((entry) => entry.sourcePath && packageHasNativeInstallSignal(openDesignRoot, entry.sourcePath))
+      .map((entry) => entry.name),
+    ...transitiveQueue
+      .filter((entry) => entry.resolvedPath && packageHasNativeInstallSignal(openDesignRoot, entry.resolvedPath))
+      .map((entry) => entry.dependencyName),
+  ])
+
+  return packageNames.map((name) => {
+    const directRequesters = entries
+      .filter((entry) => entry.name === name)
+      .map((entry) => entry.requestedBy)
+    const transitiveRequesters = transitiveQueue
+      .filter((entry) => entry.dependencyName === name)
+      .map((entry) => entry.requestedBy)
+    const packagePath = entries.find((entry) => entry.name === name)?.sourcePath
+      ?? transitiveQueue.find((entry) => entry.dependencyName === name)?.resolvedPath
+    return {
+      name,
+      reason: 'Native or install-script package candidate must be rebuilt or verified against the bundled Node 24 runtime before standalone launch.',
+      packagePath,
+      requestedBy: uniqueSorted([...directRequesters, ...transitiveRequesters]),
+    }
+  })
+}
+
+function packageHasNativeInstallSignal(openDesignRoot: string, sourcePath: string | undefined): boolean {
+  if (!sourcePath) return false
+  const packageJsonPath = path.join(openDesignRoot, sourcePath, 'package.json')
+  if (!existsSync(packageJsonPath)) return false
+  const packageJson = readJsonFile(packageJsonPath) as {
+    gypfile?: unknown
+    scripts?: Record<string, unknown>
+  }
+  const scripts = packageJson.scripts ?? {}
+  return packageJson.gypfile === true
+    || typeof scripts.install === 'string'
+    || typeof scripts.postinstall === 'string'
+}
+
+function createIsolatedInstallRootVerificationCommands(runtimeCommand: string[], node: string | null): DependencyVerificationCommand[] {
+  return [
+    {
+      id: 'launch-packaged-headless-from-isolated-root',
+      cwd: '<isolated-install-root>/open-design',
+      command: runtimeCommand,
+      node,
+      environment: {
+        NODE_ENV: 'production',
+        NODE_PATH: '',
+      },
+      purpose: 'Confirms the installed OpenDesign root can start without resolving dependencies from the source checkout node_modules.',
+    },
+  ]
 }
 
 function createDependencyCopyPlanEntry(dependency: DependencyLinkSummary): DependencyCopyPlanEntry {

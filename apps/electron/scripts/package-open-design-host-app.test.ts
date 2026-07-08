@@ -29,6 +29,62 @@ type DryRunPackageOutput = {
         reason: string
         uniqueSourceCount: number
         blockedBy: string[]
+        materializationPlan: {
+          strategy: string
+          status: string
+          installRootRelativePath: string
+          nodeModulesRoot: string
+          directEntryPoints: Array<{
+            requestedBy: string
+            requestedByPath: string
+            name: string
+            sourcePath?: string
+            destinationPath: string
+            sourceKind: string
+          }>
+          transitiveClosure: {
+            status: string
+            entryPointCount: number
+            dependencyNameCount: number
+            resolvedPackageCount: number
+            unresolvedPackageCount: number
+            traversalFields: string[]
+            queue: Array<{
+              requestedBy: string
+              requestedByPath: string
+              dependencyName: string
+              dependencyRange: string
+              resolvedPath?: string
+              destinationPath: string
+              status: string
+              sourceKind: string
+            }>
+          }
+          blockedNativePackages: Array<{
+            name: string
+            reason: string
+            packagePath?: string
+            requestedBy?: string[]
+          }>
+          isolatedInstallRootVerification: {
+            status: string
+            commands: Array<{
+              id: string
+              cwd: string
+              command: string[]
+              node: string | null
+              environment: Record<string, string>
+              purpose: string
+            }>
+          }
+          checklist: Array<{
+            id: string
+            status: string
+            description: string
+            command?: string[]
+            dependsOn?: string[]
+          }>
+        }
         entries: Array<{
           name: string
           sourceKind: string
@@ -229,15 +285,68 @@ describe('OpenDesign host app package builder', () => {
     const openDesignRoot = path.join(root, 'open-design')
     const outDir = path.join(root, 'out')
     createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'package.json'), {
+      name: 'open-design',
+      private: true,
+      packageManager: 'pnpm@10.33.2',
+      engines: { node: '~24' },
+      pnpm: { onlyBuiltDependencies: ['sharp'] },
+    })
+    writeJson(path.join(openDesignRoot, 'apps/web/package.json'), {
+      name: '@open-design/web',
+      dependencies: {
+        '@lexical/react': '0.36.2',
+        next: '16.2.6',
+        react: '18.3.1',
+      },
+    })
     writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
       name: 'next',
       version: '16.2.6',
+      dependencies: {
+        'styled-jsx': '5.1.6',
+      },
+      optionalDependencies: {
+        '@next/swc-darwin-arm64': '16.2.6',
+        '@next/swc-linux-x64-gnu': '16.2.6',
+      },
+      peerDependencies: {
+        react: '^18.2.0 || 19.0.0',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/styled-jsx/package.json'), {
+      name: 'styled-jsx',
+      version: '5.1.6',
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/@next/swc-darwin-arm64/package.json'), {
+      name: '@next/swc-darwin-arm64',
+      version: '16.2.6',
+      scripts: {
+        install: 'node install.js',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/@lexical+react@0.36.2/node_modules/@lexical/react/package.json'), {
+      name: '@lexical/react',
+      version: '0.36.2',
+      dependencies: {
+        lexical: '0.36.2',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/@lexical+react@0.36.2/node_modules/lexical/package.json'), {
+      name: 'lexical',
+      version: '0.36.2',
     })
     createPackageNodeModulesSymlink(
       openDesignRoot,
       'apps/web',
       'next',
       '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      '@lexical/react',
+      '../../../../node_modules/.pnpm/@lexical+react@0.36.2/node_modules/@lexical/react',
     )
 
     const result = await runPackageCli(openDesignRoot, outDir, ['--dry-run'])
@@ -254,6 +363,18 @@ describe('OpenDesign host app package builder', () => {
     const copyPlan = dependencyLayout.copyPlan
     const nextDependency = dependencyLayout.dependencies.find((dependency) => dependency.name === 'next')
     const nextCopyPlanEntry = copyPlan.entries.find((entry) => entry.name === 'next')
+    const materializationPlan = copyPlan.materializationPlan
+    const nextEntryPoint = materializationPlan.directEntryPoints.find((entry) => entry.name === 'next')
+    const styledJsxQueueEntry = materializationPlan.transitiveClosure.queue
+      .find((entry) => entry.dependencyName === 'styled-jsx')
+    const darwinSwcQueueEntry = materializationPlan.transitiveClosure.queue
+      .find((entry) => entry.dependencyName === '@next/swc-darwin-arm64')
+    const linuxSwcQueueEntry = materializationPlan.transitiveClosure.queue
+      .find((entry) => entry.dependencyName === '@next/swc-linux-x64-gnu')
+    const reactPeerQueueEntry = materializationPlan.transitiveClosure.queue
+      .find((entry) => entry.dependencyName === 'react')
+    const lexicalQueueEntry = materializationPlan.transitiveClosure.queue
+      .find((entry) => entry.requestedBy === '@lexical/react' && entry.dependencyName === 'lexical')
 
     expect(dependencyLayout.portable).toBe(false)
     expect(dependencyLayout.symlinkDependencyCount).toBeGreaterThan(0)
@@ -294,6 +415,97 @@ describe('OpenDesign host app package builder', () => {
     })
     expect(nextCopyPlanEntry?.sourcePath).not.toBe(nextCopyPlanEntry?.linkPath)
     expect(nextCopyPlanEntry?.sourcePath).not.toBe('apps/web/node_modules/next')
+    expect(materializationPlan).toMatchObject({
+      strategy: 'pruned-dereferenced-node-modules',
+      status: 'blocked',
+      installRootRelativePath: '.',
+      nodeModulesRoot: 'node_modules',
+    })
+    expect(nextEntryPoint).toMatchObject({
+      requestedBy: '@open-design/web',
+      requestedByPath: 'apps/web/package.json',
+      name: 'next',
+      sourcePath: 'node_modules/.pnpm/next@16.2.6/node_modules/next',
+      destinationPath: 'apps/web/node_modules/next',
+      sourceKind: 'pnpm-store',
+    })
+    expect(materializationPlan.transitiveClosure).toMatchObject({
+      status: 'blocked',
+      traversalFields: ['dependencies', 'optionalDependencies'],
+    })
+    expect(materializationPlan.transitiveClosure.entryPointCount).toBe(copyPlan.entries.length)
+    expect(materializationPlan.transitiveClosure.dependencyNameCount).toBeGreaterThanOrEqual(4)
+    expect(materializationPlan.transitiveClosure.resolvedPackageCount).toBeGreaterThanOrEqual(2)
+    expect(materializationPlan.transitiveClosure.unresolvedPackageCount).toBeGreaterThanOrEqual(1)
+    expect(styledJsxQueueEntry).toMatchObject({
+      requestedBy: 'next',
+      requestedByPath: 'node_modules/.pnpm/next@16.2.6/node_modules/next',
+      dependencyName: 'styled-jsx',
+      dependencyRange: '5.1.6',
+      resolvedPath: 'node_modules/.pnpm/next@16.2.6/node_modules/styled-jsx',
+      destinationPath: 'apps/web/node_modules/styled-jsx',
+      status: 'resolved',
+      sourceKind: 'pnpm-store',
+    })
+    expect(darwinSwcQueueEntry).toMatchObject({
+      dependencyName: '@next/swc-darwin-arm64',
+      resolvedPath: 'node_modules/.pnpm/next@16.2.6/node_modules/@next/swc-darwin-arm64',
+      destinationPath: 'apps/web/node_modules/@next/swc-darwin-arm64',
+      status: 'resolved',
+    })
+    expect(linuxSwcQueueEntry).toMatchObject({
+      dependencyName: '@next/swc-linux-x64-gnu',
+      destinationPath: 'apps/web/node_modules/@next/swc-linux-x64-gnu',
+      status: 'unresolved',
+      sourceKind: 'missing',
+    })
+    expect(reactPeerQueueEntry).toMatchObject({
+      dependencyName: 'react',
+      status: 'skipped-peer',
+      sourceKind: 'peer-dependency',
+    })
+    expect(lexicalQueueEntry).toMatchObject({
+      requestedBy: '@lexical/react',
+      dependencyName: 'lexical',
+      resolvedPath: 'node_modules/.pnpm/@lexical+react@0.36.2/node_modules/lexical',
+      destinationPath: 'apps/web/node_modules/lexical',
+      status: 'resolved',
+    })
+    expect(materializationPlan.blockedNativePackages).toContainEqual(expect.objectContaining({
+      name: '@next/swc-darwin-arm64',
+      packagePath: 'node_modules/.pnpm/next@16.2.6/node_modules/@next/swc-darwin-arm64',
+      requestedBy: ['next'],
+    }))
+    expect(materializationPlan.blockedNativePackages).toContainEqual(expect.objectContaining({
+      name: 'sharp',
+    }))
+    expect(materializationPlan.isolatedInstallRootVerification.commands).toContainEqual({
+      id: 'launch-packaged-headless-from-isolated-root',
+      cwd: '<isolated-install-root>/open-design',
+      command: ['node', 'apps/packaged/dist/headless.mjs'],
+      node: '~24',
+      environment: {
+        NODE_ENV: 'production',
+        NODE_PATH: '',
+      },
+      purpose: expect.stringMatching(/source checkout node_modules/i),
+    })
+    expect(materializationPlan.checklist).toContainEqual(expect.objectContaining({
+      id: 'materialize-transitive-closure',
+      status: 'blocked',
+      dependsOn: ['materialize-direct-entry-points'],
+    }))
+    expect(materializationPlan.checklist).toContainEqual(expect.objectContaining({
+      id: 'verify-native-packages',
+      status: 'blocked',
+      dependsOn: ['materialize-transitive-closure'],
+    }))
+    expect(materializationPlan.checklist).toContainEqual(expect.objectContaining({
+      id: 'launch-from-isolated-install-root',
+      status: 'blocked',
+      command: ['node', 'apps/packaged/dist/headless.mjs'],
+      dependsOn: ['verify-native-packages'],
+    }))
   })
 })
 
