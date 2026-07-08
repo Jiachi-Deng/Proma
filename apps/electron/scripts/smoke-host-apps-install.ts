@@ -372,6 +372,7 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   await updateFromCard(evaluate, 'open-design')
   await rollbackFromCard(evaluate, 'open-design')
   await installFromCard(evaluate, 'openscience')
+  await assertOpenScienceResourcePackStatus(evaluate)
   await startInstalledRuntime(evaluate, 'open-design')
   await startInstalledRuntime(evaluate, 'openscience')
   await stopInstalledRuntime(evaluate, 'open-design')
@@ -585,6 +586,41 @@ async function waitForInstalled(
     })`, true)
     if (installationState === 'stopped:available:downloadable') return
     if (attempt === 79) throw new Error(`Host App did not install: ${appId} => ${String(installationState)}`)
+    await sleep(250)
+  }
+}
+
+async function assertOpenScienceResourcePackStatus(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === 'openscience')
+      const status = app?.installation?.resourceDependencyStatuses?.[0]
+      if (!status) return 'missing-resource-status'
+      return [
+        status.id,
+        String(status.available),
+        status.installedVersion ?? '',
+        status.resourceRoot?.includes('/resource-packs/openscience-skills') ? 'root-ok' : 'root-missing',
+      ].join(':')
+    })`, true)
+
+    if (state === 'openscience-skills:true:1.0.0:root-ok') break
+    if (attempt === 79) {
+      throw new Error(`OpenScience resource pack status did not become available: ${String(state)}`)
+    }
+    await sleep(250)
+  }
+
+  await selectHostAppCard(evaluate, 'openscience')
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const hasLabel = await evaluate(`(() => {
+      const card = document.querySelector('[data-host-app-card="openscience"]')
+      return Boolean(card?.textContent?.includes('资源包 1/1'))
+    })()`)
+    if (hasLabel === true) return
+    if (attempt === 79) throw new Error('OpenScience resource pack UI label did not render')
     await sleep(250)
   }
 }
