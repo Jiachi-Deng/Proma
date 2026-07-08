@@ -60,6 +60,12 @@ type ElectronApiWithHostAppInstaller = typeof window.electronAPI & {
   installHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
   cancelHostAppInstall?: (id: HostAppId) => Promise<boolean>
   onHostAppInstallProgress?: (callback: (payload: HostAppInstallProgressPayload) => void) => () => void
+  onHostAppCatalogUpdated?: (callback: (event: HostAppCatalogUpdatedPayload) => void) => () => void
+}
+
+type HostAppCatalogUpdatedPayload = {
+  refreshedAt: string
+  apps?: HostAppState[]
 }
 
 export function HostAppsView(): React.ReactElement {
@@ -76,21 +82,27 @@ export function HostAppsView(): React.ReactElement {
   >({})
   const cancelledInstallIdsRef = React.useRef(new Set<HostAppId>())
 
+  const applyHostApps = React.useCallback((nextApps: HostAppState[]) => {
+    setApps(nextApps)
+    setSelectedId((currentSelectedId) => (
+      nextApps.some((app) => app.id === currentSelectedId)
+        ? currentSelectedId
+        : nextApps[0]?.id ?? 'proma'
+    ))
+  }, [])
+
   const refresh = React.useCallback(async () => {
     try {
       const result = await window.electronAPI.listHostApps()
-      setApps(result.apps)
+      applyHostApps(result.apps)
       setError(null)
-      if (!result.apps.some((app) => app.id === selectedId)) {
-        setSelectedId(result.apps[0]?.id ?? 'proma')
-      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setError(message)
     } finally {
       setLoading(false)
     }
-  }, [selectedId])
+  }, [applyHostApps])
 
   React.useEffect(() => {
     void refresh()
@@ -123,6 +135,22 @@ export function HostAppsView(): React.ReactElement {
       }
     })
   }, [])
+
+  React.useEffect(() => {
+    const onHostAppCatalogUpdated = getHostAppCatalogUpdatedApi()
+    if (!onHostAppCatalogUpdated) return undefined
+
+    return onHostAppCatalogUpdated((event) => {
+      if (event.apps) {
+        applyHostApps(event.apps)
+        setError(null)
+        setLoading(false)
+        return
+      }
+
+      void refresh()
+    })
+  }, [applyHostApps, refresh])
 
   const selectedApp = apps.find((app) => app.id === selectedId) ?? apps[0] ?? null
   const selectedUrl = selectedApp ? getHostAppUrl(selectedApp) : null
@@ -712,6 +740,15 @@ function getHostAppInstallProgressApi(): (
   const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
   return typeof electronAPI.onHostAppInstallProgress === 'function'
     ? electronAPI.onHostAppInstallProgress.bind(electronAPI)
+    : null
+}
+
+function getHostAppCatalogUpdatedApi(): (
+  (callback: (event: HostAppCatalogUpdatedPayload) => void) => () => void
+) | null {
+  const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
+  return typeof electronAPI.onHostAppCatalogUpdated === 'function'
+    ? electronAPI.onHostAppCatalogUpdated.bind(electronAPI)
     : null
 }
 
