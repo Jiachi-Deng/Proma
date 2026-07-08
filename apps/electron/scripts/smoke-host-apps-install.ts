@@ -5,10 +5,14 @@
  * This runs Electron against an isolated simulator root, publishes a local
  * signed module catalog, installs OpenDesign/OpenScience fixture packages via
  * the renderer UI, and verifies card switching after install.
+ *
+ * Pass --real-openscience-package to replace the OpenScience fixture with the
+ * package-openscience-host-app.ts output, then install and start that real
+ * package from the isolated install root.
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -24,6 +28,11 @@ import {
 const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
+const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
+const openScienceRootOverride = readArgValue('--openscience-root')
+const smokeLabel = useRealOpenSciencePackage
+  ? 'smoke:host-apps-package-start:openscience'
+  : 'smoke:host-apps-install'
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-install-smoke-'))
@@ -40,11 +49,11 @@ try {
   const catalogFixture = createSignedCatalogFixture()
   await assertPortFree(vitePort, 'Vite renderer')
 
-  console.log(`[smoke:host-apps-install] starting Vite on ${vitePort}`)
+  console.log(`[${smokeLabel}] starting Vite on ${vitePort}`)
   viteProcess = startProcess('bun', ['run', 'dev:vite'], process.env)
   await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
 
-  console.log(`[smoke:host-apps-install] starting Electron with CDP on ${cdpPort}`)
+  console.log(`[${smokeLabel}] starting Electron with CDP on ${cdpPort}`)
   const electronArgs = [
     ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
     `--remote-debugging-port=${cdpPort}`,
@@ -65,13 +74,14 @@ try {
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
   const result = await runCdpInstallSmoke(target.webSocketDebuggerUrl)
 
-  assertInstalledFixture('open-design')
+  if (!useRealOpenSciencePackage) assertInstalledFixture('open-design')
   assertInstalledFixture('openscience')
-  assertOpenScienceResourcePackInstalled()
-  console.log(`[smoke:host-apps-install] ${result.list}`)
-  console.log('[smoke:host-apps-install] ok')
+  if (useRealOpenSciencePackage) assertOpenScienceRealPackageInstalled()
+  else assertOpenScienceResourcePackInstalled()
+  console.log(`[${smokeLabel}] ${result.list}`)
+  console.log(`[${smokeLabel}] ok`)
 } catch (error) {
-  console.error(`[smoke:host-apps-install] failed: ${error instanceof Error ? error.message : String(error)}`)
+  console.error(`[${smokeLabel}] failed: ${error instanceof Error ? error.message : String(error)}`)
   printTail('vite', viteProcess)
   printTail('electron', electronProcess)
   process.exitCode = 1
@@ -89,15 +99,21 @@ function createSignedCatalogFixture(): {
 } {
   mkdirSync(path.join(simulatorRoot, 'vendor', 'Proma'), { recursive: true })
   mkdirSync(fixturesDir, { recursive: true })
+  if (useRealOpenSciencePackage) createSystemBunRuntimePackFixture()
 
   const openDesignArchive = createHostAppModuleArchive({ id: 'open-design', fixturesDir })
-  const openScienceArchive = createHostAppModuleArchive({ id: 'openscience', fixturesDir })
-  const openScienceSkillsPack = createOpenScienceSkillsResourcePackFixture()
+  const openSciencePackage = useRealOpenSciencePackage
+    ? createOpenScienceRealCatalogPackage()
+    : createCatalogPackage(
+        'openscience',
+        createHostAppModuleArchive({ id: 'openscience', fixturesDir }),
+        createOpenScienceSkillsResourcePackFixture(),
+      )
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
       createCatalogPackage('open-design', openDesignArchive),
-      createCatalogPackage('openscience', openScienceArchive, openScienceSkillsPack),
+      openSciencePackage,
     ],
   }
   const catalogContent = JSON.stringify(catalog)
@@ -110,6 +126,51 @@ function createSignedCatalogFixture(): {
   writeFileSync(signaturePath, sign(null, Buffer.from(catalogContent, 'utf-8'), privateKey).toString('base64'), 'utf-8')
   writeFileSync(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }), 'utf-8')
   return { catalogPath, signaturePath, publicKeyPath }
+}
+
+function createSystemBunRuntimePackFixture(): void {
+  const binaryName = process.platform === 'win32' ? 'bun.exe' : 'bun'
+  const runtimeBinDir = path.join(
+    hostStateDir,
+    'resources',
+    'runtimes',
+    'bun',
+    `${process.platform}-${process.arch}`,
+    'bin',
+  )
+  mkdirSync(runtimeBinDir, { recursive: true })
+  const targetPath = path.join(runtimeBinDir, binaryName)
+  copyFileSync(process.execPath, targetPath)
+  chmodSync(targetPath, 0o755)
+}
+
+function createOpenScienceRealCatalogPackage(): unknown {
+  const outDir = path.join(fixturesDir, 'openscience-real-package')
+  const args = ['run', 'scripts/package-openscience-host-app.ts', '--out-dir', outDir, '--bundle-node-modules']
+  if (openScienceRootOverride) args.push('--openscience-root', openScienceRootOverride)
+
+  console.log(`[${smokeLabel}] packaging real OpenScience host app`)
+  try {
+    execFileSync('bun', args, {
+      cwd: electronDir,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (error) {
+    throw new Error(`OpenScience real package build failed\n${formatExecError(error)}`)
+  }
+
+  const catalogPath = path.join(outDir, 'host-app-catalog.openscience.json')
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+    packages?: unknown[]
+  }
+  const entry = catalog.packages?.find((item) => (
+    typeof item === 'object' &&
+    item != null &&
+    (item as { id?: unknown }).id === 'openscience'
+  ))
+  if (!entry) throw new Error(`OpenScience real package catalog entry missing: ${catalogPath}`)
+  return entry
 }
 
 interface ResourcePackArchiveFixture {
@@ -222,6 +283,22 @@ function assertOpenScienceResourcePackInstalled(): void {
   }
 }
 
+function assertOpenScienceRealPackageInstalled(): void {
+  const installedRoot = path.join(simulatorRoot, 'vendor', 'openscience')
+  const requiredPaths = [
+    'SIMULATOR_MODULE_PACKAGE.json',
+    'SIMULATOR_RUNTIME_MANIFEST.json',
+    'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    'backend/cli/src/index.ts',
+    'frontend/workspace/dist/index.html',
+    'node_modules',
+  ]
+  const missing = requiredPaths.filter((relativePath) => !existsSync(path.join(installedRoot, relativePath)))
+  if (missing.length > 0) {
+    throw new Error(`OpenScience real package install is missing expected paths: ${missing.join(', ')}`)
+  }
+}
+
 function assertOpenDesignRequiredArtifactsInstalled(): void {
   const missingArtifacts = HOST_APP_FIXTURE_REQUIRED_ARTIFACTS.filter((artifact) => (
     !existsSync(path.join(simulatorRoot, 'vendor', 'open-design', artifact))
@@ -261,7 +338,30 @@ function captureOutput(child: ChildProcessWithoutNullStreams): void {
 function printTail(label: string, child?: ChildProcessWithoutNullStreams): void {
   if (!child) return
   const tail = outputTails.get(child)?.trim()
-  if (tail) console.error(`[smoke:host-apps-install] ${label} output tail:\n${tail}`)
+  if (tail) console.error(`[${smokeLabel}] ${label} output tail:\n${tail}`)
+}
+
+function readArgValue(flag: string): string | undefined {
+  const index = process.argv.indexOf(flag)
+  if (index < 0) return undefined
+  const value = process.argv[index + 1]
+  if (!value || value.startsWith('--')) {
+    throw new Error(`${flag} requires a value`)
+  }
+  return value
+}
+
+function formatExecError(error: unknown): string {
+  if (!error || typeof error !== 'object') return String(error)
+  const value = error as {
+    message?: unknown
+    stdout?: unknown
+    stderr?: unknown
+  }
+  const message = typeof value.message === 'string' ? value.message : ''
+  const stdout = Buffer.isBuffer(value.stdout) ? value.stdout.toString('utf-8').trim() : ''
+  const stderr = Buffer.isBuffer(value.stderr) ? value.stderr.toString('utf-8').trim() : ''
+  return [message, stdout, stderr].filter(Boolean).join('\n')
 }
 
 async function waitForHttp(
@@ -368,6 +468,26 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   await waitForHostAppsView(evaluate)
 
   await assertInitialDownloadableState(evaluate)
+  if (useRealOpenSciencePackage) {
+    await selectHostAppCard(evaluate, 'openscience')
+    await installFromApi(evaluate, 'openscience', { timeoutMs: 600_000 })
+    await assertOpenScienceBundledResourceStatus(evaluate)
+    await startInstalledRuntime(evaluate, 'openscience', {
+      expectedProfile: 'cli-serve',
+      assertFixtureMarker: false,
+    })
+    await assertOpenScienceRuntimeHealth(evaluate)
+    await stopInstalledRuntime(evaluate, 'openscience')
+    await selectHostAppCard(evaluate, 'openscience')
+
+    const list = await readHostAppList(evaluate, [
+      'proma:active:available',
+      'openscience:stopped:available',
+    ])
+    await closeWebSocket(ws)
+    return { list }
+  }
+
   await installFromCard(evaluate, 'open-design')
   await updateFromCard(evaluate, 'open-design')
   await rollbackFromCard(evaluate, 'open-design')
@@ -380,7 +500,11 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   await selectHostAppCard(evaluate, 'open-design')
   await selectHostAppCard(evaluate, 'openscience')
 
-  const list = await readHostAppList(evaluate)
+  const list = await readHostAppList(evaluate, [
+    'proma:active:available',
+    'open-design:stopped:available',
+    'openscience:stopped:available',
+  ])
   await closeWebSocket(ws)
   return { list }
 }
@@ -435,6 +559,9 @@ async function assertInitialDownloadableState(
 async function installFromCard(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
+  options: {
+    timeoutMs?: number
+  } = {},
 ): Promise<void> {
   await selectHostAppCard(evaluate, appId)
   const clickResult = await evaluate(`(() => {
@@ -443,11 +570,48 @@ async function installFromCard(
     const installButton = Array.from(card.querySelectorAll('button'))
       .find((button) => button.innerText.includes('安装'))
     if (!installButton) return 'missing-install-button'
+    if (installButton.disabled) return 'disabled-install-button'
     installButton.click()
     return 'clicked'
   })()`)
   if (clickResult !== 'clicked') throw new Error(`Could not click install for ${appId}: ${String(clickResult)}`)
-  await waitForInstalled(evaluate, appId)
+  await waitForInstalled(evaluate, appId, options.timeoutMs)
+}
+
+async function installFromApi(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  options: {
+    timeoutMs: number
+  },
+): Promise<void> {
+  const result = await evaluate(`Promise.race([
+    window.electronAPI.installHostApp(${JSON.stringify(appId)}).then((result) => ({
+      ok: result.ok,
+      error: result.error,
+      app: result.app ? {
+        id: result.app.id,
+        status: result.app.status,
+        installationState: result.app.installation?.state,
+        installationSource: result.app.installation?.source,
+        lastError: result.app.lastError,
+      } : null,
+    })),
+    new Promise((resolve) => setTimeout(() => resolve({ ok: false, timeout: true }), ${JSON.stringify(options.timeoutMs)})),
+  ])`, true) as {
+    ok?: boolean
+    timeout?: boolean
+    error?: unknown
+    app?: unknown
+  }
+
+  if (result.timeout) {
+    throw new Error(`Host App install timed out: ${appId}`)
+  }
+  if (result.ok !== true) {
+    throw new Error(`Host App install failed: ${appId} => ${JSON.stringify(result)}`)
+  }
+  await waitForInstalled(evaluate, appId, 10_000)
 }
 
 async function updateFromCard(
@@ -491,6 +655,10 @@ async function rollbackFromCard(
 async function startInstalledRuntime(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
+  options: {
+    expectedProfile?: string
+    assertFixtureMarker?: boolean
+  } = {},
 ): Promise<void> {
   const result = await evaluate(`window.electronAPI.startHostApp({ id: ${JSON.stringify(appId)} }).then((result) => ({
     ok: result.ok,
@@ -508,8 +676,8 @@ async function startInstalledRuntime(
     throw new Error(`Host App fixture failed to start: ${appId} => ${JSON.stringify(result)}`)
   }
 
-  await waitForHostAppStatus(evaluate, appId, 'running')
-  await waitForRuntimeMarker(appId)
+  await waitForHostAppStatus(evaluate, appId, 'running', options.expectedProfile ?? 'standalone-fixture')
+  if (options.assertFixtureMarker !== false) await waitForRuntimeMarker(appId)
 }
 
 async function stopInstalledRuntime(
@@ -537,22 +705,43 @@ async function waitForHostAppStatus(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
   status: 'running' | 'stopped',
+  expectedProfile?: string,
 ): Promise<void> {
+  let lastState: unknown = null
   for (let attempt = 0; attempt < 80; attempt += 1) {
-    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+    const snapshot = await evaluate(`window.electronAPI.listHostApps().then((result) => {
       const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
-      return app ? app.status + ':' + app.installation?.state + ':' + app.manifest?.adapter?.profile : 'missing'
+      return app ? {
+        state: app.status + ':' + app.installation?.state + ':' + app.manifest?.adapter?.profile,
+        lastError: app.lastError,
+        logPath: app.runtime?.logPath,
+        url: app.runtime?.url,
+      } : { state: 'missing' }
     })`, true)
+    lastState = snapshot
+    const state = typeof snapshot === 'object' && snapshot != null && 'state' in snapshot
+      ? String((snapshot as { state?: unknown }).state)
+      : String(snapshot)
     if (
-      typeof state === 'string' &&
       (
-        state.startsWith(`${status}:available:standalone-fixture`) ||
+        (expectedProfile ? state.startsWith(`${status}:available:${expectedProfile}`) : state.startsWith(`${status}:available:`)) ||
         (status === 'stopped' && state.startsWith('stopped:available:'))
       )
     ) {
       return
     }
-    if (attempt === 79) throw new Error(`Host App fixture did not reach ${status}: ${appId} => ${String(state)}`)
+    if (attempt === 79) {
+      const logPath = typeof lastState === 'object' && lastState != null && 'logPath' in lastState
+        ? (lastState as { logPath?: unknown }).logPath
+        : undefined
+      const logTail = typeof logPath === 'string' && existsSync(logPath)
+        ? readFileSync(logPath, 'utf-8').slice(-8000)
+        : undefined
+      throw new Error(`Host App fixture did not reach ${status}: ${appId} => ${JSON.stringify({
+        state: lastState,
+        logTail,
+      })}`)
+    }
     await sleep(250)
   }
 }
@@ -578,16 +767,44 @@ async function waitForRuntimeMarker(appId: 'open-design' | 'openscience'): Promi
 async function waitForInstalled(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
+  timeoutMs = 20_000,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    const installationState = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+  const deadline = Date.now() + timeoutMs
+  let lastState: unknown = null
+  while (Date.now() < deadline) {
+    const snapshot = await evaluate(`window.electronAPI.listHostApps().then((result) => {
       const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
-      return app ? app.status + ':' + app.installation?.state + ':' + app.installation?.source : 'missing'
+      const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+      return app ? {
+        state: app.status + ':' + app.installation?.state + ':' + app.installation?.source,
+        errorCode: app.lastError?.code,
+        errorMessage: app.lastError?.message,
+        errorDetails: app.lastError?.details,
+        installMessage: app.installation?.message,
+        cardText: card?.textContent,
+      } : { state: 'missing' }
     })`, true)
-    if (installationState === 'stopped:available:downloadable') return
-    if (attempt === 79) throw new Error(`Host App did not install: ${appId} => ${String(installationState)}`)
+    lastState = snapshot
+    if (isInstallSnapshot(snapshot) && snapshot.state === 'stopped:available:downloadable') return
+    if (isInstallSnapshot(snapshot) && snapshot.errorCode && snapshot.errorCode !== 'HOST_APP_NOT_INSTALLED') {
+      throw new Error(`Host App install failed: ${appId} => ${JSON.stringify(snapshot)}`)
+    }
     await sleep(250)
   }
+  throw new Error(`Host App did not install: ${appId} => ${JSON.stringify(lastState)}`)
+}
+
+function isInstallSnapshot(value: unknown): value is {
+  state: string
+  errorCode?: string
+  errorMessage?: string
+  errorDetails?: string
+  installMessage?: string
+  cardText?: string
+} {
+  return Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as { state?: unknown }).state === 'string'
 }
 
 async function assertOpenScienceResourcePackStatus(
@@ -623,6 +840,51 @@ async function assertOpenScienceResourcePackStatus(
     if (attempt === 79) throw new Error('OpenScience resource pack UI label did not render')
     await sleep(250)
   }
+}
+
+async function assertOpenScienceBundledResourceStatus(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === 'openscience')
+      const statuses = app?.installation?.resourceDependencyStatuses ?? []
+      return statuses
+        .map((status) => [status.id, status.delivery, String(status.available)].join(':'))
+        .sort()
+        .join(',')
+    })`, true)
+
+    if (state === 'openscience-skills:bundled:true,openscience-workspace-web:bundled:true') break
+    if (attempt === 79) {
+      throw new Error(`OpenScience bundled resource status did not become available: ${String(state)}`)
+    }
+    await sleep(250)
+  }
+
+  await selectHostAppCard(evaluate, 'openscience')
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const hasLabel = await evaluate(`(() => {
+      const card = document.querySelector('[data-host-app-card="openscience"]')
+      return Boolean(card?.textContent?.includes('资源包 2/2'))
+    })()`)
+    if (hasLabel === true) return
+    if (attempt === 79) throw new Error('OpenScience bundled resource UI label did not render')
+    await sleep(250)
+  }
+}
+
+async function assertOpenScienceRuntimeHealth(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  const url = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+    const app = result.apps.find((item) => item.id === 'openscience')
+    return app?.runtime?.url ?? null
+  })`, true)
+  if (typeof url !== 'string' || !url) {
+    throw new Error(`OpenScience real package did not report a runtime URL: ${String(url)}`)
+  }
+  await waitForHttp(`${url}/global/health`, () => false, 'OpenScience real package health')
 }
 
 async function waitForRollbackAvailability(
@@ -664,12 +926,13 @@ async function waitForCardAction(
 
 async function readHostAppList(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  expectedEntries: readonly string[],
 ): Promise<string> {
   const list = await evaluate(
     "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status + ':' + app.installation?.state).join(','))",
     true,
   ) as string
-  if (!list.includes('proma:active:available') || !list.includes('open-design:stopped:available') || !list.includes('openscience:stopped:available')) {
+  if (!expectedEntries.every((entry) => list.includes(entry))) {
     throw new Error(`Host Apps install smoke returned unexpected list: ${list}`)
   }
   return list

@@ -270,7 +270,7 @@ describe('OpenScience host app package builder', () => {
     const dependencyMaterializationReport = JSON.parse(readFileSync(dependencyMaterializationReportPath, 'utf-8')) as DependencyMaterializationReport
     expect(runtimeManifest.id).toBe('openscience')
     expect(runtimeManifest.standalone).toBe(true)
-    expect(runtimeManifest.dependencyMode).toBe('install-root-bun-offline-materialized')
+    expect(runtimeManifest.dependencyMode).toBe('install-root-bun-production-frozen-online-materialized')
     expect(runtimeManifest.requirements?.runtimes?.[0]).toMatchObject({
       name: 'Bun',
       command: 'bun',
@@ -315,11 +315,8 @@ describe('OpenScience host app package builder', () => {
       'workspace-web',
     ])
     expect(runtimeManifest.packageInputs.materializedWorkspaceDirectories).toEqual([
-      'frontend/docs',
-      'frontend/ui',
-      'frontend/workspace',
-      'tooling/launcher',
       'tooling/plugin',
+      'tooling/script',
       'tooling/sdk',
       'tooling/util',
     ])
@@ -336,27 +333,21 @@ describe('OpenScience host app package builder', () => {
       missingWorkspacePackages: [],
     })
     expect(dependencyMaterializationReport.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.name)).toEqual([
-      '@synsci/docs',
-      '@synsci/ui',
-      '@synsci/workspace',
-      '@synsci/launcher',
       '@synsci/plugin',
+      '@synsci/script',
       '@synsci/sdk',
       '@synsci/util',
     ])
     expect(dependencyMaterializationReport.unresolvedExternalDependencies).toEqual([
       '@synsci/plugin',
       'hono',
-      'solid-js',
       'zod',
     ])
     expect(dependencyMaterializationReport.lockfiles).toContainEqual({ relativePath: 'bun.lock', present: true })
     expect(dependencyMaterializationReport.lockfiles).toContainEqual({ relativePath: '.openscience/bun.lock', present: true })
     expect(dependencyMaterializationReport.bunfigFiles).toContainEqual({ relativePath: 'backend/cli/bunfig.toml', present: true })
     expect(dependencyMaterializationReport.installSupportDirectories).toContainEqual({ relativePath: 'tooling/patches', present: true })
-    expect(dependencyMaterializationReport.resolvedSymlinkFiles).toEqual([
-      'frontend/ui/src/alias.ts',
-    ])
+    expect(dependencyMaterializationReport.resolvedSymlinkFiles).toEqual([])
     expect(dependencyMaterializationReport.detectedNodeModulesPaths).toEqual([
       'backend/cli/node_modules',
       'node_modules',
@@ -364,7 +355,8 @@ describe('OpenScience host app package builder', () => {
     expect(dependencyMaterializationReport.isolatedInstallRootVerification.installCommand).toEqual([
       'bun',
       'install',
-      '--offline',
+      '--production',
+      '--frozen-lockfile',
     ])
     expect(dependencyMaterializationReport.isolatedInstallRootVerification.serveCommand).toEqual(runtimeManifest.launchReadyContract.command)
 
@@ -381,14 +373,15 @@ describe('OpenScience host app package builder', () => {
     expect(entries).toContain('openscience/backend/cli/src/server/routes/global.ts')
     expect(entries).toContain('openscience/frontend/workspace/dist/index.html')
     expect(entries).toContain('openscience/backend/cli/skills/research/example/SKILL.md')
-    expect(entries).toContain('openscience/frontend/docs/package.json')
-    expect(entries).toContain('openscience/frontend/ui/package.json')
-    expect(entries).toContain('openscience/frontend/ui/src/index.ts')
-    expect(entries).toContain('openscience/frontend/ui/src/alias.ts')
-    expect(entries).toContain('openscience/frontend/workspace/package.json')
-    expect(entries).toContain('openscience/tooling/launcher/package.json')
+    expect(entries).not.toContain('openscience/frontend/docs/package.json')
+    expect(entries).not.toContain('openscience/frontend/ui/package.json')
+    expect(entries).not.toContain('openscience/frontend/ui/src/index.ts')
+    expect(entries).not.toContain('openscience/frontend/ui/src/alias.ts')
+    expect(entries).not.toContain('openscience/frontend/workspace/package.json')
+    expect(entries).not.toContain('openscience/tooling/launcher/package.json')
     expect(entries).toContain('openscience/tooling/plugin/package.json')
     expect(entries).toContain('openscience/tooling/plugin/src/index.ts')
+    expect(entries).toContain('openscience/tooling/script/package.json')
     expect(entries).toContain('openscience/tooling/sdk/package.json')
     expect(entries).toContain('openscience/tooling/util/package.json')
     expect(entries).toContain('openscience/tooling/patches/ghostty-web@0.3.0.patch')
@@ -398,7 +391,32 @@ describe('OpenScience host app package builder', () => {
     expect(entries).toContain('openscience/SIMULATOR_RUNTIME_MANIFEST.json')
     expect(entries).toContain('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
 
-    const modulePackage = readZipJson(new AdmZip(archivePath), 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
+    const zip = new AdmZip(archivePath)
+    const installRootPackageJson = readZipJson(zip, 'openscience/package.json') as {
+      workspaces?: {
+        packages?: string[]
+        catalog?: Record<string, string>
+      }
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+      scripts?: Record<string, string>
+    }
+    expect(installRootPackageJson.workspaces?.packages).toEqual([
+      'backend/cli',
+      'tooling/plugin',
+      'tooling/script',
+      'tooling/sdk',
+      'tooling/util',
+    ])
+    expect(installRootPackageJson.workspaces?.packages).not.toContain('frontend/workspace')
+    expect(installRootPackageJson.workspaces?.packages).not.toContain('frontend/ui')
+    expect(installRootPackageJson.workspaces?.packages).not.toContain('frontend/docs')
+    expect(installRootPackageJson.workspaces?.catalog?.hono).toBe('4.10.7')
+    expect(installRootPackageJson.dependencies).toBeUndefined()
+    expect(installRootPackageJson.devDependencies).toBeUndefined()
+    expect(installRootPackageJson.scripts).toBeUndefined()
+
+    const modulePackage = readZipJson(zip, 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
       channel: string
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
       runtimeDependencies: Array<{ id: string }>
@@ -445,6 +463,41 @@ describe('OpenScience host app package builder', () => {
     expect(modulePackage.standaloneBlockers.blockers).toEqual([])
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.dependencyMaterialization).toEqual(dependencyMaterializationReport)
+  })
+
+  test('Given bundle node modules flag When package CLI runs Then it writes symlink manifest and bundled dependency mode', async () => {
+    const openScienceRoot = makeTempDir('openscience-root-')
+    const outDir = makeTempDir('openscience-out-')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir, ['--bundle-node-modules'])
+    expect(result.exitCode).toBe(0)
+
+    const archivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const zip = new AdmZip(archivePath)
+    const entries = zip.getEntries().map((entry) => entry.entryName)
+    expect(entries).toContain('openscience/node_modules/.bun/node_modules/hono/package.json')
+    expect(entries).toContain('openscience/SIMULATOR_PACKAGE_SYMLINKS.json')
+
+    const runtimeManifest = readZipJson(zip, 'openscience/SIMULATOR_RUNTIME_MANIFEST.json') as {
+      dependencyMode: string
+      dependencyMaterialization: {
+        nodeModulesBundled: boolean
+      }
+    }
+    const symlinkManifest = readZipJson(zip, 'openscience/SIMULATOR_PACKAGE_SYMLINKS.json') as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(runtimeManifest.dependencyMode).toBe('bundled-node-modules')
+    expect(runtimeManifest.dependencyMaterialization.nodeModulesBundled).toBe(true)
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'node_modules/hono',
+      target: '.bun/node_modules/hono',
+    })
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'node_modules/@synsci/util',
+      target: '../../tooling/util',
+    })
   })
 
   test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
@@ -522,11 +575,8 @@ describe('OpenScience host app package builder', () => {
     expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@synsci/plugin')
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('hono')
     expect(output.runtimeManifest.packageInputs.materializedWorkspaceDirectories).toEqual([
-      'frontend/docs',
-      'frontend/ui',
-      'frontend/workspace',
-      'tooling/launcher',
       'tooling/plugin',
+      'tooling/script',
       'tooling/sdk',
       'tooling/util',
     ])
@@ -534,11 +584,8 @@ describe('OpenScience host app package builder', () => {
       'tooling/patches',
     ])
     expect(output.runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory)).toEqual([
-      'frontend/docs',
-      'frontend/ui',
-      'frontend/workspace',
-      'tooling/launcher',
       'tooling/plugin',
+      'tooling/script',
       'tooling/sdk',
       'tooling/util',
     ])
@@ -546,19 +593,19 @@ describe('OpenScience host app package builder', () => {
     expect(output.runtimeManifest.dependencyMaterialization.unresolvedExternalDependencies).toEqual([
       '@synsci/plugin',
       'hono',
-      'solid-js',
       'zod',
     ])
     expect(output.runtimeManifest.dependencyMaterialization.isolatedInstallRootVerification.installCommand).toEqual([
       'bun',
       'install',
-      '--offline',
+      '--production',
+      '--frozen-lockfile',
     ])
     expect(output.runtimeManifestSummary).toMatchObject({
-      dependencyMode: 'install-root-bun-offline-materialized',
+      dependencyMode: 'install-root-bun-production-frozen-online-materialized',
       standalone: true,
       launchReady: true,
-      materializedWorkspacePackageCount: 7,
+      materializedWorkspacePackageCount: 4,
       missingWorkspacePackageCount: 0,
       standaloneBlockerCount: 0,
       requiredArtifactGroupCount: 4,
@@ -613,18 +660,29 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
         'frontend/ui',
         'tooling/*',
       ],
+      catalog: {
+        hono: '4.10.7',
+        zod: '4.1.8',
+      },
     },
     dependencies: {
       '@synsci/plugin': 'workspace:*',
+      '@synsci/script': 'workspace:*',
+      '@synsci/sdk': 'workspace:*',
     },
   })
   writeText(path.join(openScienceRoot, 'bun.lock'), '# lock fixture\n')
   writeText(path.join(openScienceRoot, 'bunfig.toml'), '[install]\n')
   writeText(path.join(openScienceRoot, 'node_modules/root.txt'), 'excluded\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/node_modules/hono/package.json'), '{"name":"hono"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/node_modules/zod/package.json'), '{"name":"zod"}\n')
   writeJson(path.join(openScienceRoot, 'backend/cli/package.json'), {
     name: '@synsci/openscience',
     dependencies: {
       '@synsci/plugin': 'workspace:*',
+      '@synsci/script': 'workspace:*',
+      '@synsci/sdk': 'workspace:*',
+      '@synsci/util': 'workspace:*',
       hono: '4.10.7',
     },
     bin: {
@@ -674,6 +732,11 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
     },
   })
   writeText(path.join(openScienceRoot, 'tooling/plugin/src/index.ts'), 'export const plugin = true\n')
+  writeJson(path.join(openScienceRoot, 'tooling/script/package.json'), {
+    name: '@synsci/script',
+    dependencies: {},
+  })
+  writeText(path.join(openScienceRoot, 'tooling/script/src/index.ts'), 'export const script = true\n')
   writeJson(path.join(openScienceRoot, 'tooling/sdk/package.json'), {
     name: '@synsci/sdk',
     dependencies: {

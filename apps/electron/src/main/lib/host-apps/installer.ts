@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
@@ -62,7 +62,7 @@ const MAX_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
 const HTTP_DOWNLOAD_ATTEMPTS = 3
 const HTTP_DOWNLOAD_RETRY_DELAY_MS = 250
 const RELEASE_CHANNELS = new Set<HostAppReleaseChannel>(['stable', 'beta', 'canary'])
-
+const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
 export async function installHostAppPackage(
   options: HostAppInstallPackageOptions,
 ): Promise<HostAppInstallPackageResult> {
@@ -120,6 +120,7 @@ export async function installHostAppPackage(
     await mkdir(targetParent, { recursive: true })
     renameWithRetry(payloadRoot, stagePath)
 
+    restorePackageSymlinks(stagePath)
     await materializePackageDependencies(stagePath, options)
 
     if (existsSync(targetPath)) {
@@ -700,6 +701,7 @@ async function materializePackageDependencies(
   }
 
   const report = await readDependencyMaterializationReport(resolvedReportPath)
+  if (report.nodeModulesBundled === true) return
   const command = report.isolatedInstallRootVerification?.installCommand
   if (!isAllowedDependencyMaterializationCommand(command)) {
     throw new Error(`模块包 dependency materialization 命令不受支持: ${JSON.stringify(command)}`)
@@ -718,6 +720,7 @@ async function materializePackageDependencies(
 
 async function readDependencyMaterializationReport(filePath: string): Promise<{
   installRoot?: unknown
+  nodeModulesBundled?: unknown
   isolatedInstallRootVerification?: {
     installCommand?: unknown
   }
@@ -735,14 +738,60 @@ async function readDependencyMaterializationReport(filePath: string): Promise<{
 
   return value as {
     installRoot?: unknown
+    nodeModulesBundled?: unknown
     isolatedInstallRootVerification?: {
       installCommand?: unknown
     }
   }
 }
 
+function restorePackageSymlinks(packageRoot: string): void {
+  const manifestPath = path.join(packageRoot, PACKAGE_SYMLINKS_MANIFEST)
+  if (!existsSync(manifestPath)) return
+
+  const value = JSON.parse(readFileSync(manifestPath, 'utf-8')) as unknown
+  if (!value || typeof value !== 'object') {
+    throw new Error('模块包 symlink manifest 必须是对象')
+  }
+  const manifest = value as {
+    links?: Array<{ path?: unknown; target?: unknown }>
+  }
+  if (!Array.isArray(manifest.links)) {
+    throw new Error('模块包 symlink manifest 缺少 links')
+  }
+
+  const resolvedPackageRoot = path.resolve(packageRoot)
+  for (const link of manifest.links) {
+    if (typeof link.path !== 'string' || typeof link.target !== 'string') {
+      throw new Error('模块包 symlink manifest 包含非法 link')
+    }
+    const linkPath = path.resolve(packageRoot, link.path)
+    if (!isPathInside(linkPath, resolvedPackageRoot)) {
+      throw new Error(`模块包 symlink 路径越界: ${link.path}`)
+    }
+    const targetPath = path.resolve(path.dirname(linkPath), link.target)
+    if (!isPathInside(targetPath, resolvedPackageRoot)) {
+      throw new Error(`模块包 symlink target 越界: ${link.path}`)
+    }
+    if (existsSync(linkPath)) {
+      throw new Error(`模块包 symlink 路径已存在: ${link.path}`)
+    }
+    mkdirSync(path.dirname(linkPath), { recursive: true })
+    symlinkSync(link.target, linkPath)
+  }
+  for (const link of manifest.links) {
+    const linkPath = path.resolve(packageRoot, link.path as string)
+    const targetPath = path.resolve(path.dirname(linkPath), link.target as string)
+    if (!existsSync(targetPath)) {
+      throw new Error(`模块包 symlink target 不存在: ${link.path}`)
+    }
+  }
+}
+
 type DependencyMaterializationCommand =
   | ['bun', 'install', '--offline']
+  | ['bun', 'install', '--frozen-lockfile']
+  | ['bun', 'install', '--production', '--frozen-lockfile']
   | ['corepack', 'pnpm', 'install', '--prod', '--no-frozen-lockfile']
 
 function isAllowedDependencyMaterializationCommand(command: unknown): command is DependencyMaterializationCommand {
@@ -751,7 +800,16 @@ function isAllowedDependencyMaterializationCommand(command: unknown): command is
     command.length === 3 &&
     command[0] === 'bun' &&
     command[1] === 'install' &&
-    command[2] === '--offline'
+    (command[2] === '--offline' || command[2] === '--frozen-lockfile')
+  ) {
+    return true
+  }
+  if (
+    command.length === 4 &&
+    command[0] === 'bun' &&
+    command[1] === 'install' &&
+    command[2] === '--production' &&
+    command[3] === '--frozen-lockfile'
   ) {
     return true
   }
@@ -846,7 +904,34 @@ function buildDependencyMaterializationEnv(options: HostAppInstallPackageOptions
     PNPM_HOME: path.join(installEnvDir, 'pnpm-home'),
     npm_config_cache: path.join(installEnvDir, 'npm-cache'),
     npm_config_store_dir: path.join(installEnvDir, 'pnpm-store'),
+    ...pickDependencyMaterializationPassthroughEnv(process.env),
   }
+}
+
+function pickDependencyMaterializationPassthroughEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const keys = [
+    'ALL_PROXY',
+    'BUN_INSTALL',
+    'HTTPS_PROXY',
+    'HTTP_PROXY',
+    'NODE_EXTRA_CA_CERTS',
+    'NO_PROXY',
+    'SSL_CERT_DIR',
+    'SSL_CERT_FILE',
+    'all_proxy',
+    'https_proxy',
+    'http_proxy',
+    'no_proxy',
+    'npm_config_cafile',
+    'npm_config_registry',
+    'npm_config_strict_ssl',
+  ]
+  const picked: NodeJS.ProcessEnv = {}
+  for (const key of keys) {
+    const value = env[key]
+    if (value) picked[key] = value
+  }
+  return picked
 }
 
 function prependPathPrefixes(prefixes: readonly string[] | undefined, existingPath: string | undefined): string | undefined {

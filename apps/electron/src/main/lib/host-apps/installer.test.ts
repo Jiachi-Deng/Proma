@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -575,6 +575,143 @@ describe('host app installer', () => {
     expect(existsSync(path.join(result.installedPath, 'node_modules'))).toBe(true)
   })
 
+  test('Given Bun production frozen materialization report When install package Then runs production frozen install with safe env passthrough', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-bin')
+    const markerPath = path.join(root, 'bun-materialized.json')
+    mkdirSync(fakeBinDir, { recursive: true })
+    const fakeBunPath = path.join(fakeBinDir, process.platform === 'win32' ? 'bun.exe' : 'bun')
+    writeFileSync(fakeBunPath, [
+      '#!/usr/bin/env node',
+      "import { mkdirSync, writeFileSync } from 'node:fs'",
+      "import path from 'node:path'",
+      'if (process.argv.slice(2).join(" ") !== "install --production --frozen-lockfile") process.exit(17)',
+      "mkdirSync(path.join(process.cwd(), 'node_modules'), { recursive: true })",
+      `writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({
+        cwd: process.cwd(),
+        args: process.argv.slice(2),
+        path: process.env.PATH,
+        bunInstall: process.env.BUN_INSTALL,
+        httpsProxy: process.env.HTTPS_PROXY,
+        nodeExtraCaCerts: process.env.NODE_EXTRA_CA_CERTS,
+        npmRegistry: process.env.npm_config_registry,
+        npmToken: process.env.NPM_TOKEN,
+      }))`,
+    ].join('\n'), 'utf-8')
+    chmodSync(fakeBunPath, 0o755)
+
+    const previousEnv = {
+      BUN_INSTALL: process.env.BUN_INSTALL,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+      NPM_TOKEN: process.env.NPM_TOKEN,
+      npm_config_registry: process.env.npm_config_registry,
+    }
+    process.env.BUN_INSTALL = path.join(root, 'bun-install')
+    process.env.HTTPS_PROXY = 'https://proxy.example.test'
+    process.env.NODE_EXTRA_CA_CERTS = path.join(root, 'ca.pem')
+    process.env.NPM_TOKEN = 'must-not-leak'
+    process.env.npm_config_registry = 'https://registry.example.test'
+
+    try {
+      const archivePath = createZip(root, {
+        'open-design/package.json': JSON.stringify({
+          name: 'open-design',
+          private: true,
+        }),
+        'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+          schemaVersion: 'simulator-openscience-dependency-materialization-v0',
+          installRoot: '.',
+          isolatedInstallRootVerification: {
+            installCommand: ['bun', 'install', '--production', '--frozen-lockfile'],
+          },
+        }),
+      })
+      const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+        expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+        dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+      })
+
+      const result = await installHostAppPackage({
+        manifest,
+        simulatorRoot: root,
+        hostStateDir: path.join(root, '.state'),
+        allowedWorkspaceRoots: ['vendor'],
+        runtimePathPrefixes: [fakeBinDir],
+      })
+
+      expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
+      expect(existsSync(path.join(result.installedPath, 'node_modules'))).toBe(true)
+      const marker = JSON.parse(readFileSync(markerPath, 'utf-8')) as {
+        cwd: string
+        args: string[]
+        path: string
+        bunInstall?: string
+        httpsProxy?: string
+        nodeExtraCaCerts?: string
+        npmRegistry?: string
+        npmToken?: string
+      }
+      expect(marker.args).toEqual(['install', '--production', '--frozen-lockfile'])
+      expect(marker.path.split(path.delimiter)[0]).toBe(fakeBinDir)
+      expect(marker.bunInstall).toBe(path.join(root, 'bun-install'))
+      expect(marker.httpsProxy).toBe('https://proxy.example.test')
+      expect(marker.nodeExtraCaCerts).toBe(path.join(root, 'ca.pem'))
+      expect(marker.npmRegistry).toBe('https://registry.example.test')
+      expect(marker.npmToken).toBeUndefined()
+    } finally {
+      restoreEnvValue('BUN_INSTALL', previousEnv.BUN_INSTALL)
+      restoreEnvValue('HTTPS_PROXY', previousEnv.HTTPS_PROXY)
+      restoreEnvValue('NODE_EXTRA_CA_CERTS', previousEnv.NODE_EXTRA_CA_CERTS)
+      restoreEnvValue('NPM_TOKEN', previousEnv.NPM_TOKEN)
+      restoreEnvValue('npm_config_registry', previousEnv.npm_config_registry)
+    }
+  })
+
+  test('Given bundled node_modules symlink manifest When install package Then restores symlinks and skips materialization', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': JSON.stringify({
+        name: 'open-design',
+        private: true,
+      }),
+      'open-design/node_modules/.bun/yargs@18.0.0/node_modules/yargs/package.json': '{"name":"yargs"}',
+      'open-design/SIMULATOR_PACKAGE_SYMLINKS.json': JSON.stringify({
+        schemaVersion: 'simulator-package-symlinks-v0',
+        links: [
+          {
+            path: 'node_modules/yargs',
+            target: '.bun/yargs@18.0.0/node_modules/yargs',
+          },
+        ],
+      }),
+      'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+        schemaVersion: 'simulator-openscience-dependency-materialization-v0',
+        installRoot: '.',
+        nodeModulesBundled: true,
+        isolatedInstallRootVerification: {
+          installCommand: ['bun', 'install', '--offline'],
+        },
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    const linkPath = path.join(result.installedPath, 'node_modules/yargs')
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(linkPath)).toBe('.bun/yargs@18.0.0/node_modules/yargs')
+    expect(existsSync(path.join(linkPath, 'package.json'))).toBe(true)
+  })
+
   test('Given pnpm dependency materialization report When install package Then runs fixed pnpm prod install with runtime path prefix', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-bin')
@@ -849,6 +986,11 @@ function closeServer(server: Server): Promise<void> {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
+}
+
+function restoreEnvValue(key: string, value: string | undefined): void {
+  if (value == null) delete process.env[key]
+  else process.env[key] = value
 }
 
 function createManifest(
