@@ -231,6 +231,13 @@ describe('OpenScience host app package builder', () => {
       dependencyMode: string
       adapter: { readiness: { source: string; pattern: string } }
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
+      requirements?: {
+        runtimes?: Array<{
+          name: string
+          command: string
+          minVersion: string
+        }>
+      }
       health: { urlTemplate: string; usesReportedUrl: boolean }
       launchReadyContract: {
         launchReady: boolean
@@ -255,15 +262,20 @@ describe('OpenScience host app package builder', () => {
     }
     const dependencyMaterializationReport = JSON.parse(readFileSync(dependencyMaterializationReportPath, 'utf-8')) as DependencyMaterializationReport
     expect(runtimeManifest.id).toBe('openscience')
-    expect(runtimeManifest.standalone).toBe(false)
-    expect(runtimeManifest.dependencyMode).toBe('external-bun-workspace-required')
+    expect(runtimeManifest.standalone).toBe(true)
+    expect(runtimeManifest.dependencyMode).toBe('install-root-bun-offline-materialized')
+    expect(runtimeManifest.requirements?.runtimes?.[0]).toMatchObject({
+      name: 'Bun',
+      command: 'bun',
+      minVersion: '1.3.5',
+    })
     expect(runtimeManifest.adapter.readiness.source).toBe('stdout')
     expect(runtimeManifest.adapter.readiness.pattern).toContain('<reportedUrl>')
     expect(runtimeManifest.health.urlTemplate).toBe('${reportedUrl}/global/health')
     expect(runtimeManifest.health.usesReportedUrl).toBe(true)
     expect(runtimeManifest.launchReadyContract).toMatchObject({
-      launchReady: false,
-      status: 'blocked',
+      launchReady: true,
+      status: 'ready-after-install-materialization',
       installRoot: '.',
       cwd: '.',
       adapterType: 'openscience-cli',
@@ -286,13 +298,9 @@ describe('OpenScience host app package builder', () => {
       '--cors',
       '${promaOrigin}',
     ])
-    expect(runtimeManifest.launchReadyContract.blockedBy).toContain('bun-workspace-dependencies-not-packaged')
-    expect(runtimeManifest.standaloneBlockers.standaloneReady).toBe(false)
-    expect(runtimeManifest.standaloneBlockers.blockers.map((blocker) => blocker.id)).toContain('runtime-manager-standalone-gate')
-    expect(runtimeManifest.standaloneBlockers.blockers.find((blocker) => blocker.id === 'bun-workspace-dependencies-not-packaged')?.evidence)
-      .toContain('packageInputs.excludedDirectoryNames includes node_modules')
-    expect(runtimeManifest.standaloneBlockers.blockers.find((blocker) => blocker.id === 'bun-workspace-dependencies-not-packaged')?.evidence)
-      .toContain('materializedWorkspacePackages: @synsci/docs=>frontend/docs, @synsci/ui=>frontend/ui, @synsci/workspace=>frontend/workspace, @synsci/launcher=>tooling/launcher, @synsci/plugin=>tooling/plugin, @synsci/sdk=>tooling/sdk, @synsci/util=>tooling/util')
+    expect(runtimeManifest.launchReadyContract.blockedBy).toEqual([])
+    expect(runtimeManifest.standaloneBlockers.standaloneReady).toBe(true)
+    expect(runtimeManifest.standaloneBlockers.blockers).toEqual([])
     expect(runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
       'adapter',
       'server',
@@ -314,7 +322,8 @@ describe('OpenScience host app package builder', () => {
     expect(runtimeManifest.dependencyMaterialization).toEqual(dependencyMaterializationReport)
     expect(dependencyMaterializationReport).toMatchObject({
       strategy: 'copy-workspace-package-sources-and-record-install-inputs',
-      status: 'partial',
+      status: 'requires-install-materialization',
+      standaloneReady: true,
       workspacePackageSourcesBundled: true,
       nodeModulesBundled: false,
       missingWorkspacePackages: [],
@@ -412,14 +421,13 @@ describe('OpenScience host app package builder', () => {
       healthUrlTemplate: '${reportedUrl}/global/health',
     })
     expect(modulePackage.launchReadyContract).toMatchObject({
-      launchReady: false,
+      launchReady: true,
       cwd: '.',
     })
     expect(modulePackage.launchReadyContract.command).toEqual(runtimeManifest.launchReadyContract.command)
-    expect(modulePackage.launchReadyContract.blockedBy).toContain('source-layout-runtime-requires-install-root-dependency-materialization')
-    expect(modulePackage.standaloneBlockers.standaloneReady).toBe(false)
-    expect(modulePackage.standaloneBlockers.blockers.find((blocker) => blocker.id === 'bun-workspace-dependencies-not-packaged')?.evidence)
-      .toContain('workspaceDependencies: @synsci/plugin, @synsci/ui')
+    expect(modulePackage.launchReadyContract.blockedBy).toEqual([])
+    expect(modulePackage.standaloneBlockers.standaloneReady).toBe(true)
+    expect(modulePackage.standaloneBlockers.blockers).toEqual([])
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.dependencyMaterialization).toEqual(dependencyMaterializationReport)
   })
@@ -471,8 +479,8 @@ describe('OpenScience host app package builder', () => {
       usesReportedUrl: true,
     })
     expect(output.runtimeManifest.launchReadyContract).toMatchObject({
-      launchReady: false,
-      status: 'blocked',
+      launchReady: true,
+      status: 'ready-after-install-materialization',
       installRoot: '.',
       cwd: '.',
       adapterType: 'openscience-cli',
@@ -480,22 +488,10 @@ describe('OpenScience host app package builder', () => {
       healthUrlTemplate: '${reportedUrl}/global/health',
     })
     expect(output.runtimeManifest.launchReadyContract.command).toEqual(output.runtimeManifest.runtime.command)
-    expect(output.runtimeManifest.launchReadyContract.blockedBy).toEqual([
-      'bun-workspace-dependencies-not-packaged',
-      'source-layout-runtime-requires-install-root-dependency-materialization',
-    ])
-    expect(output.runtimeManifest.launchReadyContract.requiredBeforeStart.join('\n')).toContain('installed OpenScience root')
-    expect(output.runtimeManifest.standaloneBlockers.standaloneReady).toBe(false)
-    expect(output.runtimeManifest.standaloneBlockers.blockers.map((blocker) => blocker.id)).toEqual([
-      'bun-workspace-dependencies-not-packaged',
-      'runtime-manager-standalone-gate',
-    ])
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.severity).toBe('blocking')
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('workspaceDependencies: @synsci/plugin, @synsci/ui')
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('materializedWorkspacePackages: @synsci/docs=>frontend/docs, @synsci/ui=>frontend/ui, @synsci/workspace=>frontend/workspace, @synsci/launcher=>tooling/launcher, @synsci/plugin=>tooling/plugin, @synsci/sdk=>tooling/sdk, @synsci/util=>tooling/util')
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('missingWorkspacePackages: (none)')
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.evidence).toContain('externalDependencies: @synsci/plugin, hono, solid-js')
-    expect(output.runtimeManifest.standaloneBlockers.blockers[0]?.requiredBeforeStandalone.join('\n')).toContain('installed root')
+    expect(output.runtimeManifest.launchReadyContract.blockedBy).toEqual([])
+    expect(output.runtimeManifest.launchReadyContract.requiredBeforeStart.join('\n')).toContain('Proma Host installer')
+    expect(output.runtimeManifest.standaloneBlockers.standaloneReady).toBe(true)
+    expect(output.runtimeManifest.standaloneBlockers.blockers).toEqual([])
     expect(output.runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
       'adapter',
       'server',
@@ -507,7 +503,7 @@ describe('OpenScience host app package builder', () => {
     expect(output.runtimeManifest.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
       .toContain('frontend/workspace/dist/index.html')
     expect(output.runtimeManifest.requiredArtifacts).toContain('backend/cli/skills')
-    expect(output.runtimeManifest.unresolvedDependencies.externalBunWorkspaceRequired).toBe(true)
+    expect(output.runtimeManifest.unresolvedDependencies.externalBunWorkspaceRequired).toBe(false)
     expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@synsci/plugin')
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('hono')
     expect(output.runtimeManifest.packageInputs.materializedWorkspaceDirectories).toEqual([
@@ -544,12 +540,12 @@ describe('OpenScience host app package builder', () => {
       '--offline',
     ])
     expect(output.runtimeManifestSummary).toMatchObject({
-      dependencyMode: 'external-bun-workspace-required',
-      standalone: false,
-      launchReady: false,
+      dependencyMode: 'install-root-bun-offline-materialized',
+      standalone: true,
+      launchReady: true,
       materializedWorkspacePackageCount: 7,
       missingWorkspacePackageCount: 0,
-      standaloneBlockerCount: 2,
+      standaloneBlockerCount: 0,
       requiredArtifactGroupCount: 4,
       reportedUrlSource: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',

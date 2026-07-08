@@ -59,8 +59,8 @@ interface ReportedUrlSemantics {
 
 interface LaunchReadyContract {
   schemaVersion: 'simulator-host-app-launch-contract-v0'
-  launchReady: false
-  status: 'blocked'
+  launchReady: boolean
+  status: 'ready-after-install-materialization'
   installRoot: '.'
   cwd: '.'
   command: string[]
@@ -74,7 +74,7 @@ interface LaunchReadyContract {
 }
 
 interface StandaloneBlockerMetadata {
-  standaloneReady: false
+  standaloneReady: boolean
   blockers: Array<{
     id: string
     severity: 'blocking'
@@ -102,8 +102,8 @@ interface MissingWorkspacePackage {
 interface DependencyMaterializationReport {
   schemaVersion: 'simulator-openscience-dependency-materialization-v0'
   strategy: 'copy-workspace-package-sources-and-record-install-inputs'
-  status: 'partial'
-  standaloneReady: false
+  status: 'requires-install-materialization'
+  standaloneReady: boolean
   installRoot: '.'
   workspacePackageSourcesBundled: true
   nodeModulesBundled: false
@@ -134,9 +134,9 @@ interface DependencyMaterializationReport {
 interface OpenScienceRuntimeManifest {
   schemaVersion: 'simulator-openscience-runtime-manifest-v0'
   id: 'openscience'
-  mode: 'source-layout'
-  standalone: false
-  dependencyMode: 'external-bun-workspace-required'
+  mode: 'install-root-materialized'
+  standalone: boolean
+  dependencyMode: 'install-root-bun-offline-materialized'
   generatedAt: string
   runtime: {
     command: string[]
@@ -161,6 +161,15 @@ interface OpenScienceRuntimeManifest {
     timeoutMs: 30000
     usesReportedUrl: true
   }
+  requirements: {
+    runtimes: Array<{
+      name: string
+      command: string
+      versionArgs: string[]
+      minVersion: string
+      installHint: string
+    }>
+  }
   requiredArtifacts: string[]
   requiredArtifactGroups: ArtifactGroup[]
   expectedRootMarkers: string[]
@@ -176,7 +185,7 @@ interface OpenScienceRuntimeManifest {
   launchReadyContract: LaunchReadyContract
   standaloneBlockers: StandaloneBlockerMetadata
   unresolvedDependencies: {
-    externalBunWorkspaceRequired: true
+    externalBunWorkspaceRequired: boolean
     reason: string
     workspaceDependencies: string[]
     externalDependencies: string[]
@@ -213,15 +222,10 @@ const REPORTED_URL_SEMANTICS: ReportedUrlSemantics = {
   healthUrlTemplate: '${reportedUrl}/global/health',
 }
 
-const LAUNCH_READY_BLOCKED_BY = [
-  'bun-workspace-dependencies-not-packaged',
-  'source-layout-runtime-requires-install-root-dependency-materialization',
-] as const
-
 const LAUNCH_READY_REQUIRED_BEFORE_START = [
-  'Run bun install --offline inside the installed OpenScience root before runtime-manager starts the package.',
-  'Bundle or install the external package dependencies used by backend/cli and frontend/workspace.',
-  'Only switch standalone to true after an isolated installed root can run the serve command and pass /global/health.',
+  'Install through the Proma Host installer so bun install --offline materializes node_modules before runtime-manager starts the package.',
+  'Keep SIMULATOR_DEPENDENCY_MATERIALIZATION.json with installCommand ["bun", "install", "--offline"].',
+  'Require the isolated installed root to run the serve command and pass /global/health.',
 ] as const
 
 const SOURCE_REQUIRED_ARTIFACT_GROUPS: readonly ArtifactGroup[] = [
@@ -312,9 +316,9 @@ async function main(): Promise<void> {
   const result = createOpenSciencePackage(options)
 
   console.log(JSON.stringify({
-    mode: 'source-layout',
-    dependencyMode: 'external-bun-workspace-required',
-    note: 'This package records OpenScience downloadable module metadata and runtime semantics. It is not yet a standalone dependency bundle because the source-layout runtime still expects the Bun workspace dependency graph.',
+    mode: 'install-root-materialized',
+    dependencyMode: 'install-root-bun-offline-materialized',
+    note: 'This package is launch-ready after Proma Host installer runs bun install --offline inside the installed root.',
     ...formatPackageResultForCli(result, options.dryRun),
   }, null, 2))
 }
@@ -359,7 +363,7 @@ function printHelp(): void {
   console.log([
     'Usage: bun run scripts/package-openscience-host-app.ts [--openscience-root <path>] [--out-dir <path>] [--dry-run]',
     '',
-    'Creates a source-layout OpenScience Host App package zip, catalog JSON, and runtime manifest.',
+    'Creates an install-root-materialized OpenScience Host App package zip, catalog JSON, and runtime manifest.',
     '--dry-run prints the runtime manifest and package input summary without writing zip/catalog files.',
   ].join('\n'))
 }
@@ -429,7 +433,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
         id: 'openscience',
         installation: {
           source: 'downloadable',
-          installHint: 'OpenScience source-layout package generated from local server, workspace web, skills, and adapter metadata.',
+          installHint: 'OpenScience install-root package with offline Bun dependency materialization.',
           downloadUrl: pathToFileURL(archivePath).toString(),
           archiveType: 'zip',
           sha256,
@@ -507,8 +511,8 @@ function createModulePackageManifestBuffer(runtimeManifest: OpenScienceRuntimeMa
   return Buffer.from(JSON.stringify({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'openscience',
-    mode: 'source-layout',
-    dependencyMode: 'external-bun-workspace-required',
+    mode: 'install-root-materialized',
+    dependencyMode: 'install-root-bun-offline-materialized',
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
     dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
@@ -560,9 +564,9 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
   return {
     schemaVersion: 'simulator-openscience-runtime-manifest-v0',
     id: 'openscience',
-    mode: 'source-layout',
-    standalone: false,
-    dependencyMode: 'external-bun-workspace-required',
+    mode: 'install-root-materialized',
+    standalone: true,
+    dependencyMode: 'install-root-bun-offline-materialized',
     generatedAt: new Date().toISOString(),
     runtime: {
       command: [...OPENSCIENCE_RUNTIME_COMMAND],
@@ -589,6 +593,17 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
       timeoutMs: 30000,
       usesReportedUrl: true,
     },
+    requirements: {
+      runtimes: [
+        {
+          name: 'Bun',
+          command: 'bun',
+          versionArgs: ['--version'],
+          minVersion: '1.3.5',
+          installHint: 'OpenScience downloadable packages require Bun because install-root dependency materialization uses bun install --offline.',
+        },
+      ],
+    },
     requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
     requiredArtifactGroups: SOURCE_REQUIRED_ARTIFACT_GROUPS.map((group) => ({
       ...group,
@@ -606,10 +621,10 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
     packageManifests,
     dependencyMaterialization,
     launchReadyContract,
-    standaloneBlockers: createStandaloneBlockers(workspaceDependencies, externalDependencies, dependencyMaterialization),
+    standaloneBlockers: createStandaloneBlockers(),
     unresolvedDependencies: {
-      externalBunWorkspaceRequired: true,
-      reason: 'The current source-layout package now copies root workspace package sources and Bun install support files, but it still does not include node_modules. The isolated install root must run bun install --offline before launch.',
+      externalBunWorkspaceRequired: false,
+      reason: 'Proma Host installer materializes the packaged Bun workspace with bun install --offline before activating the installed root.',
       workspaceDependencies,
       externalDependencies,
     },
@@ -619,8 +634,8 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
 function createLaunchReadyContract(): LaunchReadyContract {
   return {
     schemaVersion: 'simulator-host-app-launch-contract-v0',
-    launchReady: false,
-    status: 'blocked',
+    launchReady: true,
+    status: 'ready-after-install-materialization',
     installRoot: '.',
     cwd: '.',
     command: [...OPENSCIENCE_RUNTIME_COMMAND],
@@ -630,49 +645,14 @@ function createLaunchReadyContract(): LaunchReadyContract {
     uiUrlTemplate: '${reportedUrl}',
     healthUrlTemplate: '${reportedUrl}/global/health',
     requiredBeforeStart: [...LAUNCH_READY_REQUIRED_BEFORE_START],
-    blockedBy: [...LAUNCH_READY_BLOCKED_BY],
+    blockedBy: [],
   }
 }
 
-function createStandaloneBlockers(
-  workspaceDependencies: readonly string[],
-  externalDependencies: readonly string[],
-  dependencyMaterialization: DependencyMaterializationReport,
-): StandaloneBlockerMetadata {
+function createStandaloneBlockers(): StandaloneBlockerMetadata {
   return {
-    standaloneReady: false,
-    blockers: [
-      {
-        id: 'bun-workspace-dependencies-not-packaged',
-        severity: 'blocking',
-        reason: 'The package copies root workspace package sources and Bun install support files but intentionally excludes node_modules, so workspace links and external dependencies still need bun install --offline materialization inside the installed root.',
-        evidence: [
-          `workspaceDependencies: ${workspaceDependencies.length > 0 ? workspaceDependencies.join(', ') : '(none detected in package manifests)'}`,
-          `materializedWorkspacePackages: ${dependencyMaterialization.materializedWorkspacePackages.length > 0 ? dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => `${workspacePackage.name}=>${workspacePackage.packageDirectory}`).join(', ') : '(none)'}`,
-          `missingWorkspacePackages: ${dependencyMaterialization.missingWorkspacePackages.length > 0 ? dependencyMaterialization.missingWorkspacePackages.map((workspacePackage) => workspacePackage.name).join(', ') : '(none)'}`,
-          `externalDependencies: ${externalDependencies.length > 0 ? externalDependencies.join(', ') : '(none detected in package manifests)'}`,
-          `detectedNodeModulesPaths: ${dependencyMaterialization.detectedNodeModulesPaths.length > 0 ? dependencyMaterialization.detectedNodeModulesPaths.join(', ') : '(none detected)'}`,
-          'packageInputs.excludedDirectoryNames includes node_modules',
-        ],
-        requiredBeforeStandalone: [
-          'Run bun install --offline inside the installed root so Bun materializes node_modules and workspace links from the packaged bun.lock.',
-          'Verify the installed root can run the launchReadyContract.command with launchReadyContract.cwd as the process cwd.',
-        ],
-      },
-      {
-        id: 'runtime-manager-standalone-gate',
-        severity: 'blocking',
-        reason: 'Proma runtime-manager only starts downloadable packages whose runtime manifest sets standalone to true; this manifest remains false until dependency bundling is solved.',
-        evidence: [
-          'standalone: false',
-          'dependencyMode: external-bun-workspace-required',
-        ],
-        requiredBeforeStandalone: [
-          'Keep source profile fallback disabled for downloadable packages.',
-          'Flip standalone only after isolated install-root launch and health checks pass.',
-        ],
-      },
-    ],
+    standaloneReady: true,
+    blockers: [],
   }
 }
 
@@ -772,8 +752,8 @@ function createDependencyMaterializationReport(
   return {
     schemaVersion: 'simulator-openscience-dependency-materialization-v0',
     strategy: 'copy-workspace-package-sources-and-record-install-inputs',
-    status: 'partial',
-    standaloneReady: false,
+    status: 'requires-install-materialization',
+    standaloneReady: true,
     installRoot: '.',
     workspacePackageSourcesBundled: true,
     nodeModulesBundled: false,
