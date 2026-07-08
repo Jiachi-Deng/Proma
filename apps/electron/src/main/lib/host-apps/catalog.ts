@@ -9,10 +9,12 @@ import type {
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
+  HostAppReleaseChannel,
 } from '@proma/shared'
 
 const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
 const INSTALL_SOURCES = new Set<HostAppInstallSource>(['bundled-source', 'downloadable', 'external'])
+const RELEASE_CHANNELS = new Set<HostAppReleaseChannel>(['stable', 'beta', 'canary'])
 
 export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
@@ -167,6 +169,7 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
   return {
     source: value.source as HostAppInstallSource,
     version: optionalString(value.version, 'version'),
+    channel: optionalReleaseChannel(value.channel, 'channel'),
     installHint: optionalString(value.installHint, 'installHint'),
     downloadUrl: optionalString(value.downloadUrl, 'downloadUrl'),
     fallbackUrl: optionalString(value.fallbackUrl, 'fallbackUrl'),
@@ -183,6 +186,14 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
     runtimeDependencies: optionalPackageDependencies(value.runtimeDependencies, 'runtimeDependencies'),
     resourceDependencies: optionalPackageDependencies(value.resourceDependencies, 'resourceDependencies'),
   }
+}
+
+function optionalReleaseChannel(value: unknown, field: string): HostAppReleaseChannel | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'string' || !RELEASE_CHANNELS.has(value as HostAppReleaseChannel)) {
+    throw new Error(`模块 catalog ${field} 必须是 stable、beta 或 canary`)
+  }
+  return value as HostAppReleaseChannel
 }
 
 function optionalString(value: unknown, field: string): string | undefined {

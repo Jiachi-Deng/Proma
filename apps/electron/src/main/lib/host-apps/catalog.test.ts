@@ -25,6 +25,7 @@ describe('host app module catalog', () => {
     const catalogPath = path.join(root, 'host-app-catalog.json')
     const catalog = createCatalog('file:///tmp/open-design.zip', {
       version: '1.2.3',
+      channel: 'beta',
       packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
       runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
       dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
@@ -50,6 +51,7 @@ describe('host app module catalog', () => {
     expect(loaded?.schemaVersion).toBe('host-app-module-catalog-v0')
     expect(loaded?.packages[0]?.id).toBe('open-design')
     expect(loaded?.packages[0]?.installation.version).toBe('1.2.3')
+    expect(loaded?.packages[0]?.installation.channel).toBe('beta')
     expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/open-design.zip')
     expect(loaded?.packages[0]?.installation.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
     expect(loaded?.packages[0]?.installation.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
@@ -76,6 +78,19 @@ describe('host app module catalog', () => {
     const loaded = loadHostAppModuleCatalog(catalogPath, { expectedSha256: `sha256:${expectedSha256}` })
 
     expect(loaded?.packages[0]?.id).toBe('open-design')
+  })
+
+  test('Given catalog with unsupported release channel When load catalog Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalog = createCatalog('file:///tmp/open-design.zip', {
+      channel: 'nightly' as NonNullable<HostAppManifest['installation']>['channel'],
+    })
+    writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath)
+
+    expect(loaded).toBeNull()
   })
 
   test('Given catalog expected sha256 When hash mismatches Then rejects catalog', () => {
@@ -249,6 +264,7 @@ describe('host app module catalog', () => {
     const downloadUrl = pathToFileURL(archivePath).toString()
     const catalog = createCatalog(downloadUrl, {
       version: '2.0.0',
+      channel: 'stable',
       sha256: sha256File(archivePath),
       sizeBytes: readFileSync(archivePath).byteLength,
     })
@@ -263,6 +279,8 @@ describe('host app module catalog', () => {
     expect(app?.installation?.state).toBe('not-installed')
     expect(app?.installation?.source).toBe('downloadable')
     expect(app?.manifest?.installation?.version).toBe('2.0.0')
+    expect(app?.manifest?.installation?.channel).toBe('stable')
+    expect(app?.installation?.catalogChannel).toBe('stable')
     expect(app?.manifest?.installation?.downloadUrl).toBe(downloadUrl)
     expect(app?.manifest?.installation?.sha256).toBe(sha256File(archivePath))
   })
@@ -303,6 +321,7 @@ describe('host app module catalog', () => {
     })
     const catalog = createCatalog(pathToFileURL(archivePath).toString(), {
       version: '1.0.0',
+      channel: 'stable',
       expectedRootMarkers: ['package.json'],
     })
     const manager = new HostAppRuntimeManager({
@@ -320,6 +339,7 @@ describe('host app module catalog', () => {
     expect(result.ok).toBe(true)
     expect(result.app?.installation?.state).toBe('available')
     expect(result.app?.installation?.catalogVersion).toBe('1.0.0')
+    expect(result.app?.installation?.catalogChannel).toBe('stable')
     expect(result.app?.installation?.installedVersion).toBe('1.0.0')
     expect(result.app?.installation?.updateAvailable).toBe(false)
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)

@@ -57,6 +57,8 @@ export type HostAppHealthCheckType = 'none' | 'http' | 'reported-url'
 
 export type HostAppInstallSource = 'bundled-source' | 'downloadable' | 'external'
 
+export type HostAppReleaseChannel = 'stable' | 'beta' | 'canary'
+
 export type HostAppInstallationState = 'available' | 'not-installed' | 'invalid'
 
 export type HostAppInstallationAction = 'download' | 'repair'
@@ -136,6 +138,7 @@ export interface HostAppRequirementsManifest {
 export interface HostAppInstallationManifest {
   source: HostAppInstallSource
   version?: string
+  channel?: HostAppReleaseChannel
   installHint?: string
   downloadUrl?: string
   fallbackUrl?: string
@@ -196,6 +199,7 @@ export interface HostAppInstallationInfo {
   message?: string
   action?: HostAppInstallationAction
   catalogVersion?: string
+  catalogChannel?: HostAppReleaseChannel
   installedVersion?: string
   installedSha256?: string
   installedAt?: string
