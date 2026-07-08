@@ -230,6 +230,56 @@ describe('host app installer', () => {
     expect(manager.list()[0]?.installation?.state).toBe('available')
   })
 
+  test('Given runtime manager with available module When install is not forced Then it does not replace files', async () => {
+    const root = makeTempRoot()
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"stable-open-design"}', 'utf-8')
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"new-open-design"}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString())
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [manifest],
+    })
+
+    expect(manager.list()[0]?.installation?.state).toBe('available')
+
+    const result = await manager.install('open-design')
+
+    expect(result.ok).toBe(true)
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('stable-open-design')
+  })
+
+  test('Given runtime manager with available module When force install succeeds Then it replaces files', async () => {
+    const root = makeTempRoot()
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"stable-open-design"}', 'utf-8')
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"new-open-design"}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json'],
+    })
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [manifest],
+    })
+
+    const result = await manager.install('open-design', { force: true })
+
+    expect(result.ok).toBe(true)
+    expect(result.app?.installation?.state).toBe('available')
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('new-open-design')
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
+
   test('Given runtime manager install is cancelled When cancel install Then install resolves as cancelled', async () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {

@@ -583,6 +583,30 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(state?.status).toBe('stopped')
     expect(state?.lastError?.code).not.toBe('HOST_APP_PROCESS_EXITED')
   })
+
+  test('Given module is running When force install is requested Then update requires stopping first', async () => {
+    const root = makeTempRoot()
+    mkdirSync(path.join(root, 'vendor', 'openscience'), { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'openscience', 'package.json'), '{"name":"openscience"}', 'utf-8')
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createLongRunningNativeManifest()],
+    })
+
+    const start = await manager.start('openscience')
+    expect(start.ok).toBe(true)
+
+    const install = await manager.install('openscience', { force: true })
+
+    expect(install.ok).toBe(false)
+    expect(install.error?.code).toBe('HOST_APP_UPDATE_REQUIRES_STOP')
+    expect(manager.get('openscience')?.status).toBe('running')
+
+    const stop = await manager.stop('openscience')
+    expect(stop.ok).toBe(true)
+  })
 })
 
 function makeTempRoot(): string {

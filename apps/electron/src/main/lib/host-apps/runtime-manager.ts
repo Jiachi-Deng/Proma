@@ -38,6 +38,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
 
 export interface HostAppInstallOptions {
   onProgress?: (payload: HostAppInstallProgressPayload) => void
+  force?: boolean
 }
 
 export class HostAppRuntimeManager {
@@ -256,7 +257,17 @@ export class HostAppRuntimeManager {
   async install(id: HostAppId, options: HostAppInstallOptions = {}): Promise<HostAppActionResult> {
     const current = this.get(id)
     if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
-    if (current.installation?.state === 'available') return { ok: true, app: current }
+    if (current.installation?.state === 'available' && !options.force) return { ok: true, app: current }
+    if (options.force && isRuntimeManagedStatus(current.status)) {
+      return {
+        ok: false,
+        app: current,
+        error: {
+          code: 'HOST_APP_UPDATE_REQUIRES_STOP',
+          message: `模块运行中，更新前请先停止: ${current.manifest?.name ?? id}`,
+        },
+      }
+    }
     if (this.installControllers.has(id)) {
       return {
         ok: false,
