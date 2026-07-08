@@ -492,6 +492,39 @@ async function startOpenScienceFromUi(
   if (health.ok !== true || health.body?.healthy !== true) {
     throw new Error(`OpenScience health check failed: ${JSON.stringify(health)} state=${JSON.stringify(runningState)}`)
   }
+
+  setStep('openscience-renderer-web')
+  const web = await evaluate(`window.electronAPI.listHostApps().then(async (result) => {
+    const app = result.apps.find((item) => item.id === 'openscience')
+    const url = app?.runtime?.webUrl || app?.runtime?.url
+    if (!url) return { ok: false, reason: 'missing-url', app }
+    try {
+      const response = await fetch(url)
+      const text = await response.text()
+      return {
+        ok: response.ok && !text.includes('Forbidden origin'),
+        status: response.status,
+        url,
+        text: text.slice(0, 160),
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  })`, true) as {
+    ok?: boolean
+    status?: number
+    url?: string
+    text?: string
+    error?: string
+    reason?: string
+  }
+  if (web.ok !== true) {
+    throw new Error(`OpenScience renderer web check failed: ${JSON.stringify(web)} state=${JSON.stringify(runningState)}`)
+  }
   if (leaveRunning) return
 
   setStep('stop-openscience')

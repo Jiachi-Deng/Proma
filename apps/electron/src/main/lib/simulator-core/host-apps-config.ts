@@ -20,7 +20,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     }),
     allowedWorkspaceRoots: ['vendor'],
     hostStateDir,
-    promaOrigin: 'http://127.0.0.1',
+    promaOrigin: resolvePromaOrigin(),
     runtimePathPrefixes: {
       'open-design': resolveOpenDesignRuntimePathPrefixes(),
     },
@@ -46,6 +46,10 @@ export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCata
 
 export function resolveSimulatorHostStateDir(): string {
   return process.env.PROMA_HOST_STATE_DIR ?? path.join(os.homedir(), '.proma', 'simulator-host')
+}
+
+function resolvePromaOrigin(): string {
+  return process.env.PROMA_HOST_APP_PROMA_ORIGIN ?? 'http://localhost:5173'
 }
 
 function resolveInitialHostAppCatalogPath(hostStateDir: string): string | undefined {

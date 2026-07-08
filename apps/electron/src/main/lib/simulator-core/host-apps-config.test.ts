@@ -19,6 +19,7 @@ const hostAppConfigEnvKeys = [
   'PROMA_OPEN_DESIGN_NODE24_PATH',
   'PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES',
   'PROMA_SIMULATOR_ROOT',
+  'PROMA_HOST_APP_PROMA_ORIGIN',
 ] as const
 
 type HostAppConfigEnvKey = typeof hostAppConfigEnvKeys[number]
@@ -74,6 +75,16 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
     }
+  })
+
+  test('Given no origin override When creating runtime options Then uses the dev renderer origin', () => {
+    expect(createSimulatorHostAppRuntimeOptions().promaOrigin).toBe('http://localhost:5173')
+  })
+
+  test('Given origin override When creating runtime options Then uses the override', () => {
+    process.env.PROMA_HOST_APP_PROMA_ORIGIN = 'http://localhost:7777'
+
+    expect(createSimulatorHostAppRuntimeOptions().promaOrigin).toBe('http://localhost:7777')
   })
 })
 
