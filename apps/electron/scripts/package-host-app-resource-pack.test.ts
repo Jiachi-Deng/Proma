@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
 import { resolveResourcePackDependencies } from '../src/main/lib/host-apps/resource-packs'
 
@@ -49,6 +50,19 @@ describe('Host app resource pack package builder', () => {
       sizeBytes: number
       fileCount: number
       uncompressedBytes: number
+      dependency: {
+        id: string
+        name?: string
+        version: string
+        required: true
+        delivery: 'resource-pack'
+        downloadUrl: string
+        archiveType: 'zip'
+        sha256: string
+        sizeBytes: number
+        resourceDirectoryName: string
+        manifestFileName: 'RESOURCE_PACK_MANIFEST.json'
+      }
     }
     expect(output).toMatchObject({
       id: 'open-design-resources',
@@ -62,6 +76,19 @@ describe('Host app resource pack package builder', () => {
     expect(output.sha256).toBe(sha256File(output.archivePath))
     expect(output.sizeBytes).toBeGreaterThan(0)
     expect(output.uncompressedBytes).toBeGreaterThan(0)
+    expect(output.dependency).toEqual({
+      id: 'open-design-resources',
+      name: 'OpenDesign resources',
+      version: '1.2.0',
+      required: true,
+      delivery: 'resource-pack',
+      downloadUrl: pathToFileURL(output.archivePath).href,
+      archiveType: 'zip',
+      sha256: output.sha256,
+      sizeBytes: output.sizeBytes,
+      resourceDirectoryName: 'open-design-resources',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+    })
 
     const manifest = JSON.parse(readFileSync(output.manifestPath, 'utf-8')) as {
       schemaVersion: string

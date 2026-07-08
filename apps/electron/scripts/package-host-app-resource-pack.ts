@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
 
 interface CliOptions {
@@ -35,6 +36,21 @@ interface ResourcePackResult {
   sizeBytes: number
   fileCount: number
   uncompressedBytes: number
+  dependency: ResourcePackDependencyMetadata
+}
+
+interface ResourcePackDependencyMetadata {
+  id: string
+  name?: string
+  version: string
+  required: true
+  delivery: 'resource-pack'
+  downloadUrl: string
+  archiveType: 'zip'
+  sha256: string
+  sizeBytes: number
+  resourceDirectoryName: string
+  manifestFileName: 'RESOURCE_PACK_MANIFEST.json'
 }
 
 interface ResourcePackFile {
@@ -55,6 +71,7 @@ export function createResourcePack(options: CliOptions): ResourcePackResult {
   const version = normalizeRequiredOption(options.version, 'version')
   const sourceDir = path.resolve(options.sourceDir)
   const outDir = path.resolve(options.outDir)
+  const name = options.name?.trim() || undefined
   const resourceDirectoryName = options.resourceDirectoryName?.trim() || id
   const archiveName = options.archiveName?.trim() || `${resourceDirectoryName}.zip`
 
@@ -84,7 +101,7 @@ export function createResourcePack(options: CliOptions): ResourcePackResult {
   const manifest = omitUndefinedValues({
     schemaVersion: 'host-app-resource-pack-v0',
     id,
-    name: options.name?.trim() || undefined,
+    name,
     version,
     createdAt: new Date().toISOString(),
     fileCount: sourceFiles.length,
@@ -100,6 +117,9 @@ export function createResourcePack(options: CliOptions): ResourcePackResult {
   mkdirSync(path.dirname(archivePath), { recursive: true })
   zip.writeZip(archivePath)
 
+  const sha256 = sha256File(archivePath)
+  const sizeBytes = statSync(archivePath).size
+
   return {
     id,
     version,
@@ -107,10 +127,23 @@ export function createResourcePack(options: CliOptions): ResourcePackResult {
     resourceRoot,
     manifestPath,
     archivePath,
-    sha256: sha256File(archivePath),
-    sizeBytes: statSync(archivePath).size,
+    sha256,
+    sizeBytes,
     fileCount: packagedFiles.length,
     uncompressedBytes: packagedFiles.reduce((total, file) => total + file.bytes, 0),
+    dependency: {
+      id,
+      ...(name ? { name } : {}),
+      version,
+      required: true,
+      delivery: 'resource-pack',
+      downloadUrl: pathToFileURL(archivePath).href,
+      archiveType: 'zip',
+      sha256,
+      sizeBytes,
+      resourceDirectoryName,
+      manifestFileName: RESOURCE_PACK_MANIFEST_FILE,
+    },
   }
 }
 
