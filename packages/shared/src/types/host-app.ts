@@ -194,6 +194,7 @@ export interface HostAppInstallationInfo {
   path?: string
   message?: string
   action?: HostAppInstallationAction
+  rollbackAvailable?: boolean
 }
 
 export interface HostAppRuntimeInfo {

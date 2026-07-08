@@ -179,6 +179,10 @@ export async function rollbackHostAppPackage(
   }
 }
 
+export function hasHostAppRollbackBackup(hostStateDir: string, appId: string): boolean {
+  return resolveLatestLastKnownGoodInstallBackup(hostStateDir, appId) != null
+}
+
 function retainLastKnownGoodInstallBackup(options: {
   appId: string
   backupPath: string

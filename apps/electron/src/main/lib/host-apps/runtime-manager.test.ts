@@ -627,11 +627,13 @@ describe('HostAppRuntimeManager lifecycle', () => {
     })
 
     expect(manager.get('open-design')?.installation?.state).toBe('available')
+    expect(manager.get('open-design')?.installation?.rollbackAvailable).toBe(true)
 
     const rollback = await manager.rollback('open-design')
 
     expect(rollback.ok).toBe(true)
     expect(rollback.app?.installation?.state).toBe('available')
+    expect(rollback.app?.installation?.rollbackAvailable).toBe(false)
     expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('v2-open-design')
     expect(readFileSync(path.join(installedRoot, 'version.txt'), 'utf-8')).toBe('v2')
     expect(existsSync(backupRoot)).toBe(false)

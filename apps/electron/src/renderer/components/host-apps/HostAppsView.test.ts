@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  canRollbackHostApp,
   canUpdateHostApp,
   HOST_APP_IFRAME_REFERRER_POLICY,
   HOST_APP_IFRAME_SANDBOX,
@@ -50,6 +51,53 @@ describe('Host App update affordance', () => {
       status: 'active',
       kind: 'host',
       installation: { state: 'available', source: 'bundled-source' },
+    }))).toBe(false)
+  })
+})
+
+describe('Host App rollback affordance', () => {
+  test('given downloadable module is available, stopped, and has rollback backup when checking rollback affordance then it can rollback', () => {
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable', rollbackAvailable: true },
+    }))).toBe(true)
+  })
+
+  test('given downloadable module has no rollback backup when checking rollback affordance then it cannot rollback', () => {
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable', rollbackAvailable: false },
+    }))).toBe(false)
+
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable' },
+    }))).toBe(false)
+  })
+
+  test('given downloadable module is running or active when checking rollback affordance then it must stop first', () => {
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'running',
+      installation: { state: 'available', source: 'downloadable', rollbackAvailable: true },
+    }))).toBe(false)
+
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'open-design',
+      status: 'active',
+      installation: { state: 'available', source: 'downloadable', rollbackAvailable: true },
+    }))).toBe(false)
+  })
+
+  test('given built-in Proma module when checking rollback affordance then it cannot rollback through module installer', () => {
+    expect(canRollbackHostApp(createHostAppState({
+      id: 'proma',
+      status: 'active',
+      kind: 'host',
+      installation: { state: 'available', source: 'bundled-source', rollbackAvailable: true },
     }))).toBe(false)
   })
 })

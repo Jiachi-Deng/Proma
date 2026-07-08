@@ -66,6 +66,7 @@ export const HOST_APP_IFRAME_REFERRER_POLICY = 'no-referrer'
 type ElectronApiWithHostAppInstaller = typeof window.electronAPI & {
   installHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
   updateHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
+  rollbackHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
   cancelHostAppInstall?: (id: HostAppId) => Promise<boolean>
   onHostAppInstallProgress?: (callback: (payload: HostAppInstallProgressPayload) => void) => () => void
   onHostAppCatalogUpdated?: (callback: (event: HostAppCatalogUpdatedPayload) => void) => () => void
@@ -308,6 +309,54 @@ export function HostAppsView(): React.ReactElement {
     await handlePackageOperation(appId, 'update')
   }, [handlePackageOperation])
 
+  const handleRollback = React.useCallback(async (appId: HostAppId) => {
+    const rollbackHostApp = getRollbackHostAppApi()
+    if (!rollbackHostApp) {
+      const errorInfo: HostAppErrorInfo = {
+        code: 'HOST_APP_ROLLBACK_API_MISSING',
+        message: '回滚接口尚未接入',
+        details: '需要 main/preload 暴露 window.electronAPI.rollbackHostApp(id)。',
+      }
+      toast.error(errorInfo.message, { description: errorInfo.details })
+      setApps((prev) => setHostAppError(prev, appId, errorInfo))
+      return
+    }
+
+    setBusyId(appId)
+    try {
+      const result = await rollbackHostApp(appId)
+      if (!result.ok) {
+        const errorInfo = result.error ?? {
+          code: 'HOST_APP_ROLLBACK_FAILED',
+          message: '回滚失败',
+        }
+        toast.error(errorInfo.message, { description: errorInfo.details })
+        if (result.app) {
+          setApps((prev) => upsertHostApp(prev, result.app!))
+        } else {
+          setApps((prev) => setHostAppError(prev, appId, errorInfo))
+        }
+        return
+      }
+
+      if (result.app) {
+        setApps((prev) => upsertHostApp(prev, result.app!))
+        setSelectedId(result.app.id)
+        setStageAppId(null)
+      } else {
+        await refresh()
+      }
+      toast.success('已回滚')
+    } catch (err) {
+      const errorInfo = toHostAppError('HOST_APP_ROLLBACK_FAILED', '回滚失败', err)
+      toast.error(errorInfo.message, { description: errorInfo.details })
+      setApps((prev) => setHostAppError(prev, appId, errorInfo))
+    } finally {
+      setBusyId(null)
+      await refresh()
+    }
+  }, [refresh, setStageAppId])
+
   const handleCancelInstall = React.useCallback(async (appId: HostAppId) => {
     const cancelHostAppInstall = getCancelHostAppInstallApi()
     if (!cancelHostAppInstall) {
@@ -424,6 +473,7 @@ export function HostAppsView(): React.ReactElement {
                       onStop={() => void handleStop(app.id)}
                       onInstall={() => void handleInstall(app.id)}
                       onUpdate={() => void handleUpdate(app.id)}
+                      onRollback={() => void handleRollback(app.id)}
                       onCancelInstall={() => void handleCancelInstall(app.id)}
                     />
                   )
@@ -439,6 +489,7 @@ export function HostAppsView(): React.ReactElement {
                   onStart={() => void handleStart(selectedApp.id)}
                   onInstall={() => void handleInstall(selectedApp.id)}
                   onUpdate={() => void handleUpdate(selectedApp.id)}
+                  onRollback={() => void handleRollback(selectedApp.id)}
                   onCancelInstall={() => void handleCancelInstall(selectedApp.id)}
                   onOpenExternal={selectedUrl ? () => handleOpenExternal(selectedUrl) : undefined}
                   busy={
@@ -538,6 +589,7 @@ function HostAppCard({
   onStop,
   onInstall,
   onUpdate,
+  onRollback,
   onCancelInstall,
 }: {
   app: HostAppState
@@ -550,12 +602,14 @@ function HostAppCard({
   onStop: () => void
   onInstall: () => void
   onUpdate: () => void
+  onRollback: () => void
   onCancelInstall: () => void
 }): React.ReactElement {
   const url = getHostAppUrl(app)
   const canStart = app.manifest?.kind !== 'host' && app.status !== 'missing' && app.installation?.state !== 'not-installed'
   const canInstall = canInstallHostApp(app)
   const canUpdate = canUpdateHostApp(app)
+  const canRollback = canRollbackHostApp(app)
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
 
@@ -668,6 +722,21 @@ function HostAppCard({
                   <span>{busy ? '更新中' : '更新'}</span>
                 </button>
               )}
+              {canRollback && (
+                <button
+                  type="button"
+                  data-host-app-action="rollback"
+                  disabled={busy}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onRollback()
+                  }}
+                  className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium bg-foreground/[0.06] text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
+                >
+                  {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                  <span>{busy ? '回滚中' : '回滚'}</span>
+                </button>
+              )}
             </>
           )}
         </div>
@@ -685,6 +754,7 @@ function HostAppPreview({
   onStart,
   onInstall,
   onUpdate,
+  onRollback,
   onCancelInstall,
   onOpenExternal,
 }: {
@@ -696,6 +766,7 @@ function HostAppPreview({
   onStart: () => void
   onInstall: () => void
   onUpdate: () => void
+  onRollback: () => void
   onCancelInstall: () => void
   onOpenExternal?: () => void
 }): React.ReactElement {
@@ -705,6 +776,7 @@ function HostAppPreview({
   const notInstalled = app.installation?.state === 'not-installed'
   const canInstall = canInstallHostApp(app)
   const canUpdate = canUpdateHostApp(app)
+  const canRollback = canRollbackHostApp(app)
 
   if (isNativeHost) {
     return (
@@ -768,6 +840,18 @@ function HostAppPreview({
                 >
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   <span>{busy ? '更新中' : '更新'}</span>
+                </button>
+              )}
+              {canRollback && (
+                <button
+                  type="button"
+                  data-host-app-action="rollback"
+                  disabled={busy}
+                  onClick={onRollback}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-foreground/[0.06] px-3 text-[13px] font-medium text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
+                >
+                  {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  <span>{busy ? '回滚中' : '回滚'}</span>
                 </button>
               )}
             </div>
@@ -922,6 +1006,18 @@ export function canUpdateHostApp(app: HostAppState): boolean {
   )
 }
 
+export function canRollbackHostApp(app: HostAppState): boolean {
+  return (
+    app.manifest?.kind !== 'host' &&
+    app.installation?.source === 'downloadable' &&
+    app.installation.rollbackAvailable === true &&
+    app.installation.state === 'available' &&
+    !BUSY_STATUSES.has(app.status) &&
+    app.status !== 'running' &&
+    app.status !== 'active'
+  )
+}
+
 function isHostAppInstallInProgress(progress: HostAppInstallProgressPayload | null): boolean {
   return progress != null && progress.stage !== 'complete'
 }
@@ -946,6 +1042,11 @@ function getInstallHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult
 function getUpdateHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult>) | null {
   const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
   return typeof electronAPI.updateHostApp === 'function' ? electronAPI.updateHostApp.bind(electronAPI) : null
+}
+
+function getRollbackHostAppApi(): ((id: HostAppId) => Promise<HostAppActionResult>) | null {
+  const electronAPI = window.electronAPI as ElectronApiWithHostAppInstaller
+  return typeof electronAPI.rollbackHostApp === 'function' ? electronAPI.rollbackHostApp.bind(electronAPI) : null
 }
 
 function getCancelHostAppInstallApi(): ((id: HostAppId) => Promise<boolean>) | null {
