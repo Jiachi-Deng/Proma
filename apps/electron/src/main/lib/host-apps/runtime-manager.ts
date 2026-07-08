@@ -18,6 +18,7 @@ import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoop
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
 import { checkHostAppRequirements } from './requirements'
 import { installHostAppPackage } from './installer'
+import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -110,6 +111,25 @@ export class HostAppRuntimeManager {
         error instanceof Error ? error.message : `模块启动 profile 无效: ${id}`,
       )
     }
+
+    const packageLaunch = resolveInstalledPackageLaunchManifest(manifest, {
+      workspaceRoot: this.resolveWorkspaceRoot(manifest),
+    })
+    if (!packageLaunch.ok) {
+      const failedState = this.updateState(id, {
+        ...current,
+        manifest,
+        status: 'error',
+        lastError: packageLaunch.error,
+        runtime: {
+          ...current.runtime,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return { ok: false, app: failedState, error: packageLaunch.error }
+    }
+
+    manifest = packageLaunch.value.manifest
     const launchState = { ...current, manifest }
     if (!manifest.adapter.command) {
       return this.errorResult(id, 'HOST_APP_COMMAND_MISSING', `模块缺少启动命令: ${id}`)

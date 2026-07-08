@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -229,6 +229,134 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(manager.get('open-design')?.status).toBe('error')
   })
 
+  test('Given downloadable package is not standalone When starting Then it does not fall back to source profile', async () => {
+    const root = makeTempRoot()
+    const workspaceRoot = path.join(root, 'vendor', 'open-design')
+    const markerPath = path.join(root, 'should-not-spawn.txt')
+    mkdirSync(workspaceRoot, { recursive: true })
+    writeFileSync(path.join(workspaceRoot, 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_MODULE_PACKAGE.json'), {
+      schemaVersion: 'simulator-module-package-v0',
+      id: 'open-design',
+      runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    })
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), {
+      schemaVersion: 'simulator-open-design-runtime-manifest-v0',
+      id: 'open-design',
+      mode: 'source-layout',
+      standalone: false,
+      dependencyMode: 'external-node-modules-required',
+      runtime: {
+        command: ['node', 'apps/packaged/dist/headless.mjs'],
+      },
+      unresolvedDependencies: {
+        reason: 'fixture dependency tree missing',
+      },
+    })
+
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...sourceManifest,
+          requirements: undefined,
+          installation: {
+            source: 'downloadable',
+            packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+            runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          },
+          adapter: {
+            ...sourceManifest.adapter,
+            command: 'bun',
+            args: ['-e', `Bun.write(${JSON.stringify(markerPath)}, 'spawned')`],
+          },
+        },
+      ],
+    })
+
+    const start = await manager.start('open-design')
+
+    expect(start.ok).toBe(false)
+    expect(start.error?.code).toBe('HOST_APP_PACKAGE_NOT_STANDALONE')
+    expect(start.error?.details).toContain('external-node-modules-required')
+    expect(start.error?.details).toContain('fixture dependency tree missing')
+    expect(existsSync(markerPath)).toBe(false)
+    expect(manager.get('open-design')?.status).toBe('error')
+  })
+
+  test('Given standalone downloadable package runtime manifest When starting Then package root drives cwd and command', async () => {
+    const root = makeTempRoot()
+    const workspaceRoot = path.join(root, 'vendor', 'open-design')
+    const markerPath = path.join(root, 'package-cwd.txt')
+    mkdirSync(workspaceRoot, { recursive: true })
+    writeFileSync(path.join(workspaceRoot, 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(
+      path.join(workspaceRoot, 'run-package.sh'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$PWD" > ${shellQuote(markerPath)}`,
+        "trap 'exit 0' TERM INT",
+        'while true; do /bin/sleep 1; done',
+      ].join('\n'),
+    )
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_MODULE_PACKAGE.json'), {
+      schemaVersion: 'simulator-module-package-v0',
+      id: 'open-design',
+      runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    })
+    writeJson(path.join(workspaceRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), {
+      schemaVersion: 'simulator-open-design-runtime-manifest-v0',
+      id: 'open-design',
+      mode: 'standalone',
+      standalone: true,
+      dependencyMode: 'bundled',
+      runtime: {
+        command: ['./run-package.sh'],
+      },
+      adapter: {
+        type: 'native-host',
+        profile: 'package-runtime',
+        cwd: '.',
+      },
+      health: {
+        type: 'none',
+        timeoutMs: 1000,
+      },
+      requiredArtifacts: ['package.json', 'run-package.sh'],
+    })
+
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...sourceManifest,
+          requirements: undefined,
+          installation: {
+            source: 'downloadable',
+            packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+            runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          },
+        },
+      ],
+    })
+
+    const start = await manager.start('open-design')
+
+    expect(start.ok).toBe(true)
+    await waitForFile(markerPath)
+    expect(readFileSync(markerPath, 'utf-8').trim()).toBe(realpathSync(workspaceRoot))
+    expect(manager.get('open-design')?.manifest?.adapter.profile).toBe('package-runtime')
+
+    const stop = await manager.stop('open-design')
+    expect(stop.ok).toBe(true)
+  })
+
   test('Given OpenDesign web UI health fails while daemon is alive When monitor runs Then state becomes error', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
@@ -364,6 +492,10 @@ function closeServer(server: Server): Promise<void> {
 function writeExecutable(filePath: string, content: string): void {
   writeFileSync(filePath, `${content}\n`, 'utf-8')
   chmodSync(filePath, 0o755)
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
 }
 
 function writeOpenDesignCorepack(fakeBinDir: string, daemonUrl: string, webUrl: string): void {
