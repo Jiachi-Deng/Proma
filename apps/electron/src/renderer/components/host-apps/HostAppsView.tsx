@@ -464,6 +464,7 @@ function HostAppCard({
           {running ? (
             <button
               type="button"
+              data-host-app-action="stop"
               disabled={!canStart || busy}
               onClick={(event) => {
                 event.stopPropagation()
@@ -477,6 +478,7 @@ function HostAppCard({
           ) : canInstall ? (
             <button
               type="button"
+              data-host-app-action="install"
               disabled={busy}
               onClick={(event) => {
                 event.stopPropagation()
@@ -490,6 +492,7 @@ function HostAppCard({
           ) : (
             <button
               type="button"
+              data-host-app-action="start"
               disabled={!canStart || busy}
               onClick={(event) => {
                 event.stopPropagation()
@@ -571,6 +574,7 @@ function HostAppPreview({
           ) : (
             <button
               type="button"
+              data-host-app-action={canInstall ? 'install' : 'start'}
               disabled={busy || (!canInstall && (app.status === 'missing' || notInstalled))}
               onClick={canInstall ? onInstall : onStart}
               className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45"
