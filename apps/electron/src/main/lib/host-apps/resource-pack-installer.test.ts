@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
-import { installResourcePackArchive } from './resource-pack-installer'
+import type { HostAppResourceDependency } from '@proma/shared'
+import { installResourcePackArchive, installResourcePackDependency } from './resource-pack-installer'
 import { resolveResourcePackDependencies, type ResourcePackDefinition } from './resource-packs'
 
 let tempDir: string | null = null
@@ -16,6 +18,109 @@ afterEach(() => {
 })
 
 describe('host app resource pack installer', () => {
+  test('Given catalog resource pack dependency with local file URL and matching integrity When installing Then resolver can read the installed resource pack', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const archivePath = createResourcePackArchive(root, {
+      'catalog-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'catalog-skills',
+        version: '2.0.0',
+      }),
+      'catalog-skills/skills/SKILL.md': '# Catalog skill',
+    })
+    const dependency: HostAppResourceDependency = {
+      id: 'catalog-skills',
+      name: 'Catalog skills',
+      version: '>=2.0.0',
+      required: true,
+      delivery: 'resource-pack',
+      downloadUrl: pathToFileURL(archivePath).toString(),
+      archiveType: 'zip',
+      sha256: sha256File(archivePath),
+      sizeBytes: readFileSync(archivePath).byteLength,
+      resourceDirectoryName: 'catalog-skills',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+    }
+
+    const result = installResourcePackDependency({
+      dependency,
+      resourcesDir,
+    })
+
+    const expectedResourceRoot = path.join(resourcesDir, 'resource-packs', 'catalog-skills')
+    expect(result).toMatchObject({
+      status: 'installed',
+      resourceRoot: expectedResourceRoot,
+      manifestPath: path.join(expectedResourceRoot, 'RESOURCE_PACK_MANIFEST.json'),
+      dependency,
+    })
+    expect(readFileSync(path.join(expectedResourceRoot, 'skills', 'SKILL.md'), 'utf-8')).toBe('# Catalog skill')
+
+    const resolution = resolveResourcePackDependencies([dependency], {
+      resourcesDirs: [resourcesDir],
+    }, [{
+      id: 'catalog-skills',
+      dependencyIds: ['catalog-skills'],
+      name: 'Catalog skills',
+      resourceDirectoryName: 'catalog-skills',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+    }])
+
+    expect(resolution.missingRequired).toEqual([])
+    expect(resolution.availableResourceRoots).toEqual([expectedResourceRoot])
+    expect(resolution.dependencies[0]?.pack).toMatchObject({
+      id: 'catalog-skills',
+      available: true,
+      resourceRoot: expectedResourceRoot,
+      version: '2.0.0',
+    })
+  })
+
+  test('Given bundled catalog resource dependency When installing Then it is skipped as already satisfied', () => {
+    const root = makeTempRoot()
+    const dependency: HostAppResourceDependency = {
+      id: 'bundled-skills',
+      name: 'Bundled skills',
+      required: true,
+      delivery: 'bundled',
+    }
+
+    const result = installResourcePackDependency({
+      dependency,
+      resourcesDir: path.join(root, 'resources'),
+    })
+
+    expect(result).toEqual({
+      status: 'skipped',
+      reason: 'bundled',
+      dependency,
+    })
+  })
+
+  test('Given resource pack dependency without downloadUrl When installing Then it fails without activating the directory', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const dependency: HostAppResourceDependency = {
+      id: 'missing-download-skills',
+      name: 'Missing download skills',
+      required: true,
+      delivery: 'resource-pack',
+      archiveType: 'zip',
+      sha256: '0'.repeat(64),
+      sizeBytes: 123,
+      resourceDirectoryName: 'missing-download-skills',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+    }
+
+    expect(() => installResourcePackDependency({
+      dependency,
+      resourcesDir,
+    })).toThrow('missing downloadUrl')
+
+    expect(existsSync(path.join(resourcesDir, 'resource-packs', 'missing-download-skills'))).toBe(false)
+  })
+
   test('Given archive with manifest and resources When installing Then resolver can read the installed resource pack', () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')

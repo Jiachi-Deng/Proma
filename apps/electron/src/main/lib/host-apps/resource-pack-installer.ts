@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import AdmZip from 'adm-zip'
+import type { HostAppResourceDependency } from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
 import type { ResourcePackDefinition, ResourcePackManifest } from './resource-packs'
 
@@ -17,6 +19,64 @@ export interface InstallResourcePackArchiveResult {
   manifestPath: string
   sha256: string
   manifest: ResourcePackManifest
+}
+
+export type InstallResourcePackDependencyResult =
+  | {
+      status: 'skipped'
+      reason: 'bundled'
+      dependency: HostAppResourceDependency
+    }
+  | ({
+      status: 'installed'
+      dependency: HostAppResourceDependency
+    } & InstallResourcePackArchiveResult)
+
+export function installResourcePackDependency(options: {
+  dependency: HostAppResourceDependency
+  resourcesDir: string
+}): InstallResourcePackDependencyResult {
+  const dependency = options.dependency
+  if (dependency.delivery === 'bundled') {
+    return {
+      status: 'skipped',
+      reason: 'bundled',
+      dependency,
+    }
+  }
+  if (dependency.archiveType && dependency.archiveType !== 'zip') {
+    throw new Error(`resource pack archiveType is unsupported: ${dependency.archiveType}`)
+  }
+  if (!dependency.downloadUrl) {
+    throw new Error(`resource pack dependency missing downloadUrl: ${dependency.id}`)
+  }
+
+  const archivePath = resolveLocalArchivePath(dependency.downloadUrl)
+  if (dependency.sizeBytes != null) {
+    const actualSizeBytes = statSync(archivePath).size
+    if (actualSizeBytes !== dependency.sizeBytes) {
+      throw new Error(`resource pack size mismatch: expected ${dependency.sizeBytes}, actual ${actualSizeBytes}`)
+    }
+  }
+
+  const result = installResourcePackArchive({
+    archivePath,
+    resourcesDir: options.resourcesDir,
+    definition: {
+      id: dependency.id,
+      dependencyIds: [dependency.id],
+      name: dependency.name ?? dependency.id,
+      resourceDirectoryName: dependency.resourceDirectoryName ?? dependency.id,
+      manifestFileName: dependency.manifestFileName,
+    },
+    expectedSha256: dependency.sha256,
+  })
+
+  return {
+    ...result,
+    status: 'installed',
+    dependency,
+  }
 }
 
 export function installResourcePackArchive(
@@ -71,6 +131,17 @@ export function installResourcePackArchive(
     if (backupCreated && existsSync(backupRoot)) {
       rmSyncWithRetry(backupRoot, { recursive: true, force: true })
     }
+  }
+}
+
+function resolveLocalArchivePath(downloadUrl: string): string {
+  try {
+    const parsed = new URL(downloadUrl)
+    if (parsed.protocol === 'file:') return fileURLToPath(parsed)
+    throw new Error(`resource pack downloadUrl protocol is unsupported: ${parsed.protocol}`)
+  } catch (error) {
+    if (error instanceof TypeError) return path.resolve(downloadUrl)
+    throw error
   }
 }
 
