@@ -3,6 +3,7 @@ import {
   canRollbackHostApp,
   canUpdateHostApp,
   getHostAppUpdateActionLabel,
+  getHostAppVersionLabel,
   HOST_APP_IFRAME_REFERRER_POLICY,
   HOST_APP_IFRAME_SANDBOX,
 } from './HostAppsView'
@@ -71,6 +72,49 @@ describe('Host App update affordance', () => {
     expect(getHostAppUpdateActionLabel(availableUpdate, true)).toBe('更新中')
     expect(getHostAppUpdateActionLabel(noKnownUpdate)).toBe('重新安装')
     expect(getHostAppUpdateActionLabel(noKnownUpdate, true)).toBe('重装中')
+  })
+
+  test('given module version state when rendering metadata then label shows installed and catalog versions', () => {
+    expect(getHostAppVersionLabel(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: {
+        state: 'available',
+        source: 'downloadable',
+        installedVersion: '1.0.0',
+        catalogVersion: '2.0.0',
+        updateAvailable: true,
+      },
+    }))).toBe('已装 v1.0.0 · 可更新 v2.0.0')
+
+    expect(getHostAppVersionLabel(createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: {
+        state: 'available',
+        source: 'downloadable',
+        installedVersion: 'v2.0.0',
+        catalogVersion: 'v2.0.0',
+        updateAvailable: false,
+      },
+    }))).toBe('已装 v2.0.0')
+
+    expect(getHostAppVersionLabel(createHostAppState({
+      id: 'open-design',
+      status: 'missing',
+      installation: {
+        state: 'not-installed',
+        source: 'downloadable',
+        catalogVersion: '3.0.0',
+      },
+    }))).toBe('可安装 v3.0.0')
+
+    expect(getHostAppVersionLabel(createHostAppState({
+      id: 'proma',
+      status: 'active',
+      kind: 'host',
+      installation: { state: 'available', source: 'bundled-source', installedVersion: '1.0.0' },
+    }))).toBeNull()
   })
 })
 

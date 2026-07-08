@@ -613,6 +613,7 @@ function HostAppCard({
   const updateLabel = getHostAppUpdateActionLabel(app, busy)
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
+  const versionLabel = getHostAppVersionLabel(app)
 
   return (
     <div
@@ -646,6 +647,11 @@ function HostAppCard({
           <div className="mt-1 truncate text-[12px] text-foreground/45">
             {url ?? installLabel ?? app.manifest?.adapter.profile ?? app.id}
           </div>
+          {versionLabel && (
+            <div className="mt-1 truncate text-[11px] text-foreground/38">
+              {versionLabel}
+            </div>
+          )}
         </div>
         <StatusBadge status={app.status} />
       </div>
@@ -779,6 +785,7 @@ function HostAppPreview({
   const canUpdate = canUpdateHostApp(app)
   const canRollback = canRollbackHostApp(app)
   const updateLabel = getHostAppUpdateActionLabel(app, busy)
+  const versionLabel = getHostAppVersionLabel(app)
 
   if (isNativeHost) {
     return (
@@ -801,6 +808,11 @@ function HostAppPreview({
           <div className="mt-1 text-[13px] text-foreground/45">
             {app.lastError?.message ?? STATUS_LABEL[app.status]}
           </div>
+          {versionLabel && (
+            <div className="mt-1 text-[12px] text-foreground/40">
+              {versionLabel}
+            </div>
+          )}
           {errorDetails && (
             <div className="mt-2 max-w-sm whitespace-pre-line text-[12px] leading-5 text-foreground/40">
               {errorDetails}
@@ -1012,6 +1024,26 @@ export function getHostAppUpdateActionLabel(app: HostAppState, busy = false): st
   const hasUpdate = app.installation?.updateAvailable === true
   if (busy) return hasUpdate ? '更新中' : '重装中'
   return hasUpdate ? '更新' : '重新安装'
+}
+
+export function getHostAppVersionLabel(app: HostAppState): string | null {
+  const installation = app.installation
+  if (!installation || installation.source !== 'downloadable') return null
+
+  const installedVersion = formatHostAppVersion(installation.installedVersion)
+  const catalogVersion = formatHostAppVersion(installation.catalogVersion)
+  if (installedVersion && installation.updateAvailable === true && catalogVersion) {
+    return `已装 ${installedVersion} · 可更新 ${catalogVersion}`
+  }
+  if (installedVersion) return `已装 ${installedVersion}`
+  if (catalogVersion) return `可安装 ${catalogVersion}`
+  return null
+}
+
+function formatHostAppVersion(version: string | undefined): string | null {
+  const trimmed = version?.trim()
+  if (!trimmed) return null
+  return trimmed.startsWith('v') ? trimmed : `v${trimmed}`
 }
 
 export function canRollbackHostApp(app: HostAppState): boolean {
