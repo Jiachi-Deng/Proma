@@ -8,7 +8,9 @@
  *
  * Pass --real-openscience-package to replace the OpenScience fixture with the
  * package-openscience-host-app.ts output, then install and start that real
- * package from the isolated install root.
+ * package from the isolated install root. By default this bundles node_modules
+ * as a fallback; add --openscience-online-install to exercise installer-side
+ * bun install materialization instead.
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -29,9 +31,12 @@ const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
+const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-install')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = useRealOpenSciencePackage
-  ? 'smoke:host-apps-package-start:openscience'
+  ? useOpenScienceOnlineInstall
+    ? 'smoke:host-apps-package-start:openscience:online-install'
+    : 'smoke:host-apps-package-start:openscience'
   : 'smoke:host-apps-install'
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
@@ -46,6 +51,10 @@ let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
 
 try {
+  if (useOpenScienceOnlineInstall && !useRealOpenSciencePackage) {
+    throw new Error('--openscience-online-install requires --real-openscience-package')
+  }
+
   const catalogFixture = createSignedCatalogFixture()
   await assertPortFree(vitePort, 'Vite renderer')
 
@@ -146,10 +155,11 @@ function createSystemBunRuntimePackFixture(): void {
 
 function createOpenScienceRealCatalogPackage(): unknown {
   const outDir = path.join(fixturesDir, 'openscience-real-package')
-  const args = ['run', 'scripts/package-openscience-host-app.ts', '--out-dir', outDir, '--bundle-node-modules']
+  const args = ['run', 'scripts/package-openscience-host-app.ts', '--out-dir', outDir]
+  if (!useOpenScienceOnlineInstall) args.push('--bundle-node-modules')
   if (openScienceRootOverride) args.push('--openscience-root', openScienceRootOverride)
 
-  console.log(`[${smokeLabel}] packaging real OpenScience host app`)
+  console.log(`[${smokeLabel}] packaging real OpenScience host app (${useOpenScienceOnlineInstall ? 'online install' : 'bundled node_modules'})`)
   try {
     execFileSync('bun', args, {
       cwd: electronDir,
