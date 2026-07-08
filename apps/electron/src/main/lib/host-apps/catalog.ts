@@ -175,6 +175,10 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
     expectedRootMarkers: optionalStringArray(value.expectedRootMarkers, 'expectedRootMarkers'),
     packageManifestPath: optionalString(value.packageManifestPath, 'packageManifestPath'),
     runtimeManifestPath: optionalString(value.runtimeManifestPath, 'runtimeManifestPath'),
+    dependencyMaterializationReportPath: optionalString(
+      value.dependencyMaterializationReportPath,
+      'dependencyMaterializationReportPath',
+    ),
     runtimeDependencies: optionalPackageDependencies(value.runtimeDependencies, 'runtimeDependencies'),
     resourceDependencies: optionalPackageDependencies(value.resourceDependencies, 'resourceDependencies'),
   }

@@ -283,6 +283,63 @@ describe('host app installer', () => {
       allowedWorkspaceRoots: ['vendor'],
     })).rejects.toThrow('metadata 路径越界')
   })
+
+  test('Given dependency materialization report When install package Then runs allowed offline install before activation', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': JSON.stringify({
+        name: 'open-design',
+        private: true,
+      }),
+      'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+        schemaVersion: 'simulator-openscience-dependency-materialization-v0',
+        installRoot: '.',
+        isolatedInstallRootVerification: {
+          installCommand: ['bun', 'install', '--offline'],
+        },
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
+    expect(existsSync(path.join(result.installedPath, 'node_modules'))).toBe(true)
+  })
+
+  test('Given dependency materialization command is unsupported When install package Then rejects before activation', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design","private":true}',
+      'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+        installRoot: '.',
+        isolatedInstallRootVerification: {
+          installCommand: ['sh', '-c', 'touch bad'],
+        },
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    })
+
+    await expect(installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('dependency materialization 命令不受支持')
+
+    expect(existsSync(path.join(root, 'vendor', 'open-design'))).toBe(false)
+  })
 })
 
 function makeTempRoot(): string {

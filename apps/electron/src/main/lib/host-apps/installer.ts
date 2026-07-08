@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -83,6 +84,8 @@ export async function installHostAppPackage(
     emitProgress(options, { stage: 'installing', message: '正在安装模块' })
     await mkdir(path.dirname(targetPath), { recursive: true })
     renameWithRetry(payloadRoot, stagePath)
+
+    await materializePackageDependencies(stagePath, options)
 
     if (existsSync(targetPath)) {
       throw new Error(`模块目录已在安装过程中被创建，拒绝覆盖: ${targetPath}`)
@@ -423,6 +426,7 @@ function assertPackageMetadataFiles(payloadRoot: string, installation?: HostAppI
   const metadataPaths = [
     installation?.packageManifestPath,
     installation?.runtimeManifestPath,
+    installation?.dependencyMaterializationReportPath,
   ].filter((value): value is string => Boolean(value))
 
   if (metadataPaths.length === 0) return
@@ -440,6 +444,130 @@ function assertPackageMetadataFiles(payloadRoot: string, installation?: HostAppI
   if (missingMetadataFiles.length > 0) {
     throw new Error(`模块包缺少 package metadata 文件: ${missingMetadataFiles.join(', ')}`)
   }
+}
+
+async function materializePackageDependencies(
+  packageRoot: string,
+  options: HostAppInstallPackageOptions,
+): Promise<void> {
+  const reportPath = options.manifest.installation?.dependencyMaterializationReportPath
+  if (!reportPath) return
+
+  const resolvedReportPath = path.resolve(packageRoot, reportPath)
+  if (!isPathInside(resolvedReportPath, path.resolve(packageRoot))) {
+    throw new Error(`模块包 dependency materialization 路径越界: ${reportPath}`)
+  }
+
+  const report = await readDependencyMaterializationReport(resolvedReportPath)
+  const command = report.isolatedInstallRootVerification?.installCommand
+  if (!isAllowedDependencyMaterializationCommand(command)) {
+    throw new Error(`模块包 dependency materialization 命令不受支持: ${JSON.stringify(command)}`)
+  }
+  if (report.installRoot !== '.') {
+    throw new Error(`模块包 dependency materialization installRoot 不受支持: ${String(report.installRoot)}`)
+  }
+
+  assertNotAborted(options.signal)
+  emitProgress(options, {
+    stage: 'installing',
+    message: '正在准备模块依赖',
+  })
+  await runDependencyMaterializationCommand(command, packageRoot, options.signal)
+}
+
+async function readDependencyMaterializationReport(filePath: string): Promise<{
+  installRoot?: unknown
+  isolatedInstallRootVerification?: {
+    installCommand?: unknown
+  }
+}> {
+  let value: unknown
+  try {
+    value = JSON.parse(await readFile(filePath, 'utf-8')) as unknown
+  } catch (error) {
+    throw new Error(`模块包 dependency materialization report 解析失败: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  if (!value || typeof value !== 'object') {
+    throw new Error('模块包 dependency materialization report 必须是对象')
+  }
+
+  return value as {
+    installRoot?: unknown
+    isolatedInstallRootVerification?: {
+      installCommand?: unknown
+    }
+  }
+}
+
+function isAllowedDependencyMaterializationCommand(command: unknown): command is ['bun', 'install', '--offline'] {
+  return Array.isArray(command) &&
+    command.length === 3 &&
+    command[0] === 'bun' &&
+    command[1] === 'install' &&
+    command[2] === '--offline'
+}
+
+function runDependencyMaterializationCommand(
+  command: ['bun', 'install', '--offline'],
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  assertNotAborted(signal)
+
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let outputTail = ''
+    const appendOutput = (chunk: Buffer | string) => {
+      outputTail = `${outputTail}${chunk.toString()}`.slice(-20_000)
+    }
+    const child = spawn(command[0], command.slice(1), {
+      cwd,
+      env: {
+        ...process.env,
+        HUSKY: '0',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const cleanup = () => {
+      signal?.removeEventListener('abort', abort)
+    }
+    const rejectOnce = (error: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const resolveOnce = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+    const abort = () => {
+      child.kill('SIGTERM')
+      rejectOnce(new Error('模块安装已取消'))
+    }
+
+    child.stdout.on('data', appendOutput)
+    child.stderr.on('data', appendOutput)
+    child.once('error', (error) => {
+      rejectOnce(new Error(`模块依赖准备失败: ${error.message}`))
+    })
+    child.once('exit', (code, signalCode) => {
+      if (code === 0) {
+        resolveOnce()
+        return
+      }
+
+      rejectOnce(new Error([
+        `模块依赖准备失败: ${command.join(' ')} exited with ${code ?? signalCode ?? 'unknown'}`,
+        outputTail.trim(),
+      ].filter(Boolean).join('\n')))
+    })
+
+    signal?.addEventListener('abort', abort, { once: true })
+  })
 }
 
 function isZipSymlink(entry: AdmZip.IZipEntry): boolean {

@@ -26,6 +26,7 @@ describe('host app module catalog', () => {
     const catalog = createCatalog('file:///tmp/open-design.zip', {
       packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
       runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
       runtimeDependencies: [
         {
           id: 'node',
@@ -50,6 +51,7 @@ describe('host app module catalog', () => {
     expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/open-design.zip')
     expect(loaded?.packages[0]?.installation.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
     expect(loaded?.packages[0]?.installation.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(loaded?.packages[0]?.installation.dependencyMaterializationReportPath).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(loaded?.packages[0]?.installation.runtimeDependencies?.[0]).toEqual({
       id: 'node',
       name: 'Node.js',

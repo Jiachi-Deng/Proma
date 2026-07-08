@@ -142,6 +142,7 @@ export interface HostAppInstallationManifest {
   expectedRootMarkers?: string[]
   packageManifestPath?: string
   runtimeManifestPath?: string
+  dependencyMaterializationReportPath?: string
   runtimeDependencies?: HostAppPackageDependency[]
   resourceDependencies?: HostAppPackageDependency[]
 }
