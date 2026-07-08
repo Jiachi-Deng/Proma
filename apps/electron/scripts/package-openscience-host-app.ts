@@ -19,6 +19,7 @@ interface CliOptions {
 interface PackageResult {
   archivePath?: string
   catalogPath?: string
+  dependencyMaterializationReportPath?: string
   runtimeManifestPath?: string
   sha256?: string
   sizeBytes?: number
@@ -83,6 +84,53 @@ interface StandaloneBlockerMetadata {
   }>
 }
 
+interface WorkspacePackageMaterialization {
+  name: string
+  packageDirectory: string
+  packageJsonPath: string
+  requestedBy: string[]
+  dependencies: string[]
+  workspaceDependencies: string[]
+  externalDependencies: string[]
+}
+
+interface MissingWorkspacePackage {
+  name: string
+  requestedBy: string[]
+}
+
+interface DependencyMaterializationReport {
+  schemaVersion: 'simulator-openscience-dependency-materialization-v0'
+  strategy: 'copy-workspace-package-sources-and-record-install-inputs'
+  status: 'partial'
+  standaloneReady: false
+  installRoot: '.'
+  workspacePackageSourcesBundled: true
+  nodeModulesBundled: false
+  materializedWorkspacePackages: WorkspacePackageMaterialization[]
+  missingWorkspacePackages: MissingWorkspacePackage[]
+  unresolvedExternalDependencies: string[]
+  lockfiles: Array<{
+    relativePath: string
+    present: boolean
+  }>
+  bunfigFiles: Array<{
+    relativePath: string
+    present: boolean
+  }>
+  installSupportDirectories: Array<{
+    relativePath: string
+    present: boolean
+  }>
+  resolvedSymlinkFiles: string[]
+  detectedNodeModulesPaths: string[]
+  isolatedInstallRootVerification: {
+    installCommand: string[]
+    serveCommand: string[]
+    requiredBeforeStandalone: string[]
+  }
+}
+
 interface OpenScienceRuntimeManifest {
   schemaVersion: 'simulator-openscience-runtime-manifest-v0'
   id: 'openscience'
@@ -119,9 +167,12 @@ interface OpenScienceRuntimeManifest {
   packageInputs: {
     files: string[]
     directories: string[]
+    installSupportDirectories: string[]
+    materializedWorkspaceDirectories: string[]
     excludedDirectoryNames: string[]
   }
   packageManifests: PackageJsonSummary[]
+  dependencyMaterialization: DependencyMaterializationReport
   launchReadyContract: LaunchReadyContract
   standaloneBlockers: StandaloneBlockerMetadata
   unresolvedDependencies: {
@@ -168,7 +219,7 @@ const LAUNCH_READY_BLOCKED_BY = [
 ] as const
 
 const LAUNCH_READY_REQUIRED_BEFORE_START = [
-  'Materialize the Bun workspace dependency graph inside the installed OpenScience root before runtime-manager starts the package.',
+  'Run bun install --offline inside the installed OpenScience root before runtime-manager starts the package.',
   'Bundle or install the external package dependencies used by backend/cli and frontend/workspace.',
   'Only switch standalone to true after an isolated installed root can run the serve command and pass /global/health.',
 ] as const
@@ -214,14 +265,21 @@ const OPENSCIENCE_PACKAGE_DIRS = [
   '.openscience',
 ] as const
 
+const OPENSCIENCE_INSTALL_SUPPORT_DIRS = [
+  'tooling/patches',
+] as const
+
 const OPENSCIENCE_PACKAGE_FILES = [
   'package.json',
   'bun.lock',
   'bunfig.toml',
   'backend/cli/package.json',
   'backend/cli/tsconfig.json',
+  'backend/cli/bunfig.toml',
   'backend/cli/bin/openscience',
+  'frontend/workspace/bunfig.toml',
   'frontend/workspace/package.json',
+  '.openscience/bun.lock',
 ] as const
 
 const OPENSCIENCE_RUNTIME_PACKAGE_MANIFESTS = [
@@ -245,6 +303,7 @@ const EXPECTED_ROOT_MARKERS = uniqueSorted([
   'bun.lock',
   'SIMULATOR_MODULE_PACKAGE.json',
   'SIMULATOR_RUNTIME_MANIFEST.json',
+  'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
   ...flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
 ])
 
@@ -309,14 +368,21 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   assertOpenScienceRoot(options.openScienceRoot)
   assertRequiredArtifacts(options.openScienceRoot)
   const runtimeManifest = createOpenScienceRuntimeManifest(options.openScienceRoot)
-  const inputStats = collectPackageInputStats(options.openScienceRoot)
+  const inputStats = collectPackageInputStats(
+    options.openScienceRoot,
+    runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory),
+  )
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
   const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest)
+  const dependencyMaterializationBuffer = Buffer.from(
+    JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
+    'utf-8',
+  )
 
   if (options.dryRun) {
     return {
-      fileCount: inputStats.fileCount + 2,
-      uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length,
+      fileCount: inputStats.fileCount + 3,
+      uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length + dependencyMaterializationBuffer.length,
       expectedRootMarkers: EXPECTED_ROOT_MARKERS,
       runtimeManifest,
     }
@@ -326,6 +392,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
 
   const archivePath = path.join(options.outDir, 'openscience-source-layout.zip')
   const catalogPath = path.join(options.outDir, 'host-app-catalog.openscience.json')
+  const dependencyMaterializationReportPath = path.join(options.outDir, 'openscience-dependency-materialization-report.json')
   const runtimeManifestPath = path.join(options.outDir, 'openscience-runtime-manifest.json')
   const zip = new AdmZip()
   let fileCount = 0
@@ -336,11 +403,20 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   for (const directory of OPENSCIENCE_PACKAGE_DIRS) {
     fileCount += addDirectory(zip, options.openScienceRoot, directory)
   }
+  for (const directory of OPENSCIENCE_INSTALL_SUPPORT_DIRS) {
+    fileCount += addDirectory(zip, options.openScienceRoot, directory)
+  }
+  for (const materializedPackage of runtimeManifest.dependencyMaterialization.materializedWorkspacePackages) {
+    fileCount += addDirectory(zip, options.openScienceRoot, materializedPackage.packageDirectory)
+  }
 
   zip.addFile('openscience/SIMULATOR_RUNTIME_MANIFEST.json', runtimeManifestBuffer)
   fileCount += 1
 
   zip.addFile('openscience/SIMULATOR_MODULE_PACKAGE.json', modulePackageBuffer)
+  fileCount += 1
+
+  zip.addFile('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
   fileCount += 1
 
   zip.writeZip(archivePath)
@@ -361,6 +437,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
           expectedRootMarkers: EXPECTED_ROOT_MARKERS,
           packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
           runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
           runtimeDependencies: [
             {
               id: 'bun',
@@ -386,11 +463,13 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     ],
   }
   writeJson(catalogPath, catalog)
+  writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
   writeJson(runtimeManifestPath, runtimeManifest)
 
   return {
     archivePath,
     catalogPath,
+    dependencyMaterializationReportPath,
     runtimeManifestPath,
     sha256,
     sizeBytes,
@@ -411,6 +490,8 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
       requiredArtifactGroupCount: runtimeManifest.requiredArtifactGroups.length,
       requiredArtifactCount: runtimeManifest.requiredArtifacts.length,
       packageManifestCount: runtimeManifest.packageManifests.length,
+      materializedWorkspacePackageCount: runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.length,
+      missingWorkspacePackageCount: runtimeManifest.dependencyMaterialization.missingWorkspacePackages.length,
       workspaceDependencyCount: runtimeManifest.unresolvedDependencies.workspaceDependencies.length,
       externalDependencyCount: runtimeManifest.unresolvedDependencies.externalDependencies.length,
       launchReady: runtimeManifest.launchReadyContract.launchReady,
@@ -430,6 +511,8 @@ function createModulePackageManifestBuffer(runtimeManifest: OpenScienceRuntimeMa
     dependencyMode: 'external-bun-workspace-required',
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    dependencyMaterialization: runtimeManifest.dependencyMaterialization,
     launchReadyContract: runtimeManifest.launchReadyContract,
     standaloneBlockers: runtimeManifest.standaloneBlockers,
     requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
@@ -467,6 +550,11 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
     .filter((summary): summary is PackageJsonSummary => Boolean(summary))
   const workspaceDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.workspaceDependencies))
   const externalDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.externalDependencies))
+  const dependencyMaterialization = createDependencyMaterializationReport(
+    openScienceRoot,
+    packageManifests,
+    externalDependencies,
+  )
   const launchReadyContract = createLaunchReadyContract()
 
   return {
@@ -510,14 +598,18 @@ function createOpenScienceRuntimeManifest(openScienceRoot: string): OpenScienceR
     packageInputs: {
       files: [...OPENSCIENCE_PACKAGE_FILES],
       directories: [...OPENSCIENCE_PACKAGE_DIRS],
+      installSupportDirectories: [...OPENSCIENCE_INSTALL_SUPPORT_DIRS],
+      materializedWorkspaceDirectories: dependencyMaterialization.materializedWorkspacePackages
+        .map((workspacePackage) => workspacePackage.packageDirectory),
       excludedDirectoryNames: [...EXCLUDED_DIR_NAMES].sort(),
     },
     packageManifests,
+    dependencyMaterialization,
     launchReadyContract,
-    standaloneBlockers: createStandaloneBlockers(workspaceDependencies, externalDependencies),
+    standaloneBlockers: createStandaloneBlockers(workspaceDependencies, externalDependencies, dependencyMaterialization),
     unresolvedDependencies: {
       externalBunWorkspaceRequired: true,
-      reason: 'The current source-layout package does not include a materialized Bun workspace dependency tree. OpenScience serve still expects workspace dependencies to be installed before launch.',
+      reason: 'The current source-layout package now copies root workspace package sources and Bun install support files, but it still does not include node_modules. The isolated install root must run bun install --offline before launch.',
       workspaceDependencies,
       externalDependencies,
     },
@@ -545,6 +637,7 @@ function createLaunchReadyContract(): LaunchReadyContract {
 function createStandaloneBlockers(
   workspaceDependencies: readonly string[],
   externalDependencies: readonly string[],
+  dependencyMaterialization: DependencyMaterializationReport,
 ): StandaloneBlockerMetadata {
   return {
     standaloneReady: false,
@@ -552,14 +645,17 @@ function createStandaloneBlockers(
       {
         id: 'bun-workspace-dependencies-not-packaged',
         severity: 'blocking',
-        reason: 'The package intentionally excludes node_modules and does not include a materialized Bun workspace dependency graph.',
+        reason: 'The package copies root workspace package sources and Bun install support files but intentionally excludes node_modules, so workspace links and external dependencies still need bun install --offline materialization inside the installed root.',
         evidence: [
           `workspaceDependencies: ${workspaceDependencies.length > 0 ? workspaceDependencies.join(', ') : '(none detected in package manifests)'}`,
+          `materializedWorkspacePackages: ${dependencyMaterialization.materializedWorkspacePackages.length > 0 ? dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => `${workspacePackage.name}=>${workspacePackage.packageDirectory}`).join(', ') : '(none)'}`,
+          `missingWorkspacePackages: ${dependencyMaterialization.missingWorkspacePackages.length > 0 ? dependencyMaterialization.missingWorkspacePackages.map((workspacePackage) => workspacePackage.name).join(', ') : '(none)'}`,
           `externalDependencies: ${externalDependencies.length > 0 ? externalDependencies.join(', ') : '(none detected in package manifests)'}`,
+          `detectedNodeModulesPaths: ${dependencyMaterialization.detectedNodeModulesPaths.length > 0 ? dependencyMaterialization.detectedNodeModulesPaths.join(', ') : '(none detected)'}`,
           'packageInputs.excludedDirectoryNames includes node_modules',
         ],
         requiredBeforeStandalone: [
-          'Copy or install dependencies into the installed root, including workspace:* packages referenced by OpenScience packages.',
+          'Run bun install --offline inside the installed root so Bun materializes node_modules and workspace links from the packaged bun.lock.',
           'Verify the installed root can run the launchReadyContract.command with launchReadyContract.cwd as the process cwd.',
         ],
       },
@@ -578,6 +674,219 @@ function createStandaloneBlockers(
       },
     ],
   }
+}
+
+function createDependencyMaterializationReport(
+  openScienceRoot: string,
+  packageManifests: readonly PackageJsonSummary[],
+  entryExternalDependencies: readonly string[],
+): DependencyMaterializationReport {
+  const workspacePackages = readWorkspacePackageMap(openScienceRoot)
+  const materializedByName = new Map<string, WorkspacePackageMaterialization>()
+  const missingRequestedBy = new Map<string, Set<string>>()
+  const pending = packageManifests.flatMap((summary) => (
+    summary.workspaceDependencies.map((dependencyName) => ({
+      dependencyName,
+      requestedBy: describePackageRequester(summary),
+    }))
+  ))
+
+  for (let index = 0; index < pending.length; index += 1) {
+    const { dependencyName, requestedBy } = pending[index]!
+    if (materializedByName.has(dependencyName)) {
+      addRequester(materializedByName.get(dependencyName)!.requestedBy, requestedBy)
+      continue
+    }
+
+    const packageDirectory = workspacePackages.get(dependencyName)
+    if (!packageDirectory) {
+      const requesters = missingRequestedBy.get(dependencyName) ?? new Set<string>()
+      requesters.add(requestedBy)
+      missingRequestedBy.set(dependencyName, requesters)
+      continue
+    }
+
+    const summary = readPackageJsonSummary(openScienceRoot, path.join(packageDirectory, 'package.json'))
+    if (!summary) continue
+    const materializedPackage: WorkspacePackageMaterialization = {
+      name: summary.name,
+      packageDirectory: summary.packageDirectory,
+      packageJsonPath: summary.relativePath,
+      requestedBy: [requestedBy],
+      dependencies: summary.dependencies,
+      workspaceDependencies: summary.workspaceDependencies,
+      externalDependencies: summary.externalDependencies,
+    }
+    materializedByName.set(dependencyName, materializedPackage)
+
+    for (const transitiveDependency of summary.workspaceDependencies) {
+      pending.push({
+        dependencyName: transitiveDependency,
+        requestedBy: describePackageRequester(summary),
+      })
+    }
+  }
+
+  for (const [workspacePackageName, packageDirectory] of [...workspacePackages.entries()].sort((left, right) => left[1].localeCompare(right[1]))) {
+    if (materializedByName.has(workspacePackageName)) continue
+    const summary = readPackageJsonSummary(openScienceRoot, path.join(packageDirectory, 'package.json'))
+    if (!summary) continue
+    materializedByName.set(workspacePackageName, {
+      name: summary.name,
+      packageDirectory: summary.packageDirectory,
+      packageJsonPath: summary.relativePath,
+      requestedBy: ['root workspaces install root'],
+      dependencies: summary.dependencies,
+      workspaceDependencies: summary.workspaceDependencies,
+      externalDependencies: summary.externalDependencies,
+    })
+  }
+
+  const materializedWorkspacePackages = [...materializedByName.values()]
+    .map((workspacePackage) => ({
+      ...workspacePackage,
+      requestedBy: uniqueSorted(workspacePackage.requestedBy),
+    }))
+    .sort((left, right) => left.packageDirectory.localeCompare(right.packageDirectory))
+  const materializedExternalDependencies = materializedWorkspacePackages.flatMap((workspacePackage) => workspacePackage.externalDependencies)
+  const lockfiles = [
+    'bun.lock',
+    '.openscience/bun.lock',
+  ].map((relativePath) => ({
+    relativePath,
+    present: existsSync(path.join(openScienceRoot, relativePath)),
+  }))
+  const bunfigFiles = [
+    'bunfig.toml',
+    'backend/cli/bunfig.toml',
+    'frontend/workspace/bunfig.toml',
+  ].map((relativePath) => ({
+    relativePath,
+    present: existsSync(path.join(openScienceRoot, relativePath)),
+  }))
+  const installSupportDirectories = OPENSCIENCE_INSTALL_SUPPORT_DIRS.map((relativePath) => ({
+    relativePath,
+    present: existsSync(path.join(openScienceRoot, relativePath)),
+  }))
+
+  return {
+    schemaVersion: 'simulator-openscience-dependency-materialization-v0',
+    strategy: 'copy-workspace-package-sources-and-record-install-inputs',
+    status: 'partial',
+    standaloneReady: false,
+    installRoot: '.',
+    workspacePackageSourcesBundled: true,
+    nodeModulesBundled: false,
+    materializedWorkspacePackages,
+    missingWorkspacePackages: [...missingRequestedBy.entries()]
+      .map(([name, requestedBy]) => ({
+        name,
+        requestedBy: uniqueSorted([...requestedBy]),
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name)),
+    unresolvedExternalDependencies: uniqueSorted([
+      ...entryExternalDependencies,
+      ...materializedExternalDependencies,
+    ]),
+    lockfiles,
+    bunfigFiles,
+    installSupportDirectories,
+    resolvedSymlinkFiles: collectResolvedSymlinkFiles(openScienceRoot, materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory)),
+    detectedNodeModulesPaths: collectDetectedNodeModulesPaths(openScienceRoot, [
+      '.',
+      'backend/cli',
+      'frontend/workspace',
+      '.openscience',
+      ...materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory),
+    ]),
+    isolatedInstallRootVerification: {
+      installCommand: ['bun', 'install', '--offline'],
+      serveCommand: [...OPENSCIENCE_RUNTIME_COMMAND],
+      requiredBeforeStandalone: [
+        'Unzip package into an isolated install root.',
+        'Run bun install --offline from that install root.',
+        'Run the serve command and require a localhost reportedUrl plus /global/health success.',
+      ],
+    },
+  }
+}
+
+function readWorkspacePackageMap(openScienceRoot: string): Map<string, string> {
+  const rootPackageJson = readJsonFile(path.join(openScienceRoot, 'package.json')) as {
+    workspaces?: string[] | { packages?: string[] }
+  }
+  const workspacePatterns = Array.isArray(rootPackageJson.workspaces)
+    ? rootPackageJson.workspaces
+    : Array.isArray(rootPackageJson.workspaces?.packages)
+      ? rootPackageJson.workspaces.packages
+      : []
+  const workspacePackages = new Map<string, string>()
+
+  for (const workspacePattern of workspacePatterns) {
+    for (const packageDirectory of expandWorkspacePattern(openScienceRoot, workspacePattern)) {
+      const packageJsonPath = path.join(openScienceRoot, packageDirectory, 'package.json')
+      if (!existsSync(packageJsonPath)) continue
+      const packageJson = readJsonFile(packageJsonPath) as { name?: unknown }
+      if (typeof packageJson.name === 'string') {
+        workspacePackages.set(packageJson.name, normalizePath(packageDirectory))
+      }
+    }
+  }
+
+  return workspacePackages
+}
+
+function expandWorkspacePattern(openScienceRoot: string, workspacePattern: string): string[] {
+  if (!workspacePattern.includes('*')) return [normalizePath(workspacePattern)]
+  const wildcardIndex = workspacePattern.indexOf('*')
+  const beforeWildcard = workspacePattern.slice(0, wildcardIndex)
+  const afterWildcard = workspacePattern.slice(wildcardIndex + 1)
+  const baseDirectory = beforeWildcard.endsWith('/') ? beforeWildcard.slice(0, -1) : path.dirname(beforeWildcard)
+  const absoluteBaseDirectory = path.join(openScienceRoot, baseDirectory)
+  if (!existsSync(absoluteBaseDirectory) || !lstatSync(absoluteBaseDirectory).isDirectory()) return []
+
+  return readdirSync(absoluteBaseDirectory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => normalizePath(path.join(baseDirectory, entry.name, afterWildcard)))
+    .filter((packageDirectory) => existsSync(path.join(openScienceRoot, packageDirectory, 'package.json')))
+}
+
+function collectDetectedNodeModulesPaths(openScienceRoot: string, packageDirectories: readonly string[]): string[] {
+  return uniqueSorted(packageDirectories
+    .map((packageDirectory) => normalizePath(path.join(packageDirectory, 'node_modules')))
+    .filter((relativePath) => existsSync(path.join(openScienceRoot, relativePath))))
+}
+
+function collectResolvedSymlinkFiles(openScienceRoot: string, packageDirectories: readonly string[]): string[] {
+  return uniqueSorted(packageDirectories.flatMap((packageDirectory) => collectResolvedSymlinkFilesInDirectory(openScienceRoot, packageDirectory)))
+}
+
+function collectResolvedSymlinkFilesInDirectory(root: string, relativeDirectory: string): string[] {
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  if (!existsSync(absoluteDirectory) || !lstatSync(absoluteDirectory).isDirectory()) return []
+
+  const resolvedSymlinkFiles: string[] = []
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name)
+    if (shouldExclude(entry.name)) continue
+
+    if (entry.isSymbolicLink()) {
+      if (statRequiredFileSymlink(root, relativePath)) resolvedSymlinkFiles.push(normalizePath(relativePath))
+      continue
+    }
+    if (entry.isDirectory()) {
+      resolvedSymlinkFiles.push(...collectResolvedSymlinkFilesInDirectory(root, relativePath))
+    }
+  }
+  return resolvedSymlinkFiles
+}
+
+function describePackageRequester(summary: PackageJsonSummary): string {
+  return `${summary.name} (${summary.packageDirectory})`
+}
+
+function addRequester(requestedBy: string[], requester: string): void {
+  if (!requestedBy.includes(requester)) requestedBy.push(requester)
 }
 
 function readPackageJsonSummary(openScienceRoot: string, relativePath: string): PackageJsonSummary | null {
@@ -606,7 +915,10 @@ function readPackageJsonSummary(openScienceRoot: string, relativePath: string): 
   }
 }
 
-function collectPackageInputStats(openScienceRoot: string): { fileCount: number; uncompressedBytes: number } {
+function collectPackageInputStats(
+  openScienceRoot: string,
+  materializedWorkspaceDirectories: readonly string[],
+): { fileCount: number; uncompressedBytes: number } {
   let fileCount = 0
   let uncompressedBytes = 0
 
@@ -618,7 +930,7 @@ function collectPackageInputStats(openScienceRoot: string): { fileCount: number;
     fileCount += 1
     uncompressedBytes += stats.size
   }
-  for (const directory of OPENSCIENCE_PACKAGE_DIRS) {
+  for (const directory of uniqueSorted([...OPENSCIENCE_PACKAGE_DIRS, ...OPENSCIENCE_INSTALL_SUPPORT_DIRS, ...materializedWorkspaceDirectories])) {
     const stats = collectDirectoryInputStats(openScienceRoot, directory)
     fileCount += stats.fileCount
     uncompressedBytes += stats.uncompressedBytes
@@ -639,7 +951,10 @@ function collectDirectoryInputStats(root: string, relativeDirectory: string): { 
     if (shouldExclude(entry.name)) continue
 
     if (entry.isSymbolicLink()) {
-      throw new Error(`Refusing to package symlink: ${relativePath}`)
+      const stats = statRequiredFileSymlink(root, relativePath)
+      fileCount += 1
+      uncompressedBytes += stats.size
+      continue
     }
     if (entry.isDirectory()) {
       const stats = collectDirectoryInputStats(root, relativePath)
@@ -701,7 +1016,10 @@ function addDirectoryEntries(zip: AdmZip, root: string, relativeDirectory: strin
     if (shouldExclude(entry.name)) continue
 
     if (entry.isSymbolicLink()) {
-      throw new Error(`Refusing to package symlink: ${relativePath}`)
+      statRequiredFileSymlink(root, relativePath)
+      zip.addFile(toZipPath(relativePath), readFileSync(path.join(root, relativePath)))
+      fileCount += 1
+      continue
     }
     if (entry.isDirectory()) {
       fileCount += addDirectoryEntries(zip, root, relativePath)
@@ -713,6 +1031,17 @@ function addDirectoryEntries(zip: AdmZip, root: string, relativeDirectory: strin
     fileCount += 1
   }
   return fileCount
+}
+
+function statRequiredFileSymlink(root: string, relativePath: string): ReturnType<typeof statSync> {
+  try {
+    const stats = statSync(path.join(root, relativePath))
+    if (!stats.isFile()) throw new Error(`Refusing to package non-file symlink: ${relativePath}`)
+    return stats
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Refusing to package non-file symlink:')) throw error
+    throw new Error(`Refusing to package unresolved symlink: ${relativePath}`)
+  }
 }
 
 function shouldExclude(entryName: string): boolean {
