@@ -6,14 +6,15 @@
  * signed module catalog, installs OpenDesign/OpenScience fixture packages via
  * the renderer UI, and verifies card switching after install.
  */
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import net from 'node:net'
+import AdmZip from 'adm-zip'
 import {
   createHostAppModuleArchive,
   HOST_APP_FIXTURE_REQUIRED_ARTIFACTS,
@@ -66,6 +67,7 @@ try {
 
   assertInstalledFixture('open-design')
   assertInstalledFixture('openscience')
+  assertOpenScienceResourcePackInstalled()
   console.log(`[smoke:host-apps-install] ${result.list}`)
   console.log('[smoke:host-apps-install] ok')
 } catch (error) {
@@ -90,11 +92,12 @@ function createSignedCatalogFixture(): {
 
   const openDesignArchive = createHostAppModuleArchive({ id: 'open-design', fixturesDir })
   const openScienceArchive = createHostAppModuleArchive({ id: 'openscience', fixturesDir })
+  const openScienceSkillsPack = createOpenScienceSkillsResourcePackFixture()
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
       createCatalogPackage('open-design', openDesignArchive),
-      createCatalogPackage('openscience', openScienceArchive),
+      createCatalogPackage('openscience', openScienceArchive, openScienceSkillsPack),
     ],
   }
   const catalogContent = JSON.stringify(catalog)
@@ -109,7 +112,22 @@ function createSignedCatalogFixture(): {
   return { catalogPath, signaturePath, publicKeyPath }
 }
 
-function createCatalogPackage(id: 'open-design' | 'openscience', archive: HostAppModuleArchiveFixture): unknown {
+interface ResourcePackArchiveFixture {
+  id: string
+  name: string
+  version: string
+  archivePath: string
+  sha256: string
+  sizeBytes: number
+  resourceDirectoryName: string
+  manifestFileName: string
+}
+
+function createCatalogPackage(
+  id: 'open-design' | 'openscience',
+  archive: HostAppModuleArchiveFixture,
+  resourcePack?: ResourcePackArchiveFixture,
+): unknown {
   return {
     id,
     installation: {
@@ -122,7 +140,53 @@ function createCatalogPackage(id: 'open-design' | 'openscience', archive: HostAp
       expectedRootMarkers: archive.expectedRootMarkers,
       packageManifestPath: archive.packageManifestPath,
       runtimeManifestPath: archive.runtimeManifestPath,
+      resourceDependencies: resourcePack
+        ? [
+            {
+              id: resourcePack.id,
+              name: resourcePack.name,
+              version: `>=${resourcePack.version}`,
+              required: true,
+              delivery: 'resource-pack',
+              downloadUrl: pathToFileURL(resourcePack.archivePath).toString(),
+              archiveType: 'zip',
+              sha256: resourcePack.sha256,
+              sizeBytes: resourcePack.sizeBytes,
+              resourceDirectoryName: resourcePack.resourceDirectoryName,
+              manifestFileName: resourcePack.manifestFileName,
+            },
+          ]
+        : undefined,
     },
+  }
+}
+
+function createOpenScienceSkillsResourcePackFixture(): ResourcePackArchiveFixture {
+  const id = 'openscience-skills'
+  const version = '1.0.0'
+  const resourceDirectoryName = id
+  const manifestFileName = 'RESOURCE_PACK_MANIFEST.json'
+  const zip = new AdmZip()
+
+  zip.addFile(`${resourceDirectoryName}/${manifestFileName}`, Buffer.from(JSON.stringify({
+    schemaVersion: 'host-app-resource-pack-v0',
+    id,
+    version,
+  }, null, 2), 'utf-8'))
+  zip.addFile(`${resourceDirectoryName}/skills/SMOKE_SKILL.md`, Buffer.from('# OpenScience smoke skill\n', 'utf-8'))
+
+  const archivePath = path.join(fixturesDir, `${id}.zip`)
+  zip.writeZip(archivePath)
+
+  return {
+    id,
+    name: 'OpenScience skills',
+    version,
+    archivePath,
+    sha256: sha256File(archivePath),
+    sizeBytes: statSync(archivePath).size,
+    resourceDirectoryName,
+    manifestFileName,
   }
 }
 
@@ -134,6 +198,30 @@ function assertInstalledFixture(id: 'open-design' | 'openscience'): void {
   if (id === 'open-design') assertOpenDesignRequiredArtifactsInstalled()
 }
 
+function assertOpenScienceResourcePackInstalled(): void {
+  const skillPath = path.join(
+    hostStateDir,
+    'resources',
+    'resource-packs',
+    'openscience-skills',
+    'skills',
+    'SMOKE_SKILL.md',
+  )
+  if (!existsSync(skillPath)) {
+    throw new Error(`OpenScience resource pack skill is missing: ${skillPath}`)
+  }
+
+  const recordPath = path.join(hostStateDir, 'resource-pack-install-state', 'openscience-skills.json')
+  if (!existsSync(recordPath)) {
+    throw new Error(`OpenScience resource pack installed-state is missing: ${recordPath}`)
+  }
+
+  const record = JSON.parse(readFileSync(recordPath, 'utf-8')) as { id?: string; version?: string; resourceRoot?: string }
+  if (record.id !== 'openscience-skills' || record.version !== '1.0.0') {
+    throw new Error(`OpenScience resource pack installed-state is invalid: ${JSON.stringify(record)}`)
+  }
+}
+
 function assertOpenDesignRequiredArtifactsInstalled(): void {
   const missingArtifacts = HOST_APP_FIXTURE_REQUIRED_ARTIFACTS.filter((artifact) => (
     !existsSync(path.join(simulatorRoot, 'vendor', 'open-design', artifact))
@@ -141,6 +229,10 @@ function assertOpenDesignRequiredArtifactsInstalled(): void {
   if (missingArtifacts.length > 0) {
     throw new Error(`Installed OpenDesign fixture is missing required artifacts: ${missingArtifacts.join(', ')}`)
   }
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
 function startProcess(
