@@ -7,6 +7,7 @@ import type {
   HostAppInstallSource,
   HostAppPackageDependency,
   HostAppPackageDependencyDelivery,
+  HostAppResourceDependency,
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
@@ -186,7 +187,7 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
       'dependencyMaterializationReportPath',
     ),
     runtimeDependencies: optionalPackageDependencies(value.runtimeDependencies, 'runtimeDependencies'),
-    resourceDependencies: optionalPackageDependencies(value.resourceDependencies, 'resourceDependencies'),
+    resourceDependencies: optionalResourceDependencies(value.resourceDependencies, 'resourceDependencies'),
   }
 }
 
@@ -232,6 +233,12 @@ function optionalPackageDependencies(value: unknown, field: string): HostAppPack
   return value.map((item, index) => parsePackageDependency(item, `${field}[${index}]`))
 }
 
+function optionalResourceDependencies(value: unknown, field: string): HostAppResourceDependency[] | undefined {
+  if (value == null) return undefined
+  if (!Array.isArray(value)) throw new Error(`模块 catalog ${field} 必须是数组`)
+  return value.map((item, index) => parseResourceDependency(item, `${field}[${index}]`))
+}
+
 function parsePackageDependency(value: unknown, field: string): HostAppPackageDependency {
   if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
   if (typeof value.id !== 'string' || value.id.trim().length === 0) {
@@ -244,6 +251,22 @@ function parsePackageDependency(value: unknown, field: string): HostAppPackageDe
     version: optionalString(value.version, `${field}.version`),
     required: optionalBoolean(value.required, `${field}.required`),
     delivery: optionalPackageDependencyDelivery(value.delivery, `${field}.delivery`),
+  }
+}
+
+function parseResourceDependency(value: unknown, field: string): HostAppResourceDependency {
+  const dependency = parsePackageDependency(value, field)
+  if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
+
+  return {
+    ...dependency,
+    downloadUrl: optionalString(value.downloadUrl, `${field}.downloadUrl`),
+    fallbackUrl: optionalString(value.fallbackUrl, `${field}.fallbackUrl`),
+    archiveType: optionalArchiveType(value.archiveType),
+    sha256: optionalString(value.sha256, `${field}.sha256`),
+    sizeBytes: optionalPositiveNumber(value.sizeBytes, `${field}.sizeBytes`),
+    resourceDirectoryName: optionalString(value.resourceDirectoryName, `${field}.resourceDirectoryName`),
+    manifestFileName: optionalString(value.manifestFileName, `${field}.manifestFileName`),
   }
 }
 

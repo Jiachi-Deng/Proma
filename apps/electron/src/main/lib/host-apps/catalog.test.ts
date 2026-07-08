@@ -40,8 +40,16 @@ describe('host app module catalog', () => {
       resourceDependencies: [
         {
           id: 'open-design-resources',
+          name: 'OpenDesign resources',
+          version: '>=1.0.0',
           required: true,
           delivery: 'resource-pack',
+          downloadUrl: 'file:///tmp/open-design-resources.zip',
+          archiveType: 'zip',
+          sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          sizeBytes: 128,
+          resourceDirectoryName: 'open-design-resources',
+          manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
         },
       ],
     })
@@ -65,8 +73,16 @@ describe('host app module catalog', () => {
     })
     expect(loaded?.packages[0]?.installation.resourceDependencies?.[0]).toEqual({
       id: 'open-design-resources',
+      name: 'OpenDesign resources',
+      version: '>=1.0.0',
       required: true,
       delivery: 'resource-pack',
+      downloadUrl: 'file:///tmp/open-design-resources.zip',
+      archiveType: 'zip',
+      sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      sizeBytes: 128,
+      resourceDirectoryName: 'open-design-resources',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
     })
   })
 

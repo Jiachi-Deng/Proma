@@ -152,7 +152,7 @@ export interface HostAppInstallationManifest {
   runtimeManifestPath?: string
   dependencyMaterializationReportPath?: string
   runtimeDependencies?: HostAppPackageDependency[]
-  resourceDependencies?: HostAppPackageDependency[]
+  resourceDependencies?: HostAppResourceDependency[]
 }
 
 export interface HostAppPackageDependency {
@@ -161,6 +161,16 @@ export interface HostAppPackageDependency {
   version?: string
   required?: boolean
   delivery?: HostAppPackageDependencyDelivery
+}
+
+export interface HostAppResourceDependency extends HostAppPackageDependency {
+  downloadUrl?: string
+  fallbackUrl?: string
+  archiveType?: 'zip'
+  sha256?: string
+  sizeBytes?: number
+  resourceDirectoryName?: string
+  manifestFileName?: string
 }
 
 export interface HostAppModuleCatalogEntry {
