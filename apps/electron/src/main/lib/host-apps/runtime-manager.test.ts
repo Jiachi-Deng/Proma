@@ -287,6 +287,85 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(manager.get('open-design')?.status).toBe('error')
   })
 
+  test('Given a required shared runtime pack is unavailable When starting Then it fails before spawning', async () => {
+    const root = makeTempRoot()
+    const workspaceRoot = path.join(root, 'vendor', 'openscience')
+    const markerPath = path.join(root, 'should-not-spawn.txt')
+    mkdirSync(workspaceRoot, { recursive: true })
+    writeFileSync(path.join(workspaceRoot, 'package.json'), '{"name":"openscience"}', 'utf-8')
+    writeExecutable(
+      path.join(workspaceRoot, 'run-package.sh'),
+      [
+        '#!/bin/sh',
+        `printf 'spawned\\n' > ${shellQuote(markerPath)}`,
+        'exit 0',
+      ].join('\n'),
+    )
+
+    const manifest = createLongRunningNativeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...manifest,
+          adapter: {
+            ...manifest.adapter,
+            command: './run-package.sh',
+            args: [],
+          },
+        },
+      ],
+      runtimeDependencyErrors: {
+        openscience: {
+          code: 'HOST_APP_RUNTIME_PACK_MISSING',
+          message: 'OpenScience 缺少必需 runtime pack',
+          details: 'Bun >=2.0.0: No usable Bun binary found in declared runtime pack resources',
+        },
+      },
+    })
+
+    const start = await manager.start('openscience')
+
+    expect(start.ok).toBe(false)
+    expect(start.error?.code).toBe('HOST_APP_RUNTIME_PACK_MISSING')
+    expect(existsSync(markerPath)).toBe(false)
+    expect(manager.get('openscience')?.status).toBe('error')
+  })
+
+  test('Given a required shared runtime pack is unavailable When installing Then it fails before downloading', async () => {
+    const root = makeTempRoot()
+    const manifest = createLongRunningNativeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...manifest,
+          installation: {
+            source: 'downloadable',
+            downloadUrl: 'http://127.0.0.1:9/should-not-download.zip',
+          },
+        },
+      ],
+      runtimeDependencyErrors: {
+        openscience: {
+          code: 'HOST_APP_RUNTIME_PACK_MISSING',
+          message: 'OpenScience 缺少必需 runtime pack',
+          details: 'Bun >=2.0.0: No usable Bun binary found in declared runtime pack resources',
+        },
+      },
+    })
+
+    const install = await manager.install('openscience')
+
+    expect(install.ok).toBe(false)
+    expect(install.error?.code).toBe('HOST_APP_RUNTIME_PACK_MISSING')
+    expect(install.error?.details).toContain('Bun >=2.0.0')
+  })
+
   test('Given standalone downloadable package runtime manifest When starting Then package root drives cwd and command', async () => {
     const root = makeTempRoot()
     const workspaceRoot = path.join(root, 'vendor', 'open-design')

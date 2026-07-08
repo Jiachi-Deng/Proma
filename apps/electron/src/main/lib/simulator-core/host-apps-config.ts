@@ -1,36 +1,49 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
-import { loadHostAppModuleCatalog, type HostAppModuleCatalogRefreshOptions } from '../host-apps/catalog'
+import type { HostAppErrorInfo, HostAppId, HostAppManifest, HostAppModuleCatalog } from '@proma/shared'
+import {
+  applyHostAppModuleCatalog,
+  loadHostAppModuleCatalog,
+  type HostAppModuleCatalogRefreshOptions,
+} from '../host-apps/catalog'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
+import {
+  resolveBundledRuntimePackPathPrefixes,
+  resolveRuntimePackDependencies,
+  type RuntimePackResolutionOptions,
+} from '../host-apps/runtime-packs'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 
-interface BundledRuntimePathOptions {
-  resourcesDirs?: string[]
-  platform?: NodeJS.Platform
-  arch?: string
+export interface HostAppRuntimeDependencyOptions {
+  runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
+  runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
 }
 
 export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOptions {
   const hostStateDir = resolveSimulatorHostStateDir()
   const catalogPath = resolveInitialHostAppCatalogPath(hostStateDir)
+  const moduleCatalog = loadHostAppModuleCatalog(catalogPath, {
+    expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
+    signaturePath: resolveInitialHostAppCatalogSignaturePath(catalogPath, hostStateDir),
+    publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
+  })
+
+  const runtimeDependencyResolution = resolveHostAppRuntimeDependencyOptions(
+    DEFAULT_HOST_APP_MANIFESTS,
+    moduleCatalog,
+  )
 
   return {
     startDir: __dirname,
     simulatorRoot: process.env.PROMA_SIMULATOR_ROOT,
     manifests: DEFAULT_HOST_APP_MANIFESTS,
-    moduleCatalog: loadHostAppModuleCatalog(catalogPath, {
-      expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
-      signaturePath: resolveInitialHostAppCatalogSignaturePath(catalogPath, hostStateDir),
-      publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
-    }),
+    moduleCatalog,
     allowedWorkspaceRoots: ['vendor'],
     hostStateDir,
     promaOrigin: resolvePromaOrigin(),
-    runtimePathPrefixes: {
-      'open-design': resolveOpenDesignRuntimePathPrefixes(),
-    },
+    runtimePathPrefixes: runtimeDependencyResolution.runtimePathPrefixes,
+    runtimeDependencyErrors: runtimeDependencyResolution.runtimeDependencyErrors,
     adapterProfileOverrides: resolveAdapterProfileOverrides(),
   }
 }
@@ -97,14 +110,67 @@ function parsePositiveInteger(value?: string): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
-function resolveOpenDesignRuntimePathPrefixes(): string[] {
+export function resolveHostAppRuntimePathPrefixes(
+  manifests: readonly HostAppManifest[],
+  moduleCatalog: HostAppModuleCatalog | null | undefined,
+  options: RuntimePackResolutionOptions = {},
+): Partial<Record<HostAppId, string[]>> {
+  return resolveHostAppRuntimeDependencyOptions(manifests, moduleCatalog, options).runtimePathPrefixes
+}
+
+export function resolveHostAppRuntimeDependencyErrors(
+  manifests: readonly HostAppManifest[],
+  moduleCatalog: HostAppModuleCatalog | null | undefined,
+  options: RuntimePackResolutionOptions = {},
+): Partial<Record<HostAppId, HostAppErrorInfo>> {
+  return resolveHostAppRuntimeDependencyOptions(manifests, moduleCatalog, options).runtimeDependencyErrors
+}
+
+export function resolveHostAppRuntimeDependencyOptions(
+  manifests: readonly HostAppManifest[],
+  moduleCatalog: HostAppModuleCatalog | null | undefined,
+  options: RuntimePackResolutionOptions = {},
+): HostAppRuntimeDependencyOptions {
+  const effectiveManifests = applyHostAppModuleCatalog(manifests, moduleCatalog)
+  const runtimePathPrefixes: Partial<Record<HostAppId, string[]>> = {}
+  const runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>> = {}
+
+  for (const manifest of effectiveManifests) {
+    const runtimeDependencyResolution = resolveRuntimePackDependencies(
+      manifest.installation?.runtimeDependencies,
+      options,
+    )
+    const declaredRuntimePrefixes = runtimeDependencyResolution.pathPrefixes
+    const appSpecificPrefixes = manifest.id === 'open-design'
+      ? resolveOpenDesignRuntimePathPrefixesWithOptions(options)
+      : []
+    const pathPrefixes = unique([...appSpecificPrefixes, ...declaredRuntimePrefixes])
+    if (pathPrefixes.length > 0) runtimePathPrefixes[manifest.id] = pathPrefixes
+    if (runtimeDependencyResolution.missingRequired.length > 0) {
+      runtimeDependencyErrors[manifest.id] = {
+        code: 'HOST_APP_RUNTIME_PACK_MISSING',
+        message: `${manifest.name} 缺少必需 runtime pack`,
+        details: runtimeDependencyResolution.missingRequired
+          .map(formatMissingRuntimeDependency)
+          .join('\n'),
+      }
+    }
+  }
+
+  return {
+    runtimePathPrefixes,
+    runtimeDependencyErrors,
+  }
+}
+
+function resolveOpenDesignRuntimePathPrefixesWithOptions(options: RuntimePackResolutionOptions): string[] {
   const candidates = [
     normalizeRuntimeBinaryPath(process.env.PROMA_OPEN_DESIGN_NODE24_PATH),
     ...splitRuntimePathPrefixes(process.env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES),
-    ...resolveBundledOpenDesignNode24PathPrefixes(),
+    ...resolveBundledOpenDesignNode24PathPrefixes(options),
   ].filter((item): item is string => Boolean(item))
 
-  return Array.from(new Set(candidates))
+  return unique(candidates)
 }
 
 function resolveAdapterProfileOverrides(): HostAppRuntimeManagerOptions['adapterProfileOverrides'] | undefined {
@@ -113,28 +179,9 @@ function resolveAdapterProfileOverrides(): HostAppRuntimeManagerOptions['adapter
 }
 
 export function resolveBundledOpenDesignNode24PathPrefixes(
-  options: BundledRuntimePathOptions = {},
+  options: RuntimePackResolutionOptions = {},
 ): string[] {
-  const platform = options.platform ?? process.platform
-  const arch = options.arch ?? process.arch
-  const nodeBinaryName = platform === 'win32' ? 'node.exe' : 'node'
-  const platformArch = `${platform}-${arch}`
-  const candidates = resolveBundledResourcesDirs(options.resourcesDirs)
-    .flatMap((resourcesDir) => {
-      const runtimeRoot = path.join(resourcesDir, 'runtimes', 'node24')
-      return [
-        path.join(runtimeRoot, platformArch, 'bin', nodeBinaryName),
-        path.join(runtimeRoot, platformArch, nodeBinaryName),
-        path.join(runtimeRoot, 'bin', nodeBinaryName),
-        path.join(runtimeRoot, nodeBinaryName),
-      ]
-    })
-
-  const prefixes = candidates
-    .filter(isNode24Executable)
-    .map((nodePath) => path.dirname(nodePath))
-
-  return Array.from(new Set(prefixes))
+  return resolveBundledRuntimePackPathPrefixes('node24', options)
 }
 
 function splitRuntimePathPrefixes(value?: string): Array<string | null> {
@@ -151,35 +198,22 @@ function normalizeRuntimePathPrefix(value?: string): string | null {
 function normalizeRuntimeBinaryPath(value?: string): string | null {
   const trimmed = value?.trim()
   if (!trimmed) return null
-  return isNodeBinaryName(path.basename(trimmed)) ? path.dirname(trimmed) : trimmed
+  return isRuntimeBinaryName(path.basename(trimmed)) ? path.dirname(trimmed) : trimmed
 }
 
-function resolveBundledResourcesDirs(overrides?: string[]): string[] {
-  const processWithResourcesPath = process as NodeJS.Process & { resourcesPath?: string }
-  const candidates = overrides ?? [
-    processWithResourcesPath.resourcesPath,
-    path.join(__dirname, 'resources'),
-    path.join(__dirname, '..', 'resources'),
-  ]
-
-  return Array.from(new Set(candidates.filter((item): item is string => Boolean(item?.trim()))))
+function isRuntimeBinaryName(value: string): boolean {
+  return value === 'node' || value === 'node.exe' || value === 'bun' || value === 'bun.exe'
 }
 
-function isNodeBinaryName(value: string): boolean {
-  return value === 'node' || value === 'node.exe'
+function formatMissingRuntimeDependency(
+  item: ReturnType<typeof resolveRuntimePackDependencies>['missingRequired'][number],
+): string {
+  const dependencyName = item.dependency.name ?? item.dependency.id
+  const version = item.dependency.version ? ` ${item.dependency.version}` : ''
+  const reason = item.reason ?? item.pack?.reason ?? 'runtime pack unavailable'
+  return `${dependencyName}${version}: ${reason}`
 }
 
-function isNode24Executable(nodePath: string): boolean {
-  if (!fs.existsSync(nodePath)) return false
-
-  try {
-    const version = execFileSync(nodePath, ['--version'], {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
-    }).trim()
-    return /^v24\./.test(version)
-  } catch {
-    return false
-  }
+function unique(values: string[]): string[] {
+  return [...new Set(values)]
 }

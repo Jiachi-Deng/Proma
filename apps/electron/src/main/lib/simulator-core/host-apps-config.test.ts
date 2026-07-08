@@ -6,7 +6,10 @@ import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
   resolveBundledOpenDesignNode24PathPrefixes,
+  resolveHostAppRuntimeDependencyErrors,
+  resolveHostAppRuntimePathPrefixes,
 } from './host-apps-config'
+import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
 
 const hostAppConfigEnvKeys = [
   'PROMA_HOST_APP_CATALOG_URL',
@@ -95,6 +98,119 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     expect(createSimulatorHostAppRuntimeOptions().adapterProfileOverrides).toEqual({
       'open-design': 'packaged-headless',
     })
+  })
+
+  test('Given catalog runtime dependencies and bundled Bun runtime When resolving prefixes Then applies shared runtime pack to OpenScience', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-runtime-'))
+    try {
+      const resourcesDir = path.join(tempRoot, 'resources')
+      const bunBinDir = path.join(resourcesDir, 'runtimes', 'bun', 'darwin-arm64', 'bin')
+      mkdirSync(bunBinDir, { recursive: true })
+      writeExecutable(path.join(bunBinDir, 'bun'), '1.3.5')
+
+      const prefixes = resolveHostAppRuntimePathPrefixes(DEFAULT_HOST_APP_MANIFESTS, {
+        schemaVersion: 'host-app-module-catalog-v0',
+        packages: [
+          {
+            id: 'openscience',
+            installation: {
+              source: 'downloadable',
+              runtimeDependencies: [
+                {
+                  id: 'bun',
+                  name: 'Bun',
+                  version: '>=1.3.5',
+                  required: true,
+                },
+              ],
+            },
+          },
+        ],
+      }, {
+        resourcesDirs: [resourcesDir],
+        platform: 'darwin',
+        arch: 'arm64',
+      })
+
+      expect(prefixes.openscience).toEqual([bunBinDir])
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  test('Given OpenDesign explicit runtime and catalog runtime dependency When resolving prefixes Then explicit runtime stays first', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-runtime-'))
+    try {
+      const resourcesDir = path.join(tempRoot, 'resources')
+      const explicitBinDir = path.join(tempRoot, 'explicit-node24', 'bin')
+      const bundledBinDir = path.join(resourcesDir, 'runtimes', 'node24', 'darwin-arm64', 'bin')
+      mkdirSync(explicitBinDir, { recursive: true })
+      mkdirSync(bundledBinDir, { recursive: true })
+      writeExecutable(path.join(explicitBinDir, 'node'), 'v24.10.0')
+      writeExecutable(path.join(bundledBinDir, 'node'), 'v24.11.1')
+      process.env.PROMA_OPEN_DESIGN_NODE24_PATH = path.join(explicitBinDir, 'node')
+
+      const prefixes = resolveHostAppRuntimePathPrefixes(DEFAULT_HOST_APP_MANIFESTS, {
+        schemaVersion: 'host-app-module-catalog-v0',
+        packages: [
+          {
+            id: 'open-design',
+            installation: {
+              source: 'downloadable',
+              runtimeDependencies: [
+                {
+                  id: 'node',
+                  name: 'Node.js',
+                  version: '>=24.0.0 <25.0.0',
+                  required: true,
+                },
+              ],
+            },
+          },
+        ],
+      }, {
+        resourcesDirs: [resourcesDir],
+        platform: 'darwin',
+        arch: 'arm64',
+      })
+
+      expect(prefixes['open-design']).toEqual([
+        explicitBinDir,
+        bundledBinDir,
+      ])
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  test('Given required catalog runtime pack is missing When resolving dependency errors Then module gets a preflight error', () => {
+    const errors = resolveHostAppRuntimeDependencyErrors(DEFAULT_HOST_APP_MANIFESTS, {
+      schemaVersion: 'host-app-module-catalog-v0',
+      packages: [
+        {
+          id: 'openscience',
+          installation: {
+            source: 'downloadable',
+            runtimeDependencies: [
+              {
+                id: 'bun',
+                name: 'Bun',
+                version: '>=2.0.0',
+                required: true,
+              },
+            ],
+          },
+        },
+      ],
+    }, {
+      resourcesDirs: [path.join('/tmp', 'proma-missing-runtime-packs')],
+      platform: 'darwin',
+      arch: 'arm64',
+    })
+
+    expect(errors.openscience?.code).toBe('HOST_APP_RUNTIME_PACK_MISSING')
+    expect(errors.openscience?.message).toContain('OpenScience')
+    expect(errors.openscience?.details).toContain('Bun >=2.0.0')
   })
 })
 

@@ -31,6 +31,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   hostStateDir?: string
   promaOrigin?: string
   runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
+  runtimeDependencyErrors?: Partial<Record<HostAppId, HostAppErrorInfo>>
   adapterProfileOverrides?: Partial<Record<HostAppId, string>>
   healthMonitorIntervalMs?: number
 }
@@ -45,7 +46,8 @@ export class HostAppRuntimeManager {
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
   private readonly promaOrigin: string
-  private readonly runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
+  private runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
+  private runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
   private readonly adapterProfileOverrides: Partial<Record<HostAppId, string>>
   private readonly healthMonitorIntervalMs: number
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
@@ -58,6 +60,7 @@ export class HostAppRuntimeManager {
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
+    this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
     this.adapterProfileOverrides = options.adapterProfileOverrides ?? {}
     this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
     this.registryOptions = {
@@ -81,6 +84,14 @@ export class HostAppRuntimeManager {
     this.syncDiscoveredApps()
   }
 
+  setRuntimeDependencyResolution(options: Pick<
+    HostAppRuntimeManagerOptions,
+    'runtimePathPrefixes' | 'runtimeDependencyErrors'
+  >): void {
+    this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
+    this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
+  }
+
   async start(id: HostAppId, projectDir?: string): Promise<HostAppActionResult> {
     const current = this.get(id)
     if (!current) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
@@ -98,6 +109,19 @@ export class HostAppRuntimeManager {
     if (current.status === 'missing') return { ok: false, app: current, error: current.lastError }
     if (current.status === 'running' || current.status === 'active') return { ok: true, app: current }
     if (current.manifest?.kind === 'host') return { ok: true, app: current }
+    const runtimeDependencyError = this.runtimeDependencyErrors[id]
+    if (runtimeDependencyError) {
+      const failedState = this.updateState(id, {
+        ...current,
+        status: 'error',
+        lastError: runtimeDependencyError,
+        runtime: {
+          ...current.runtime,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return { ok: false, app: failedState, error: runtimeDependencyError }
+    }
 
     const discoveredManifest = current.manifest
     if (!discoveredManifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
@@ -252,6 +276,14 @@ export class HostAppRuntimeManager {
         details: installation?.message,
       }
       return { ok: false, app: this.applyInstallError(id, current, error), error }
+    }
+    const runtimeDependencyError = this.runtimeDependencyErrors[id]
+    if (runtimeDependencyError) {
+      return {
+        ok: false,
+        app: this.applyInstallError(id, current, runtimeDependencyError),
+        error: runtimeDependencyError,
+      }
     }
 
     const downloadUrl = current.manifest?.installation?.downloadUrl
