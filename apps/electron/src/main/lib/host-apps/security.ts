@@ -52,15 +52,21 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
   env.PROMA_HOST_APP_ID = manifest.id
   env.PROMA_HOST_STATE_DIR = options.hostStateDir
 
-  if (manifest.id === 'open-design') {
-    env.OD_DATA_DIR = path.join(options.hostStateDir, 'open-design', 'data')
+  if (manifest.kind !== 'host') {
+    const appStateDir = path.join(options.hostStateDir, manifest.id)
+    env.HOME = path.join(appStateDir, 'home')
+    env.XDG_CONFIG_HOME = path.join(appStateDir, 'config')
+    env.XDG_DATA_HOME = path.join(appStateDir, 'data')
+    env.XDG_CACHE_HOME = path.join(appStateDir, 'cache')
+    env.XDG_STATE_HOME = path.join(appStateDir, 'state')
+    env.COREPACK_HOME = path.join(appStateDir, 'corepack')
+    env.PNPM_HOME = path.join(appStateDir, 'pnpm-home')
+    env.npm_config_cache = path.join(appStateDir, 'npm-cache')
+    env.npm_config_store_dir = path.join(appStateDir, 'pnpm-store')
   }
 
-  if (manifest.id === 'openscience') {
-    env.XDG_CONFIG_HOME = path.join(options.hostStateDir, 'openscience', 'config')
-    env.XDG_DATA_HOME = path.join(options.hostStateDir, 'openscience', 'data')
-    env.XDG_CACHE_HOME = path.join(options.hostStateDir, 'openscience', 'cache')
-    env.XDG_STATE_HOME = path.join(options.hostStateDir, 'openscience', 'state')
+  if (manifest.id === 'open-design') {
+    env.OD_DATA_DIR = path.join(options.hostStateDir, 'open-design', 'data')
   }
 
   return env
