@@ -50,6 +50,34 @@ describe('host app resource pack resolver contract', () => {
     ])
   })
 
+  test('Given resource dependency is bundled When resolving dependencies Then it is satisfied by the module package', () => {
+    const resolution = resolveResourcePackDependencies([
+      {
+        id: 'open-design-resources',
+        name: 'OpenDesign resources',
+        required: true,
+        delivery: 'bundled',
+      },
+    ], {
+      resourcesDirs: [],
+    })
+
+    expect(resolution.availableResourceRoots).toEqual([])
+    expect(resolution.missingRequired).toEqual([])
+    expect(resolution.dependencies).toEqual([
+      {
+        dependency: {
+          id: 'open-design-resources',
+          name: 'OpenDesign resources',
+          required: true,
+          delivery: 'bundled',
+        },
+        required: true,
+        available: true,
+      },
+    ])
+  })
+
   test('Given required resource pack is missing When resolving dependencies Then marks it unavailable with diagnostics', () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')

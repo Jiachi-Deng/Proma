@@ -6,6 +6,7 @@ import type {
   HostAppInstallationManifest,
   HostAppInstallSource,
   HostAppPackageDependency,
+  HostAppPackageDependencyDelivery,
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
@@ -15,6 +16,7 @@ import type {
 const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
 const INSTALL_SOURCES = new Set<HostAppInstallSource>(['bundled-source', 'downloadable', 'external'])
 const RELEASE_CHANNELS = new Set<HostAppReleaseChannel>(['stable', 'beta', 'canary'])
+const PACKAGE_DEPENDENCY_DELIVERIES = new Set<HostAppPackageDependencyDelivery>(['bundled', 'resource-pack'])
 
 export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
@@ -241,7 +243,19 @@ function parsePackageDependency(value: unknown, field: string): HostAppPackageDe
     name: optionalString(value.name, `${field}.name`),
     version: optionalString(value.version, `${field}.version`),
     required: optionalBoolean(value.required, `${field}.required`),
+    delivery: optionalPackageDependencyDelivery(value.delivery, `${field}.delivery`),
   }
+}
+
+function optionalPackageDependencyDelivery(
+  value: unknown,
+  field: string,
+): HostAppPackageDependencyDelivery | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'string' || !PACKAGE_DEPENDENCY_DELIVERIES.has(value as HostAppPackageDependencyDelivery)) {
+    throw new Error(`模块 catalog ${field} 必须是 bundled 或 resource-pack`)
+  }
+  return value as HostAppPackageDependencyDelivery
 }
 
 function optionalBoolean(value: unknown, field: string): boolean | undefined {

@@ -41,6 +41,7 @@ describe('host app module catalog', () => {
         {
           id: 'open-design-resources',
           required: true,
+          delivery: 'resource-pack',
         },
       ],
     })
@@ -65,6 +66,7 @@ describe('host app module catalog', () => {
     expect(loaded?.packages[0]?.installation.resourceDependencies?.[0]).toEqual({
       id: 'open-design-resources',
       required: true,
+      delivery: 'resource-pack',
     })
   })
 
@@ -85,6 +87,26 @@ describe('host app module catalog', () => {
     const catalogPath = path.join(root, 'host-app-catalog.json')
     const catalog = createCatalog('file:///tmp/open-design.zip', {
       channel: 'nightly' as NonNullable<HostAppManifest['installation']>['channel'],
+    })
+    writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath)
+
+    expect(loaded).toBeNull()
+  })
+
+  test('Given catalog with unsupported dependency delivery When load catalog Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalog = createCatalog('file:///tmp/open-design.zip', {
+      resourceDependencies: [
+        {
+          id: 'open-design-resources',
+          delivery: 'sidecar' as NonNullable<
+            NonNullable<HostAppManifest['installation']>['resourceDependencies']
+          >[number]['delivery'],
+        },
+      ],
     })
     writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
 

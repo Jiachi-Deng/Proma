@@ -77,8 +77,17 @@ export function resolveResourcePackDependencies(
     resolveResourcePackStatus(definition, options),
   ]))
   const dependencyStatuses = (dependencies ?? []).map((dependency) => {
-    const pack = findResourcePackForDependency(dependency, definitions, statuses)
     const required = dependency.required !== false
+    const delivery = dependency.delivery ?? 'resource-pack'
+    if (delivery === 'bundled') {
+      return {
+        dependency,
+        required,
+        available: true,
+      }
+    }
+
+    const pack = findResourcePackForDependency(dependency, definitions, statuses)
     if (!pack) {
       return {
         dependency,

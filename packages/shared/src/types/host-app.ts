@@ -135,6 +135,8 @@ export interface HostAppRequirementsManifest {
   runtimes?: HostAppRuntimeRequirement[]
 }
 
+export type HostAppPackageDependencyDelivery = 'bundled' | 'resource-pack'
+
 export interface HostAppInstallationManifest {
   source: HostAppInstallSource
   version?: string
@@ -158,6 +160,7 @@ export interface HostAppPackageDependency {
   name?: string
   version?: string
   required?: boolean
+  delivery?: HostAppPackageDependencyDelivery
 }
 
 export interface HostAppModuleCatalogEntry {
