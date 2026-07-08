@@ -32,6 +32,30 @@ describe('host app module catalog', () => {
     expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/open-design.zip')
   })
 
+  test('Given catalog expected sha256 When hash matches Then loads catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalogContent = JSON.stringify(createCatalog('file:///tmp/open-design.zip'))
+    writeFileSync(catalogPath, catalogContent, 'utf-8')
+    const expectedSha256 = createHash('sha256').update(catalogContent).digest('hex')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath, { expectedSha256: `sha256:${expectedSha256}` })
+
+    expect(loaded?.packages[0]?.id).toBe('open-design')
+  })
+
+  test('Given catalog expected sha256 When hash mismatches Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    writeFileSync(catalogPath, JSON.stringify(createCatalog('file:///tmp/open-design.zip')), 'utf-8')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath, {
+      expectedSha256: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    })
+
+    expect(loaded).toBeNull()
+  })
+
   test('Given catalog package metadata When listing host apps Then manifest installation is overlaid', () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {

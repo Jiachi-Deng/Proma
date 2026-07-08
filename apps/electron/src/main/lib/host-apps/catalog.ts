@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import type {
   HostAppId,
@@ -11,11 +12,20 @@ import type {
 const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
 const INSTALL_SOURCES = new Set<HostAppInstallSource>(['bundled-source', 'downloadable', 'external'])
 
-export function loadHostAppModuleCatalog(catalogPath?: string): HostAppModuleCatalog | null {
+export interface HostAppModuleCatalogLoadOptions {
+  expectedSha256?: string
+}
+
+export function loadHostAppModuleCatalog(
+  catalogPath?: string,
+  options: HostAppModuleCatalogLoadOptions = {},
+): HostAppModuleCatalog | null {
   if (!catalogPath) return null
 
   try {
-    return parseHostAppModuleCatalog(JSON.parse(fs.readFileSync(catalogPath, 'utf-8')))
+    const content = fs.readFileSync(catalogPath, 'utf-8')
+    assertCatalogSha256(content, options.expectedSha256)
+    return parseHostAppModuleCatalog(JSON.parse(content))
   } catch (error) {
     console.warn('[Host Apps] 模块 catalog 加载失败', error)
     return null
@@ -114,6 +124,25 @@ function optionalStringArray(value: unknown, field: string): string[] | undefine
     throw new Error(`模块 catalog ${field} 必须是字符串数组`)
   }
   return value
+}
+
+function assertCatalogSha256(content: string, expectedSha256?: string): void {
+  const expected = normalizeSha256(expectedSha256)
+  if (!expected) return
+
+  const actual = createHash('sha256').update(content).digest('hex')
+  if (actual !== expected) {
+    throw new Error(`模块 catalog sha256 校验失败: expected ${expected}, actual ${actual}`)
+  }
+}
+
+function normalizeSha256(value?: string): string | null {
+  if (!value) return null
+  const normalized = value.startsWith('sha256:') ? value.slice('sha256:'.length) : value
+  if (!/^[a-f0-9]{64}$/i.test(normalized)) {
+    throw new Error('模块 catalog sha256 格式无效')
+  }
+  return normalized.toLowerCase()
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
