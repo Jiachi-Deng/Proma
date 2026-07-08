@@ -118,6 +118,7 @@ export class HostAppRuntimeManager {
     const requirementError = await checkHostAppRequirements(manifest, {
       cwd: this.resolveCwd(manifest),
       env: this.buildEnv(manifest),
+      workspaceRoot: this.resolveWorkspaceRoot(manifest),
     })
     if (requirementError) {
       const failedState = this.updateState(id, {

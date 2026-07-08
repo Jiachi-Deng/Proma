@@ -1,15 +1,21 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import type { HostAppErrorInfo, HostAppManifest, HostAppRuntimeRequirement } from '@proma/shared'
 
 export interface HostAppRequirementContext {
   cwd: string
   env: NodeJS.ProcessEnv
+  workspaceRoot: string
 }
 
 export async function checkHostAppRequirements(
   manifest: HostAppManifest,
   context: HostAppRequirementContext,
 ): Promise<HostAppErrorInfo | null> {
+  const artifactsError = checkRequiredArtifacts(manifest, context)
+  if (artifactsError) return artifactsError
+
   for (const runtime of manifest.requirements?.runtimes ?? []) {
     const error = await checkRuntimeRequirement(runtime, context)
     if (error) {
@@ -21,6 +27,39 @@ export async function checkHostAppRequirements(
   }
 
   return null
+}
+
+function checkRequiredArtifacts(
+  manifest: HostAppManifest,
+  context: HostAppRequirementContext,
+): HostAppErrorInfo | null {
+  const requiredArtifacts = manifest.adapter.requiredArtifacts ?? []
+  if (requiredArtifacts.length === 0) return null
+
+  const workspaceRoot = path.resolve(context.workspaceRoot)
+  const missingArtifacts: string[] = []
+
+  for (const artifact of requiredArtifacts) {
+    const artifactPath = path.resolve(workspaceRoot, artifact)
+    if (!isPathInside(artifactPath, workspaceRoot)) {
+      return {
+        code: 'HOST_APP_ARTIFACT_PATH_DENIED',
+        message: `${manifest.name} 启动产物路径越界: ${artifact}`,
+      }
+    }
+    if (!existsSync(artifactPath)) missingArtifacts.push(artifact)
+  }
+
+  if (missingArtifacts.length === 0) return null
+
+  return {
+    code: 'HOST_APP_ARTIFACTS_MISSING',
+    message: `${manifest.name} 缺少启动产物`,
+    details: [
+      `缺少文件: ${missingArtifacts.join(', ')}`,
+      '如果这是下载模块，请重新安装模块包；如果这是本地源码，请先构建对应 workspace 产物。',
+    ].join('\n'),
+  }
 }
 
 async function checkRuntimeRequirement(
@@ -144,4 +183,9 @@ function formatVersionRequirement(runtime: HostAppRuntimeRequirement): string {
     runtime.minVersion ? `>= ${runtime.minVersion}` : null,
     runtime.maxVersionExclusive ? `< ${runtime.maxVersionExclusive}` : null,
   ].filter(Boolean).join(' ') || '当前要求'
+}
+
+function isPathInside(childPath: string, parentPath: string): boolean {
+  const relativePath = path.relative(parentPath, childPath)
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
 }

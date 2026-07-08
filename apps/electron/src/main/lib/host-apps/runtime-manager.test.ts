@@ -172,6 +172,63 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(stop.ok).toBe(true)
   })
 
+  test('Given packaged profile is missing required artifacts When starting Then reports preflight error', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
+    const markerPath = path.join(root, 'should-not-spawn.txt')
+    mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
+    mkdirSync(fakeBinDir, { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(
+      path.join(fakeBinDir, 'headless'),
+      [
+        '#!/bin/sh',
+        `printf 'spawned\\n' > ${shellQuote(markerPath)}`,
+        'exit 0',
+      ].join('\n'),
+    )
+
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...sourceManifest,
+          requirements: undefined,
+          adapter: {
+            ...sourceManifest.adapter,
+            profile: 'source-dev',
+            command: 'source-dev',
+            args: [],
+            launchProfiles: {
+              'packaged-headless': {
+                profile: 'packaged-headless',
+                command: path.join(fakeBinDir, 'headless'),
+                args: [],
+                requiredArtifacts: [
+                  'apps/packaged/dist/headless.mjs',
+                ],
+              },
+            },
+          },
+        },
+      ],
+      adapterProfileOverrides: {
+        'open-design': 'packaged-headless',
+      },
+    })
+
+    const start = await manager.start('open-design')
+
+    expect(start.ok).toBe(false)
+    expect(start.error?.code).toBe('HOST_APP_ARTIFACTS_MISSING')
+    expect(start.error?.details).toContain('apps/packaged/dist/headless.mjs')
+    expect(existsSync(markerPath)).toBe(false)
+    expect(manager.get('open-design')?.status).toBe('error')
+  })
+
   test('Given OpenDesign web UI health fails while daemon is alive When monitor runs Then state becomes error', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-runtime', 'bin')

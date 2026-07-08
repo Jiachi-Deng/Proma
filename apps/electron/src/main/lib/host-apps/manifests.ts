@@ -95,6 +95,17 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
           args: [
             'apps/packaged/dist/headless.mjs',
           ],
+          requiredArtifacts: [
+            'apps/packaged/dist/headless.mjs',
+            'apps/daemon/dist/sidecar/index.js',
+            'apps/web/dist/sidecar/index.js',
+            'apps/web/.next/BUILD_ID',
+            'packages/launcher-proto/dist/index.mjs',
+            'packages/platform/dist/index.mjs',
+            'packages/release/dist/index.mjs',
+            'packages/sidecar/dist/index.mjs',
+            'packages/sidecar-proto/dist/index.mjs',
+          ],
         },
       },
     },

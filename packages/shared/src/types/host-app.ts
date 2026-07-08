@@ -65,6 +65,7 @@ export interface HostAppAdapterLaunchProfile {
   cwd?: string
   command?: string
   args?: string[]
+  requiredArtifacts?: string[]
 }
 
 export interface HostAppAdapterManifest extends HostAppAdapterLaunchProfile {
