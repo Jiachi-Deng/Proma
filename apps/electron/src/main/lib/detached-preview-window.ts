@@ -8,7 +8,9 @@
 import { app, BrowserWindow, screen, shell } from 'electron'
 import type { Rectangle } from 'electron'
 import { basename, join } from 'path'
+import { pathToFileURL } from 'node:url'
 import type { DetachedPreviewWindowData, DetachedPreviewWindowInput } from '@proma/shared'
+import { decideRendererNavigation, decideWindowOpen } from './window-navigation-security'
 
 const previewDataById = new Map<string, DetachedPreviewWindowData>()
 const previewWindowsById = new Map<string, BrowserWindow>()
@@ -109,10 +111,16 @@ export function openDetachedPreviewWindow(
   installDetachedPreviewShortcuts(win)
 
   const isDev = !app.isPackaged
+  const rendererEntryPath = join(__dirname, 'renderer', 'index.html')
+  const navigationPolicy = {
+    isDev,
+    productionRendererFileUrl: pathToFileURL(rendererEntryPath).toString(),
+  }
+
   if (isDev) {
     win.loadURL(`http://localhost:5173?window=detached-preview&previewId=${encodeURIComponent(id)}`)
   } else {
-    win.loadFile(join(__dirname, 'renderer', 'index.html'), {
+    win.loadFile(rendererEntryPath, {
       query: { window: 'detached-preview', previewId: id },
     })
   }
@@ -121,18 +129,25 @@ export function openDetachedPreviewWindow(
     if (!win.isDestroyed()) win.show()
   })
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url)
+  win.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    const decision = decideWindowOpen(url, {
+      ...navigationPolicy,
+      referrerUrl: referrer.url,
+    })
+
+    if (decision.openExternal) {
+      void shell.openExternal(url)
     }
     return { action: 'deny' }
   })
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (isDev && url.startsWith('http://localhost:')) return
+    const decision = decideRendererNavigation(url, navigationPolicy)
+    if (decision.allow) return
+
     event.preventDefault()
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url)
+    if (decision.openExternal) {
+      void shell.openExternal(url)
     }
   })
 

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, screen, shell } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
+import { pathToFileURL } from 'node:url'
 
 // Dev 与正式版使用独立的 userData 目录，避免共享 Chromium SingletonLock 导致 dev 启动被静默退出
 // 必须在任何会读取 userData 路径的模块加载之前执行
@@ -106,6 +107,7 @@ import { feishuBridgeManager } from './lib/feishu-bridge-manager'
 import { getFeishuMultiBotConfig } from './lib/feishu-config'
 import { stopFeishuSyncSleepBlocker, syncFeishuSyncSleepBlocker } from './lib/feishu-sleep-blocker'
 import { getPersistableMainWindowState, hideMacMainWindowAfterClose } from './lib/main-window-lifecycle'
+import { decideRendererNavigation, decideWindowOpen } from './lib/window-navigation-security'
 import { dingtalkBridgeManager } from './lib/dingtalk-bridge-manager'
 import { getDingTalkMultiBotConfig } from './lib/dingtalk-config'
 import { wechatBridge } from './lib/wechat-bridge'
@@ -359,11 +361,17 @@ function createWindow(): void {
 
   // Load the renderer
   const isDev = !app.isPackaged
+  const rendererEntryPath = join(__dirname, 'renderer', 'index.html')
+  const navigationPolicy = {
+    isDev,
+    productionRendererFileUrl: pathToFileURL(rendererEntryPath).toString(),
+  }
+
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173')
     mainWindow.webContents.openDevTools()
   } else {
-    mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'))
+    mainWindow.loadFile(rendererEntryPath)
   }
 
   // 窗口就绪后，按保存的状态决定是否最大化
@@ -391,18 +399,24 @@ function createWindow(): void {
 
   // 拦截页面内导航，外部链接用系统浏览器打开，防止 Electron 窗口被覆盖
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    // 允许开发模式下的 Vite HMR 热重载
-    if (isDev && url.startsWith('http://localhost:')) return
+    const decision = decideRendererNavigation(url, navigationPolicy)
+    if (decision.allow) return
+
     event.preventDefault()
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url)
+    if (decision.openExternal) {
+      void shell.openExternal(url)
     }
   })
 
   // 拦截 window.open / target="_blank" 链接
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url)
+  mainWindow.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    const decision = decideWindowOpen(url, {
+      ...navigationPolicy,
+      referrerUrl: referrer.url,
+    })
+
+    if (decision.openExternal) {
+      void shell.openExternal(url)
     }
     return { action: 'deny' }
   })
