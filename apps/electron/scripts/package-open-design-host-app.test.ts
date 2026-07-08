@@ -219,6 +219,7 @@ describe('OpenDesign host app package builder', () => {
             id: string
             name?: string
             required?: boolean
+            delivery?: string
           }>
         }
       }>
@@ -244,6 +245,7 @@ describe('OpenDesign host app package builder', () => {
       id: 'open-design-resources',
       name: 'OpenDesign resources',
       required: true,
+      delivery: 'bundled',
     })
     expect(installation?.expectedRootMarkers).toContain('package.json')
     expect(installation?.expectedRootMarkers).toContain('pnpm-lock.yaml')
@@ -273,13 +275,16 @@ describe('OpenDesign host app package builder', () => {
       runtimeManifest: string
       dependencyMaterializationReport: string
       runtimeDependencies: Array<{ id: string }>
-      resourceDependencies: Array<{ id: string }>
+      resourceDependencies: Array<{ id: string; delivery?: string }>
     }
     expect(modulePackage.channel).toBe('stable')
     expect(modulePackage.runtimeManifest).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'node' }))
-    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'open-design-resources' }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({
+      id: 'open-design-resources',
+      delivery: 'bundled',
+    }))
   })
 
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {

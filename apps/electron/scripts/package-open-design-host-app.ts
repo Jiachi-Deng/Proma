@@ -531,6 +531,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
               id: 'open-design-resources',
               name: 'OpenDesign resources',
               required: true,
+              delivery: 'bundled',
             },
           ],
         },
@@ -602,6 +603,7 @@ function createModulePackageManifestBuffer(version: string | undefined): Buffer 
         id: 'open-design-resources',
         name: 'OpenDesign resources',
         required: true,
+        delivery: 'bundled',
       },
     ],
   }), null, 2), 'utf-8')

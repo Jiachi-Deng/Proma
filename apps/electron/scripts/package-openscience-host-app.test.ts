@@ -190,6 +190,7 @@ describe('OpenScience host app package builder', () => {
             id: string
             name?: string
             required?: boolean
+            delivery?: string
           }>
         }
       }>
@@ -216,11 +217,13 @@ describe('OpenScience host app package builder', () => {
       id: 'openscience-workspace-web',
       name: 'OpenScience workspace web',
       required: true,
+      delivery: 'bundled',
     })
     expect(installation?.resourceDependencies).toContainEqual({
       id: 'openscience-skills',
       name: 'OpenScience skills',
       required: true,
+      delivery: 'bundled',
     })
     expect(installation?.expectedRootMarkers).toContain('SIMULATOR_MODULE_PACKAGE.json')
     expect(installation?.expectedRootMarkers).toContain('SIMULATOR_RUNTIME_MANIFEST.json')
@@ -399,7 +402,7 @@ describe('OpenScience host app package builder', () => {
       channel: string
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
       runtimeDependencies: Array<{ id: string }>
-      resourceDependencies: Array<{ id: string }>
+      resourceDependencies: Array<{ id: string; delivery?: string }>
       reportedUrl: { source: string; healthUrlTemplate: string }
       launchReadyContract: {
         launchReady: boolean
@@ -420,8 +423,14 @@ describe('OpenScience host app package builder', () => {
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'skills')?.requiredArtifacts)
       .toContain('backend/cli/skills')
     expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'bun' }))
-    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'openscience-workspace-web' }))
-    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'openscience-skills' }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({
+      id: 'openscience-workspace-web',
+      delivery: 'bundled',
+    }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({
+      id: 'openscience-skills',
+      delivery: 'bundled',
+    }))
     expect(modulePackage.reportedUrl).toMatchObject({
       source: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',
