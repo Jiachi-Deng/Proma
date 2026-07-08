@@ -25,9 +25,26 @@ export interface InstallResourcePackArchiveResult {
 export interface InstallResourcePackDependencyOptions {
   dependency: HostAppResourceDependency
   resourcesDir: string
+  hostStateDir?: string
   downloadDir?: string
   signal?: AbortSignal
   onDownloadProgress?: (downloaded: number, total?: number) => void
+}
+
+export interface HostAppResourcePackInstalledRecord {
+  schemaVersion: 'host-app-resource-pack-installed-v0'
+  id: string
+  name?: string
+  version: string
+  requestedVersion?: string
+  sha256: string
+  installedAt: string
+  resourceRoot: string
+  manifestPath: string
+  downloadUrl?: string
+  fallbackUrl?: string
+  resourceDirectoryName?: string
+  manifestFileName?: string
 }
 
 export type InstallResourcePackDependencyResult =
@@ -80,6 +97,23 @@ export async function installResourcePackDependency(
       },
       expectedSha256: dependency.sha256,
     })
+    if (options.hostStateDir) {
+      writeResourcePackInstalledRecord(options.hostStateDir, {
+        schemaVersion: 'host-app-resource-pack-installed-v0',
+        id: dependency.id,
+        name: dependency.name,
+        version: result.manifest.version,
+        requestedVersion: dependency.version,
+        sha256: result.sha256,
+        installedAt: new Date().toISOString(),
+        resourceRoot: result.resourceRoot,
+        manifestPath: result.manifestPath,
+        downloadUrl: dependency.downloadUrl,
+        fallbackUrl: dependency.fallbackUrl,
+        resourceDirectoryName: dependency.resourceDirectoryName,
+        manifestFileName: dependency.manifestFileName,
+      })
+    }
 
     return {
       ...result,
@@ -88,6 +122,22 @@ export async function installResourcePackDependency(
     }
   } finally {
     archive.cleanup?.()
+  }
+}
+
+export function readResourcePackInstalledRecord(
+  hostStateDir: string,
+  resourcePackId: string,
+): HostAppResourcePackInstalledRecord | null {
+  const recordPath = resolveResourcePackInstalledRecordPath(hostStateDir, resourcePackId)
+  if (!existsSync(recordPath)) return null
+
+  try {
+    const value = JSON.parse(readFileSync(recordPath, 'utf-8')) as unknown
+    if (!isResourcePackInstalledRecord(value, resourcePackId)) return null
+    return value
+  } catch {
+    return null
   }
 }
 
@@ -246,7 +296,15 @@ async function downloadHttpToFile(
     await once(writer, 'finish')
     completed = true
   } finally {
-    if (!completed) writer.destroy()
+    if (!completed) {
+      try {
+        await reader.cancel()
+      } catch {
+        // Keep the original download/cancellation error; cleanup failures are best-effort.
+      }
+      writer.destroy()
+      await once(writer, 'close').catch(() => undefined)
+    }
   }
 }
 
@@ -262,6 +320,40 @@ function safeFileName(value: string): string {
 
 function assertNotAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('resource pack install cancelled')
+}
+
+function writeResourcePackInstalledRecord(
+  hostStateDir: string,
+  record: HostAppResourcePackInstalledRecord,
+): void {
+  const recordPath = resolveResourcePackInstalledRecordPath(hostStateDir, record.id)
+  mkdirSync(path.dirname(recordPath), { recursive: true })
+  const tempPath = `${recordPath}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(tempPath, `${JSON.stringify(omitUndefinedValues(record), null, 2)}\n`, 'utf-8')
+  renameWithRetry(tempPath, recordPath)
+}
+
+function resolveResourcePackInstalledRecordPath(hostStateDir: string, resourcePackId: string): string {
+  return path.join(hostStateDir, 'resource-pack-install-state', `${safeFileName(resourcePackId)}.json`)
+}
+
+function isResourcePackInstalledRecord(
+  value: unknown,
+  resourcePackId: string,
+): value is HostAppResourcePackInstalledRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Partial<HostAppResourcePackInstalledRecord>
+  return record.schemaVersion === 'host-app-resource-pack-installed-v0' &&
+    record.id === resourcePackId &&
+    typeof record.version === 'string' &&
+    typeof record.sha256 === 'string' &&
+    typeof record.installedAt === 'string' &&
+    typeof record.resourceRoot === 'string' &&
+    typeof record.manifestPath === 'string'
+}
+
+function omitUndefinedValues<T extends object>(value: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined))
 }
 
 function extractResourcePackArchive(

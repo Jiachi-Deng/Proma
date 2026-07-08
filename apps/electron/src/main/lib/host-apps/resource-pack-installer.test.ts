@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,11 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
 import type { HostAppResourceDependency } from '@proma/shared'
-import { installResourcePackArchive, installResourcePackDependency } from './resource-pack-installer'
+import {
+  installResourcePackArchive,
+  installResourcePackDependency,
+  readResourcePackInstalledRecord,
+} from './resource-pack-installer'
 import { resolveResourcePackDependencies, type ResourcePackDefinition } from './resource-packs'
 
 let tempDir: string | null = null
@@ -23,6 +27,7 @@ describe('host app resource pack installer', () => {
   test('Given catalog resource pack dependency with local file URL and matching integrity When installing Then resolver can read the installed resource pack', async () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')
+    const hostStateDir = path.join(root, '.state')
     const archivePath = createResourcePackArchive(root, {
       'catalog-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
         schemaVersion: 'host-app-resource-pack-v0',
@@ -48,6 +53,7 @@ describe('host app resource pack installer', () => {
     const result = await installResourcePackDependency({
       dependency,
       resourcesDir,
+      hostStateDir,
     })
 
     const expectedResourceRoot = path.join(resourcesDir, 'resource-packs', 'catalog-skills')
@@ -76,6 +82,19 @@ describe('host app resource pack installer', () => {
       available: true,
       resourceRoot: expectedResourceRoot,
       version: '2.0.0',
+    })
+    expect(readResourcePackInstalledRecord(hostStateDir, 'catalog-skills')).toMatchObject({
+      schemaVersion: 'host-app-resource-pack-installed-v0',
+      id: 'catalog-skills',
+      name: 'Catalog skills',
+      version: '2.0.0',
+      requestedVersion: '>=2.0.0',
+      sha256: sha256File(archivePath),
+      resourceRoot: expectedResourceRoot,
+      manifestPath: path.join(expectedResourceRoot, 'RESOURCE_PACK_MANIFEST.json'),
+      downloadUrl: pathToFileURL(archivePath).toString(),
+      resourceDirectoryName: 'catalog-skills',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
     })
   })
 
@@ -177,6 +196,58 @@ describe('host app resource pack installer', () => {
         dependency,
       })
       expect(readFileSync(path.join(expectedResourceRoot, 'skills', 'SKILL.md'), 'utf-8')).toBe('# HTTP skill')
+    } finally {
+      await closeServer(server)
+    }
+  })
+
+  test('Given HTTP resource pack download is cancelled When installing Then temporary archive is removed and nothing is activated', async () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const downloadDir = path.join(root, 'downloads')
+    const archivePath = createResourcePackArchive(root, {
+      'cancel-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'cancel-skills',
+        version: '3.1.0',
+      }),
+      'cancel-skills/skills/SKILL.md': '# Cancel skill',
+    })
+    const archiveBuffer = readFileSync(archivePath)
+    const server = await startResourcePackServer((_request, response) => {
+      response.writeHead(200, {
+        'content-type': 'application/zip',
+        'content-length': archiveBuffer.byteLength,
+      })
+      response.write(archiveBuffer.subarray(0, Math.min(32, archiveBuffer.byteLength)))
+    })
+    const controller = new AbortController()
+
+    try {
+      const dependency: HostAppResourceDependency = {
+        id: 'cancel-skills',
+        name: 'Cancel skills',
+        version: '>=3.1.0',
+        required: true,
+        delivery: 'resource-pack',
+        downloadUrl: `http://127.0.0.1:${getServerPort(server)}/resource-pack.zip`,
+        archiveType: 'zip',
+        sha256: sha256File(archivePath),
+        sizeBytes: archiveBuffer.byteLength,
+        resourceDirectoryName: 'cancel-skills',
+        manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+      }
+
+      await expectInstallResourcePackDependencyToThrow({
+        dependency,
+        resourcesDir,
+        downloadDir,
+        signal: controller.signal,
+        onDownloadProgress: () => controller.abort(),
+      }, 'cancelled')
+
+      expect(existsSync(path.join(resourcesDir, 'resource-packs', 'cancel-skills'))).toBe(false)
+      expect(existsSync(downloadDir) ? readdirSync(downloadDir) : []).toEqual([])
     } finally {
       await closeServer(server)
     }

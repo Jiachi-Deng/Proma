@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
+import { readResourcePackInstalledRecord } from './resource-pack-installer'
 
 let tempDir: string | null = null
 const testServers: Server[] = []
@@ -519,6 +520,16 @@ describe('HostAppRuntimeManager lifecycle', () => {
       path.join(resourcesDir, 'resource-packs', 'openscience-skills', 'skills', 'SKILL.md'),
       'utf-8',
     )).toBe('# OpenScience skill')
+    expect(readResourcePackInstalledRecord(hostStateDir, 'openscience-skills')).toMatchObject({
+      schemaVersion: 'host-app-resource-pack-installed-v0',
+      id: 'openscience-skills',
+      name: 'OpenScience skills',
+      version: '1.0.0',
+      requestedVersion: '>=1.0.0',
+      sha256: sha256File(resourceArchivePath),
+      resourceRoot: path.join(resourcesDir, 'resource-packs', 'openscience-skills'),
+      manifestPath: path.join(resourcesDir, 'resource-packs', 'openscience-skills', 'RESOURCE_PACK_MANIFEST.json'),
+    })
     expect(manager.get('openscience')?.lastError).toBeUndefined()
   })
 

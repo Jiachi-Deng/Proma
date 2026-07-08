@@ -672,6 +672,7 @@ export class HostAppRuntimeManager {
         await installResourcePackDependency({
           dependency,
           resourcesDir: this.resourcePackInstallDir(),
+          hostStateDir: this.hostStateDir,
           signal,
           onDownloadProgress: (downloaded, total) => {
             onProgress?.({
