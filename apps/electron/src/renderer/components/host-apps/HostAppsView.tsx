@@ -610,6 +610,7 @@ function HostAppCard({
   const canInstall = canInstallHostApp(app)
   const canUpdate = canUpdateHostApp(app)
   const canRollback = canRollbackHostApp(app)
+  const updateLabel = getHostAppUpdateActionLabel(app, busy)
   const running = app.status === 'running' || app.status === 'active'
   const installLabel = getInstallLabel(app)
 
@@ -719,7 +720,7 @@ function HostAppCard({
                   className="flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium bg-foreground/[0.06] text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
                 >
                   {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-                  <span>{busy ? '更新中' : '更新'}</span>
+                  <span>{updateLabel}</span>
                 </button>
               )}
               {canRollback && (
@@ -777,6 +778,7 @@ function HostAppPreview({
   const canInstall = canInstallHostApp(app)
   const canUpdate = canUpdateHostApp(app)
   const canRollback = canRollbackHostApp(app)
+  const updateLabel = getHostAppUpdateActionLabel(app, busy)
 
   if (isNativeHost) {
     return (
@@ -839,7 +841,7 @@ function HostAppPreview({
                   className="inline-flex h-9 items-center gap-1.5 rounded-md bg-foreground/[0.06] px-3 text-[13px] font-medium text-foreground/70 hover:bg-foreground/[0.10] disabled:opacity-45"
                 >
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                  <span>{busy ? '更新中' : '更新'}</span>
+                  <span>{updateLabel}</span>
                 </button>
               )}
               {canRollback && (
@@ -1004,6 +1006,12 @@ export function canUpdateHostApp(app: HostAppState): boolean {
     app.status !== 'running' &&
     app.status !== 'active'
   )
+}
+
+export function getHostAppUpdateActionLabel(app: HostAppState, busy = false): string {
+  const hasUpdate = app.installation?.updateAvailable === true
+  if (busy) return hasUpdate ? '更新中' : '重装中'
+  return hasUpdate ? '更新' : '重新安装'
 }
 
 export function canRollbackHostApp(app: HostAppState): boolean {

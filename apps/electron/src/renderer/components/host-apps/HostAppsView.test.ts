@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   canRollbackHostApp,
   canUpdateHostApp,
+  getHostAppUpdateActionLabel,
   HOST_APP_IFRAME_REFERRER_POLICY,
   HOST_APP_IFRAME_SANDBOX,
 } from './HostAppsView'
@@ -52,6 +53,24 @@ describe('Host App update affordance', () => {
       kind: 'host',
       installation: { state: 'available', source: 'bundled-source' },
     }))).toBe(false)
+  })
+
+  test('given update availability state when rendering update action then label distinguishes update from reinstall', () => {
+    const availableUpdate = createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable', updateAvailable: true },
+    })
+    const noKnownUpdate = createHostAppState({
+      id: 'open-design',
+      status: 'stopped',
+      installation: { state: 'available', source: 'downloadable', updateAvailable: false },
+    })
+
+    expect(getHostAppUpdateActionLabel(availableUpdate)).toBe('更新')
+    expect(getHostAppUpdateActionLabel(availableUpdate, true)).toBe('更新中')
+    expect(getHostAppUpdateActionLabel(noKnownUpdate)).toBe('重新安装')
+    expect(getHostAppUpdateActionLabel(noKnownUpdate, true)).toBe('重装中')
   })
 })
 
