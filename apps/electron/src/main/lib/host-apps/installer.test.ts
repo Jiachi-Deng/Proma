@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -43,6 +43,35 @@ describe('host app installer', () => {
     expect(result.installedPath).toBe(path.join(root, 'vendor', 'open-design'))
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
     expect(readFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), 'utf-8')).toContain('open-design')
+  })
+
+  test('Given existing module directory When install package succeeds Then atomically replaces it', async () => {
+    const root = makeTempRoot()
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"old-open-design"}', 'utf-8')
+    writeFileSync(path.join(installedRoot, 'old-only.txt'), 'old version', 'utf-8')
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"new-open-design"}',
+      'open-design/new-only.txt': 'new version',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      sha256: sha256File(archivePath),
+      expectedRootMarkers: ['package.json', 'new-only.txt'],
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    expect(result.installedPath).toBe(installedRoot)
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('new-open-design')
+    expect(readFileSync(path.join(installedRoot, 'new-only.txt'), 'utf-8')).toBe('new version')
+    expect(existsSync(path.join(installedRoot, 'old-only.txt'))).toBe(false)
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
   })
 
   test('Given packaged required artifacts When install package Then artifacts resolve under installed package root', async () => {
@@ -394,6 +423,40 @@ describe('host app installer', () => {
 
     expect(existsSync(path.join(root, 'vendor', 'open-design'))).toBe(false)
   })
+
+  test('Given existing module directory When replacement package fails Then keeps previous version', async () => {
+    const root = makeTempRoot()
+    const installedRoot = path.join(root, 'vendor', 'open-design')
+    mkdirSync(installedRoot, { recursive: true })
+    writeFileSync(path.join(installedRoot, 'package.json'), '{"name":"stable-open-design"}', 'utf-8')
+    writeFileSync(path.join(installedRoot, 'stable.txt'), 'stable version', 'utf-8')
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"broken-open-design","private":true}',
+      'open-design/broken.txt': 'broken version',
+      'open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json': JSON.stringify({
+        installRoot: '.',
+        isolatedInstallRootVerification: {
+          installCommand: ['sh', '-c', 'touch bad'],
+        },
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'],
+      dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    })
+
+    await expect(installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('dependency materialization 命令不受支持')
+
+    expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('stable-open-design')
+    expect(readFileSync(path.join(installedRoot, 'stable.txt'), 'utf-8')).toBe('stable version')
+    expect(existsSync(path.join(installedRoot, 'broken.txt'))).toBe(false)
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
 })
 
 function makeTempRoot(): string {
@@ -460,6 +523,13 @@ function sha256File(filePath: string): string {
 function isPathInside(childPath: string, parentPath: string): boolean {
   const relativePath = path.relative(parentPath, childPath)
   return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+}
+
+function listHiddenInstallDirs(parentDir: string): string[] {
+  if (!existsSync(parentDir)) return []
+  return readdirSync(parentDir).filter((entry) => (
+    entry.includes('.open-design.installing-') || entry.includes('.open-design.previous-')
+  ))
 }
 
 async function startDelayedZipServer(body: Buffer): Promise<{ url: string; close: () => Promise<void> }> {

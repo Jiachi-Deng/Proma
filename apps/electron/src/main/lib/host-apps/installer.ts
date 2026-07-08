@@ -45,16 +45,18 @@ export async function installHostAppPackage(
   }
 
   const targetPath = resolveInstallTargetPath(options)
-  if (existsSync(targetPath)) {
-    throw new Error(`模块目录已存在，拒绝覆盖: ${targetPath}`)
-  }
 
   const installWorkDir = path.join(options.hostStateDir, 'install-cache', options.manifest.id)
   await mkdir(installWorkDir, { recursive: true })
   const tempRoot = await mkInstallTempDir(installWorkDir)
   const archivePath = path.join(tempRoot, `package.${archiveType}`)
   const extractDir = path.join(tempRoot, 'extracted')
-  const stagePath = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.installing-${Date.now()}`)
+  const installId = `${Date.now()}-${process.pid}`
+  const targetParent = path.dirname(targetPath)
+  const targetName = path.basename(targetPath)
+  const stagePath = path.join(targetParent, `.${targetName}.installing-${installId}`)
+  const backupPath = path.join(targetParent, `.${targetName}.previous-${installId}`)
+  let backupCreated = false
 
   try {
     emitProgress(options, {
@@ -83,23 +85,40 @@ export async function installHostAppPackage(
     assertPackageMetadataFiles(payloadRoot, options.manifest.installation)
     assertNotAborted(options.signal)
     emitProgress(options, { stage: 'installing', message: '正在安装模块' })
-    await mkdir(path.dirname(targetPath), { recursive: true })
+    await mkdir(targetParent, { recursive: true })
     renameWithRetry(payloadRoot, stagePath)
 
     await materializePackageDependencies(stagePath, options)
 
     if (existsSync(targetPath)) {
-      throw new Error(`模块目录已在安装过程中被创建，拒绝覆盖: ${targetPath}`)
+      renameWithRetry(targetPath, backupPath)
+      backupCreated = true
     }
     renameWithRetry(stagePath, targetPath)
+    if (backupCreated) {
+      backupCreated = false
+      try {
+        rmSyncWithRetry(backupPath, { recursive: true, force: true })
+      } catch (cleanupError) {
+        console.warn(`[Host Apps] 旧模块备份清理失败: ${backupPath}`, cleanupError)
+      }
+    }
     emitProgress(options, { stage: 'complete', message: '模块安装完成' })
     return { installedPath: targetPath, sha256 }
   } catch (error) {
     if (existsSync(stagePath)) {
       rmSyncWithRetry(stagePath, { recursive: true, force: true })
     }
+    if (backupCreated && existsSync(backupPath)) {
+      if (existsSync(targetPath)) rmSyncWithRetry(targetPath, { recursive: true, force: true })
+      backupCreated = false
+      renameWithRetry(backupPath, targetPath)
+    }
     throw error
   } finally {
+    if (backupCreated && existsSync(backupPath)) {
+      rmSyncWithRetry(backupPath, { recursive: true, force: true })
+    }
     await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined)
   }
 }
