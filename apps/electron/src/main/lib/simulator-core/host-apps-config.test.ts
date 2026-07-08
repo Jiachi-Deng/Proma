@@ -17,6 +17,7 @@ const hostAppConfigEnvKeys = [
   'PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH',
   'PROMA_HOST_APP_CATALOG_SHA256',
   'PROMA_HOST_APP_CATALOG_TIMEOUT_MS',
+  'PROMA_OPEN_DESIGN_PROFILE',
   'PROMA_OPEN_DESIGN_NODE24_PATH',
   'PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES',
   'PROMA_SIMULATOR_ROOT',
@@ -86,6 +87,14 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     process.env.PROMA_HOST_APP_PROMA_ORIGIN = 'http://localhost:7777'
 
     expect(createSimulatorHostAppRuntimeOptions().promaOrigin).toBe('http://localhost:7777')
+  })
+
+  test('Given OpenDesign profile override When creating runtime options Then applies the adapter profile override', () => {
+    process.env.PROMA_OPEN_DESIGN_PROFILE = 'packaged-headless'
+
+    expect(createSimulatorHostAppRuntimeOptions().adapterProfileOverrides).toEqual({
+      'open-design': 'packaged-headless',
+    })
   })
 })
 

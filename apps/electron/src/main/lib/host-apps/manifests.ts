@@ -68,6 +68,35 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
         '--no-env-file',
         '--json',
       ],
+      launchProfiles: {
+        'source-dev': {
+          packageManager: 'pnpm',
+          profile: 'source-dev',
+          cwd: 'vendor/open-design',
+          command: 'corepack',
+          args: [
+            'pnpm',
+            'tools-dev',
+            'run',
+            'web',
+            '--namespace',
+            'simulator-open-design',
+            '--tools-dev-root',
+            '${hostStateDir}/open-design/runtime',
+            '--no-env-file',
+            '--json',
+          ],
+        },
+        'packaged-headless': {
+          packageManager: 'node',
+          profile: 'packaged-headless',
+          cwd: 'vendor/open-design',
+          command: 'node',
+          args: [
+            'apps/packaged/dist/headless.mjs',
+          ],
+        },
+      },
     },
     ui: {
       mode: 'embedded-localhost',
@@ -120,7 +149,7 @@ export const DEFAULT_HOST_APP_MANIFESTS: readonly HostAppManifest[] = [
     },
     metadata: {
       notes:
-        'Phase 1 uses OpenDesign tools-dev source-dev profile; readiness should wait for reported daemon.url and web.url.',
+        'Default source-dev profile uses OpenDesign tools-dev JSON readiness. Optional packaged-headless profile uses apps/packaged headless runtime and waits for its reported web URL.',
     },
   },
   {

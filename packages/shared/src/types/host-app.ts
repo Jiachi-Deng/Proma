@@ -59,13 +59,17 @@ export type HostAppInstallationState = 'available' | 'not-installed' | 'invalid'
 
 export type HostAppInstallationAction = 'download' | 'repair'
 
-export interface HostAppAdapterManifest {
-  type: HostAppAdapterType
+export interface HostAppAdapterLaunchProfile {
   packageManager?: HostAppPackageManager
   profile?: string
   cwd?: string
   command?: string
   args?: string[]
+}
+
+export interface HostAppAdapterManifest extends HostAppAdapterLaunchProfile {
+  type: HostAppAdapterType
+  launchProfiles?: Record<string, HostAppAdapterLaunchProfile>
 }
 
 export interface HostAppUiManifest {

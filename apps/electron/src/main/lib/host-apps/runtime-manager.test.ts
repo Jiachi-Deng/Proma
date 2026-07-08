@@ -102,6 +102,76 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(manager.get('open-design')?.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
   })
 
+  test('Given OpenDesign packaged-headless profile override When starting Then uses the packaged profile command', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
+    const markerPath = path.join(root, 'headless-profile.txt')
+    mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
+    mkdirSync(fakeBinDir, { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
+    const web = await startOpenDesignWebServer()
+    const webUrl = serverUrl(web)
+    writeExecutable(
+      path.join(fakeBinDir, 'headless'),
+      [
+        '#!/bin/sh',
+        `printf 'packaged-headless\\n' > ${shellQuote(markerPath)}`,
+        `printf '%s\\n' ' Open Design is running'`,
+        `printf '%s\\n' ${shellQuote(` ➜ ${webUrl}`)}`,
+        "trap 'exit 0' TERM INT",
+        'while true; do /bin/sleep 1; done',
+      ].join('\n'),
+    )
+    writeExecutable(
+      path.join(fakeBinDir, 'source-dev'),
+      [
+        '#!/bin/sh',
+        'exit 64',
+      ].join('\n'),
+    )
+
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [
+        {
+          ...sourceManifest,
+          requirements: undefined,
+          adapter: {
+            ...sourceManifest.adapter,
+            profile: 'source-dev',
+            command: path.join(fakeBinDir, 'source-dev'),
+            args: [],
+            launchProfiles: {
+              'packaged-headless': {
+                profile: 'packaged-headless',
+                command: path.join(fakeBinDir, 'headless'),
+                args: [],
+              },
+            },
+          },
+        },
+      ],
+      adapterProfileOverrides: {
+        'open-design': 'packaged-headless',
+      },
+      healthMonitorIntervalMs: 1000,
+    })
+
+    const start = await manager.start('open-design')
+    expect(start.ok).toBe(true)
+    await waitForFile(markerPath)
+    const running = await waitForState(manager, 'open-design', 'running')
+    expect(readFileSync(markerPath, 'utf-8').trim()).toBe('packaged-headless')
+    expect(running.manifest?.adapter.profile).toBe('packaged-headless')
+    expect(running.runtime?.webUrl).toBe(webUrl)
+
+    const stop = await manager.stop('open-design')
+    expect(stop.ok).toBe(true)
+  })
+
   test('Given OpenDesign web UI health fails while daemon is alive When monitor runs Then state becomes error', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-runtime', 'bin')

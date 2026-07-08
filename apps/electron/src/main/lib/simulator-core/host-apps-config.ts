@@ -31,6 +31,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     runtimePathPrefixes: {
       'open-design': resolveOpenDesignRuntimePathPrefixes(),
     },
+    adapterProfileOverrides: resolveAdapterProfileOverrides(),
   }
 }
 
@@ -104,6 +105,11 @@ function resolveOpenDesignRuntimePathPrefixes(): string[] {
   ].filter((item): item is string => Boolean(item))
 
   return Array.from(new Set(candidates))
+}
+
+function resolveAdapterProfileOverrides(): HostAppRuntimeManagerOptions['adapterProfileOverrides'] | undefined {
+  const openDesignProfile = process.env.PROMA_OPEN_DESIGN_PROFILE?.trim()
+  return openDesignProfile ? { 'open-design': openDesignProfile } : undefined
 }
 
 export function resolveBundledOpenDesignNode24PathPrefixes(

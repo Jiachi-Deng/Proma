@@ -4,6 +4,7 @@ import type {
   HostAppActionResult,
   HostAppErrorInfo,
   HostAppId,
+  HostAppAdapterManifest,
   HostAppInstallProgressPayload,
   HostAppManifest,
   HostAppModuleCatalog,
@@ -29,6 +30,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   hostStateDir?: string
   promaOrigin?: string
   runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
+  adapterProfileOverrides?: Partial<Record<HostAppId, string>>
   healthMonitorIntervalMs?: number
 }
 
@@ -43,6 +45,7 @@ export class HostAppRuntimeManager {
   private readonly hostStateDir: string
   private readonly promaOrigin: string
   private readonly runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
+  private readonly adapterProfileOverrides: Partial<Record<HostAppId, string>>
   private readonly healthMonitorIntervalMs: number
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
   private readonly adapterReadinessChecks = new Set<HostAppId>()
@@ -54,6 +57,7 @@ export class HostAppRuntimeManager {
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
+    this.adapterProfileOverrides = options.adapterProfileOverrides ?? {}
     this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
     this.registryOptions = {
       simulatorRoot: this.simulatorRoot,
@@ -94,8 +98,19 @@ export class HostAppRuntimeManager {
     if (current.status === 'running' || current.status === 'active') return { ok: true, app: current }
     if (current.manifest?.kind === 'host') return { ok: true, app: current }
 
-    const manifest = current.manifest
-    if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
+    const discoveredManifest = current.manifest
+    if (!discoveredManifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
+    let manifest: HostAppManifest
+    try {
+      manifest = this.resolveLaunchManifest(discoveredManifest)
+    } catch (error) {
+      return this.errorResult(
+        id,
+        'HOST_APP_PROFILE_INVALID',
+        error instanceof Error ? error.message : `模块启动 profile 无效: ${id}`,
+      )
+    }
+    const launchState = { ...current, manifest }
     if (!manifest.adapter.command) {
       return this.errorResult(id, 'HOST_APP_COMMAND_MISSING', `模块缺少启动命令: ${id}`)
     }
@@ -106,11 +121,11 @@ export class HostAppRuntimeManager {
     })
     if (requirementError) {
       const failedState = this.updateState(id, {
-        ...current,
+        ...launchState,
         status: 'error',
         lastError: requirementError,
         runtime: {
-          ...current.runtime,
+          ...launchState.runtime,
           updatedAt: new Date().toISOString(),
         },
       })
@@ -118,11 +133,11 @@ export class HostAppRuntimeManager {
     }
 
     const startingState = this.updateState(id, {
-      ...current,
+      ...launchState,
       status: 'starting',
       lastError: undefined,
       runtime: {
-        ...current.runtime,
+        ...launchState.runtime,
         updatedAt: new Date().toISOString(),
       },
     })
@@ -373,6 +388,35 @@ export class HostAppRuntimeManager {
     const existing = this.apps.get(id)
     this.apps.set(id, { ...existing, state })
     return state
+  }
+
+  private resolveLaunchManifest(manifest: HostAppManifest): HostAppManifest {
+    const adapter = this.resolveAdapterLaunchProfile(manifest.id, manifest.adapter)
+    return adapter === manifest.adapter ? manifest : { ...manifest, adapter }
+  }
+
+  private resolveAdapterLaunchProfile(
+    id: HostAppId,
+    adapter: HostAppAdapterManifest,
+  ): HostAppAdapterManifest {
+    const profileOverride = this.adapterProfileOverrides[id]?.trim()
+    const profileName = profileOverride || adapter.profile
+    if (!profileName) return adapter
+
+    const profile = adapter.launchProfiles?.[profileName]
+    if (!profile) {
+      if (profileOverride) {
+        throw new Error(`未知 Host App 启动 profile: ${id}:${profileOverride}`)
+      }
+      return adapter
+    }
+
+    return {
+      ...adapter,
+      ...profile,
+      profile: profile.profile ?? profileName,
+      launchProfiles: adapter.launchProfiles,
+    }
   }
 
   private syncDiscoveredApps(): HostAppState[] {
@@ -708,6 +752,7 @@ function mergeHostAppState(existing: HostAppState, discovered: HostAppState): Ho
   if (isRuntimeManagedStatus(existing.status)) {
     return {
       ...discovered,
+      manifest: existing.manifest ?? discovered.manifest,
       status: existing.status,
       runtime: existing.runtime ?? discovered.runtime,
       lastError: existing.lastError,
@@ -717,6 +762,7 @@ function mergeHostAppState(existing: HostAppState, discovered: HostAppState): Ho
   if (existing.status === 'error' && existing.lastError?.code !== 'HOST_APP_NOT_INSTALLED') {
     return {
       ...discovered,
+      manifest: existing.manifest ?? discovered.manifest,
       status: 'error',
       runtime: existing.runtime ?? discovered.runtime,
       lastError: existing.lastError,
