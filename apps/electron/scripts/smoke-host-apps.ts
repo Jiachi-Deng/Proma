@@ -16,7 +16,7 @@ import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:c
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { resolve } from 'node:path'
+import { basename, delimiter, resolve } from 'node:path'
 import net from 'node:net'
 
 const electronDir = resolve(import.meta.dir, '..')
@@ -44,6 +44,11 @@ const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-smoke-'))
 const smokeUserData = resolve(smokeHome, 'user-data')
 const hostStateDir = resolve(smokeHome, 'host-state')
 const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
+
+interface Node24Resolution {
+  label: string
+  nodePath?: string
+}
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
@@ -148,42 +153,99 @@ function createElectronEnv(): NodeJS.ProcessEnv {
 
   if (!startOpenDesign) return env
 
-  const node24Path = resolveOpenDesignNode24Path(env)
-  if (node24Path == null) {
+  const node24 = resolveOpenDesignNode24(env)
+  if (node24 == null) {
     throw new Error(
-      'OpenDesign real-start smoke requires Node.js 24.x. Set PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary or directory.',
+      'OpenDesign real-start smoke requires Node.js 24.x. Set PROMA_OPEN_DESIGN_NODE24_PATH, set PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES, or place Node 24 under resources/runtimes/node24/{platform-arch}/bin/node.',
     )
   }
 
-  if (node24Path) env.PROMA_OPEN_DESIGN_NODE24_PATH = node24Path
-  console.log(`[smoke:host-apps] using Node 24 for OpenDesign: ${node24Path || 'PATH'}`)
+  if (node24.nodePath) env.PROMA_OPEN_DESIGN_NODE24_PATH = node24.nodePath
+  console.log(`[smoke:host-apps] using Node 24 for OpenDesign: ${node24.label}`)
   return env
 }
 
-function resolveOpenDesignNode24Path(env: NodeJS.ProcessEnv): string | null {
-  const override = env.PROMA_OPEN_DESIGN_NODE24_PATH
-  const candidates = [
-    override ? resolveNodeCandidate(override) : null,
-    resolveNodeCandidate('/Users/jachi/Library/Caches/ms-playwright-go/1.57.0'),
-  ].filter((candidate): candidate is string => Boolean(candidate))
-
-  for (const candidate of candidates) {
-    if (isNode24Executable(candidate)) return candidate
+function resolveOpenDesignNode24(env: NodeJS.ProcessEnv): Node24Resolution | null {
+  for (const candidate of Array.from(new Set(resolveNodeCandidatePaths(env.PROMA_OPEN_DESIGN_NODE24_PATH)))) {
+    if (isNode24Executable(candidate)) return { label: candidate, nodePath: candidate }
   }
 
-  if (isNode24InPath(env)) return ''
+  for (const candidate of Array.from(new Set(resolveRuntimePrefixNodeCandidatePaths(env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES)))) {
+    if (isNode24Executable(candidate)) {
+      return { label: `PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES (${candidate})` }
+    }
+  }
+
+  for (const candidate of Array.from(new Set(resolveBundledOpenDesignNode24CandidatePaths()))) {
+    if (isNode24Executable(candidate)) return { label: `bundled runtime (${candidate})`, nodePath: candidate }
+  }
+
+  if (isNode24InPath(env)) return { label: 'PATH' }
   return null
 }
 
-function resolveNodeCandidate(candidate: string): string | null {
+function resolveNodeCandidatePaths(candidate: string | undefined): string[] {
+  const trimmed = candidate?.trim()
+  if (!trimmed) return []
+
   try {
-    const stats = statSync(candidate)
-    if (stats.isDirectory()) return resolve(candidate, 'node')
-    if (stats.isFile() && candidate.endsWith('/node')) return candidate
+    const nodeBinaryName = getNodeBinaryName()
+    const resolved = resolve(trimmed)
+    const stats = statSync(resolved)
+    if (stats.isDirectory()) {
+      return [
+        resolve(resolved, nodeBinaryName),
+        resolve(resolved, 'bin', nodeBinaryName),
+      ]
+    }
+    if (stats.isFile() && isNodeBinaryName(basename(resolved))) return [resolved]
   } catch {
     // candidate is unavailable
   }
-  return null
+  return []
+}
+
+function resolveRuntimePrefixNodeCandidatePaths(value: string | undefined): string[] {
+  const prefixes = value
+    ?.split(delimiter)
+    .map((item) => item.trim())
+    .filter(Boolean) ?? []
+
+  return prefixes.flatMap((prefix) => resolveNodeCandidatePaths(prefix))
+}
+
+function resolveBundledOpenDesignNode24CandidatePaths(): string[] {
+  const nodeBinaryName = getNodeBinaryName()
+  const platformArch = `${process.platform}-${process.arch}`
+
+  return resolveBundledResourcesDirs().flatMap((resourcesDir) => {
+    const runtimeRoot = resolve(resourcesDir, 'runtimes', 'node24')
+    return [
+      resolve(runtimeRoot, platformArch, 'bin', nodeBinaryName),
+      resolve(runtimeRoot, platformArch, nodeBinaryName),
+      resolve(runtimeRoot, 'bin', nodeBinaryName),
+      resolve(runtimeRoot, nodeBinaryName),
+    ]
+  })
+}
+
+function resolveBundledResourcesDirs(): string[] {
+  const processWithResourcesPath = process as NodeJS.Process & { resourcesPath?: string }
+  const candidates = [
+    processWithResourcesPath.resourcesPath,
+    resolve(electronDir, 'dist', 'resources'),
+    resolve(electronDir, 'resources'),
+  ]
+
+  return Array.from(new Set(candidates.filter((item): item is string => Boolean(item?.trim()))))
+}
+
+function getNodeBinaryName(): string {
+  return process.platform === 'win32' ? 'node.exe' : 'node'
+}
+
+function isNodeBinaryName(value: string): boolean {
+  return value === 'node' || value === 'node.exe'
 }
 
 function isNode24InPath(env: NodeJS.ProcessEnv): boolean {

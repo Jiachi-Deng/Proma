@@ -1,9 +1,16 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { loadHostAppModuleCatalog, type HostAppModuleCatalogRefreshOptions } from '../host-apps/catalog'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
+
+interface BundledRuntimePathOptions {
+  resourcesDirs?: string[]
+  platform?: NodeJS.Platform
+  arch?: string
+}
 
 export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOptions {
   const hostStateDir = resolveSimulatorHostStateDir()
@@ -93,9 +100,35 @@ function resolveOpenDesignRuntimePathPrefixes(): string[] {
   const candidates = [
     normalizeRuntimeBinaryPath(process.env.PROMA_OPEN_DESIGN_NODE24_PATH),
     ...splitRuntimePathPrefixes(process.env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES),
+    ...resolveBundledOpenDesignNode24PathPrefixes(),
   ].filter((item): item is string => Boolean(item))
 
   return Array.from(new Set(candidates))
+}
+
+export function resolveBundledOpenDesignNode24PathPrefixes(
+  options: BundledRuntimePathOptions = {},
+): string[] {
+  const platform = options.platform ?? process.platform
+  const arch = options.arch ?? process.arch
+  const nodeBinaryName = platform === 'win32' ? 'node.exe' : 'node'
+  const platformArch = `${platform}-${arch}`
+  const candidates = resolveBundledResourcesDirs(options.resourcesDirs)
+    .flatMap((resourcesDir) => {
+      const runtimeRoot = path.join(resourcesDir, 'runtimes', 'node24')
+      return [
+        path.join(runtimeRoot, platformArch, 'bin', nodeBinaryName),
+        path.join(runtimeRoot, platformArch, nodeBinaryName),
+        path.join(runtimeRoot, 'bin', nodeBinaryName),
+        path.join(runtimeRoot, nodeBinaryName),
+      ]
+    })
+
+  const prefixes = candidates
+    .filter(isNode24Executable)
+    .map((nodePath) => path.dirname(nodePath))
+
+  return Array.from(new Set(prefixes))
 }
 
 function splitRuntimePathPrefixes(value?: string): Array<string | null> {
@@ -112,5 +145,35 @@ function normalizeRuntimePathPrefix(value?: string): string | null {
 function normalizeRuntimeBinaryPath(value?: string): string | null {
   const trimmed = value?.trim()
   if (!trimmed) return null
-  return path.basename(trimmed) === 'node' ? path.dirname(trimmed) : trimmed
+  return isNodeBinaryName(path.basename(trimmed)) ? path.dirname(trimmed) : trimmed
+}
+
+function resolveBundledResourcesDirs(overrides?: string[]): string[] {
+  const processWithResourcesPath = process as NodeJS.Process & { resourcesPath?: string }
+  const candidates = overrides ?? [
+    processWithResourcesPath.resourcesPath,
+    path.join(__dirname, 'resources'),
+    path.join(__dirname, '..', 'resources'),
+  ]
+
+  return Array.from(new Set(candidates.filter((item): item is string => Boolean(item?.trim()))))
+}
+
+function isNodeBinaryName(value: string): boolean {
+  return value === 'node' || value === 'node.exe'
+}
+
+function isNode24Executable(nodePath: string): boolean {
+  if (!fs.existsSync(nodePath)) return false
+
+  try {
+    const version = execFileSync(nodePath, ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    }).trim()
+    return /^v24\./.test(version)
+  } catch {
+    return false
+  }
 }

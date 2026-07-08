@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
+  resolveBundledOpenDesignNode24PathPrefixes,
 } from './host-apps-config'
 
 const hostAppConfigEnvKeys = [
@@ -88,6 +89,43 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
   })
 })
 
+describe('resolveBundledOpenDesignNode24PathPrefixes', () => {
+  test('Given bundled Node 24 runtimes When resolving prefixes Then returns valid runtime bin dirs', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-runtime-'))
+    try {
+      const resourcesDir = path.join(tempRoot, 'resources')
+      const platformBinDir = path.join(resourcesDir, 'runtimes', 'node24', 'darwin-arm64', 'bin')
+      const sharedBinDir = path.join(resourcesDir, 'runtimes', 'node24', 'bin')
+      mkdirSync(platformBinDir, { recursive: true })
+      mkdirSync(sharedBinDir, { recursive: true })
+      writeExecutable(path.join(platformBinDir, 'node'), 'v24.11.1')
+      writeExecutable(path.join(sharedBinDir, 'node'), 'v24.12.0')
+
+      expect(resolveBundledOpenDesignNode24PathPrefixes({
+        resourcesDirs: [resourcesDir],
+        platform: 'darwin',
+        arch: 'arm64',
+      })).toEqual([platformBinDir, sharedBinDir])
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  test('Given bundled non-Node24 runtime When resolving prefixes Then ignores it', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-runtime-'))
+    try {
+      const resourcesDir = path.join(tempRoot, 'resources')
+      const binDir = path.join(resourcesDir, 'runtimes', 'node24', 'bin')
+      mkdirSync(binDir, { recursive: true })
+      writeExecutable(path.join(binDir, 'node'), 'v22.21.1')
+
+      expect(resolveBundledOpenDesignNode24PathPrefixes({ resourcesDirs: [resourcesDir] })).toEqual([])
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('createSimulatorHostAppCatalogRefreshOptions', () => {
   test('Given no catalog URL When creating refresh options Then returns null', () => {
     process.env.PROMA_HOST_STATE_DIR = path.join('/tmp', 'proma-host-state')
@@ -138,3 +176,8 @@ describe('createSimulatorHostAppCatalogRefreshOptions', () => {
     })
   })
 })
+
+function writeExecutable(filePath: string, version: string): void {
+  writeFileSync(filePath, `#!/bin/sh\necho ${version}\n`, 'utf-8')
+  chmodSync(filePath, 0o755)
+}
