@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,6 +8,33 @@ import { OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS } from './host-app-pac
 
 const scriptPath = path.join(import.meta.dir, 'package-open-design-host-app.ts')
 const tempDirs: string[] = []
+
+type DryRunPackageOutput = {
+  runtimeManifest: {
+    standalone: boolean
+    dependencyMode: string
+    runtime: { command: string[]; node: string | null; packageManager: string | null }
+    dependencyLayout: {
+      portable: boolean
+      symlinkDependencyCount: number
+      nonPortableReasons: string[]
+      dependencies: Array<{
+        name: string
+        linkType: string
+        linkTarget?: string
+      }>
+    }
+    unresolvedDependencies: {
+      externalNodeModulesRequired: boolean
+      workspaceDependencies: string[]
+      externalDependencies: string[]
+    }
+  }
+  runtimeManifestSummary: {
+    standalone: boolean
+    externalDependencyCount: number
+  }
+}
 
 afterEach(() => {
   for (const tempDir of tempDirs.splice(0)) {
@@ -101,22 +128,7 @@ describe('OpenDesign host app package builder', () => {
     expect(existsSync(path.join(outDir, 'open-design-source-layout.zip'))).toBe(false)
     expect(existsSync(path.join(outDir, 'host-app-catalog.open-design.json'))).toBe(false)
 
-    const output = JSON.parse(result.stdout) as {
-      runtimeManifest: {
-        standalone: boolean
-        dependencyMode: string
-        runtime: { command: string[]; node: string | null; packageManager: string | null }
-        unresolvedDependencies: {
-          externalNodeModulesRequired: boolean
-          workspaceDependencies: string[]
-          externalDependencies: string[]
-        }
-      }
-      runtimeManifestSummary: {
-        standalone: boolean
-        externalDependencyCount: number
-      }
-    }
+    const output = JSON.parse(result.stdout) as DryRunPackageOutput
     expect(output.runtimeManifest.standalone).toBe(false)
     expect(output.runtimeManifest.dependencyMode).toBe('external-node-modules-required')
     expect(output.runtimeManifest.runtime.command).toEqual(['node', 'apps/packaged/dist/headless.mjs'])
@@ -127,6 +139,44 @@ describe('OpenDesign host app package builder', () => {
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('next')
     expect(output.runtimeManifestSummary.standalone).toBe(false)
     expect(output.runtimeManifestSummary.externalDependencyCount).toBeGreaterThan(0)
+  })
+
+  test('Given fake OpenDesign root with pnpm symlinked dependency When dry-run CLI runs Then it reports non-portable dependency layout', async () => {
+    const root = makeTempDir('proma-open-design-layout-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
+      name: 'next',
+      version: '16.2.6',
+    })
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'next',
+      '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, ['--dry-run'])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(existsSync(path.join(outDir, 'open-design-source-layout.zip'))).toBe(false)
+    expect(existsSync(path.join(outDir, 'host-app-catalog.open-design.json'))).toBe(false)
+
+    const output = JSON.parse(result.stdout) as DryRunPackageOutput
+    const dependencyLayout = output.runtimeManifest.dependencyLayout
+    const nextDependency = dependencyLayout.dependencies.find((dependency) => dependency.name === 'next')
+
+    expect(dependencyLayout.portable).toBe(false)
+    expect(dependencyLayout.symlinkDependencyCount).toBeGreaterThan(0)
+    expect(dependencyLayout.nonPortableReasons.some((reason) => /symlink/i.test(reason))).toBe(true)
+    expect(dependencyLayout.nonPortableReasons.some((reason) => /pnpm|\.pnpm/i.test(reason))).toBe(true)
+    expect(nextDependency).toMatchObject({
+      name: 'next',
+      linkType: 'symlink',
+      linkTarget: '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    })
   })
 })
 
@@ -194,6 +244,17 @@ function createMinimalOpenDesignRoot(openDesignRoot: string): void {
     }
     writeText(path.join(openDesignRoot, artifact), `fixture marker: ${artifact}\n`)
   }
+}
+
+function createPackageNodeModulesSymlink(
+  openDesignRoot: string,
+  packageDirectory: string,
+  dependencyName: string,
+  target: string,
+): void {
+  const linkPath = path.join(openDesignRoot, packageDirectory, 'node_modules', ...dependencyName.split('/'))
+  mkdirSync(path.dirname(linkPath), { recursive: true })
+  symlinkSync(target, linkPath, 'dir')
 }
 
 function writeJson(filePath: string, value: unknown): void {

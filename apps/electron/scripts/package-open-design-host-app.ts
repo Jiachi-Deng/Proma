@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -32,9 +32,35 @@ interface PackageResult {
 interface PackageJsonSummary {
   name: string
   relativePath: string
+  packageDirectory: string
   dependencies: string[]
   workspaceDependencies: string[]
   externalDependencies: string[]
+}
+
+interface DependencyLayoutSummary {
+  portable: false
+  strategy: 'pnpm-linked-node-modules'
+  rootNodeModulesExists: boolean
+  pnpmVirtualStoreExists: boolean
+  dependencyCount: number
+  symlinkDependencyCount: number
+  directoryDependencyCount: number
+  missingDependencyCount: number
+  nonPortableReasons: string[]
+  nextSteps: string[]
+  dependencies: DependencyLinkSummary[]
+}
+
+interface DependencyLinkSummary {
+  requestedBy: string
+  requestedByPath: string
+  name: string
+  nodeModulesPath: string
+  linkType: 'symlink' | 'directory' | 'missing' | 'file' | 'other'
+  linkTarget?: string
+  resolvedTarget?: string
+  targetWithinOpenDesignRoot?: boolean
 }
 
 interface OpenDesignRuntimeManifest {
@@ -58,6 +84,7 @@ interface OpenDesignRuntimeManifest {
     excludedRelativePrefixes: string[]
   }
   packageManifests: PackageJsonSummary[]
+  dependencyLayout: DependencyLayoutSummary
   unresolvedDependencies: {
     externalNodeModulesRequired: true
     reason: string
@@ -294,6 +321,8 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
       workspaceDependencyCount: runtimeManifest.unresolvedDependencies.workspaceDependencies.length,
       externalDependencyCount: runtimeManifest.unresolvedDependencies.externalDependencies.length,
       knownNativeDependencyCount: runtimeManifest.unresolvedDependencies.knownNativeDependencies.length,
+      symlinkDependencyCount: runtimeManifest.dependencyLayout.symlinkDependencyCount,
+      missingDependencyCount: runtimeManifest.dependencyLayout.missingDependencyCount,
     },
     ...(includeRuntimeManifest ? { runtimeManifest } : {}),
   }
@@ -325,6 +354,7 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
   const knownNativeDependencies = Array.isArray(rootPackageJson.pnpm?.onlyBuiltDependencies)
     ? rootPackageJson.pnpm.onlyBuiltDependencies.filter((value): value is string => typeof value === 'string').sort()
     : []
+  const dependencyLayout = createDependencyLayoutSummary(openDesignRoot, packageManifests)
 
   return {
     schemaVersion: 'simulator-open-design-runtime-manifest-v0',
@@ -347,6 +377,7 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
       excludedRelativePrefixes: [...EXCLUDED_RELATIVE_PREFIXES],
     },
     packageManifests,
+    dependencyLayout,
     unresolvedDependencies: {
       externalNodeModulesRequired: true,
       reason: 'The current source-layout package does not include a resolved node_modules tree. OpenDesign packaged-headless still imports workspace packages and third-party dependencies at runtime.',
@@ -370,6 +401,7 @@ function readPackageJsonSummary(openDesignRoot: string, relativePath: string): P
   return {
     name: typeof packageJson.name === 'string' ? packageJson.name : relativePath,
     relativePath,
+    packageDirectory: normalizePath(path.dirname(relativePath)),
     dependencies: dependencies.map((dependency) => dependency.name).sort(),
     workspaceDependencies: dependencies
       .filter((dependency) => dependency.version.startsWith('workspace:'))
@@ -380,6 +412,101 @@ function readPackageJsonSummary(openDesignRoot: string, relativePath: string): P
       .map((dependency) => dependency.name)
       .sort(),
   }
+}
+
+function createDependencyLayoutSummary(
+  openDesignRoot: string,
+  packageManifests: readonly PackageJsonSummary[],
+): DependencyLayoutSummary {
+  const dependencies = packageManifests.flatMap((summary) => (
+    summary.dependencies.map((dependencyName) => inspectDependencyLink(openDesignRoot, summary, dependencyName))
+  ))
+  const symlinkDependencyCount = dependencies.filter((dependency) => dependency.linkType === 'symlink').length
+  const directoryDependencyCount = dependencies.filter((dependency) => dependency.linkType === 'directory').length
+  const missingDependencyCount = dependencies.filter((dependency) => dependency.linkType === 'missing').length
+  const rootNodeModulesExists = existsSync(path.join(openDesignRoot, 'node_modules'))
+  const pnpmVirtualStoreExists = existsSync(path.join(openDesignRoot, 'node_modules', '.pnpm'))
+
+  return {
+    portable: false,
+    strategy: 'pnpm-linked-node-modules',
+    rootNodeModulesExists,
+    pnpmVirtualStoreExists,
+    dependencyCount: dependencies.length,
+    symlinkDependencyCount,
+    directoryDependencyCount,
+    missingDependencyCount,
+    nonPortableReasons: buildDependencyLayoutNonPortableReasons({
+      symlinkDependencyCount,
+      missingDependencyCount,
+      pnpmVirtualStoreExists,
+    }),
+    nextSteps: [
+      'Build a pruned dependency tree with dereferenced runtime dependencies instead of copying pnpm symlinks.',
+      'Keep native dependencies platform-scoped and verify them on the target Node 24 runtime.',
+      'Only switch dependencyMode to standalone after a package installed in an isolated directory can launch without the source repo node_modules.',
+    ],
+    dependencies,
+  }
+}
+
+function inspectDependencyLink(
+  openDesignRoot: string,
+  packageSummary: PackageJsonSummary,
+  dependencyName: string,
+): DependencyLinkSummary {
+  const relativeNodeModulesPath = normalizePath(path.join(
+    packageSummary.packageDirectory,
+    'node_modules',
+    ...dependencyName.split('/'),
+  ))
+  const absolutePath = path.join(openDesignRoot, relativeNodeModulesPath)
+  const base = {
+    requestedBy: packageSummary.name,
+    requestedByPath: packageSummary.relativePath,
+    name: dependencyName,
+    nodeModulesPath: relativeNodeModulesPath,
+  }
+
+  if (!existsSync(absolutePath)) {
+    return { ...base, linkType: 'missing' }
+  }
+
+  const stats = lstatSync(absolutePath)
+  if (stats.isSymbolicLink()) {
+    const linkTarget = readlinkSync(absolutePath)
+    const resolvedTarget = path.resolve(path.dirname(absolutePath), linkTarget)
+    return {
+      ...base,
+      linkType: 'symlink',
+      linkTarget,
+      resolvedTarget: normalizePath(path.relative(openDesignRoot, resolvedTarget)),
+      targetWithinOpenDesignRoot: isPathInside(resolvedTarget, openDesignRoot),
+    }
+  }
+  if (stats.isDirectory()) return { ...base, linkType: 'directory' }
+  if (stats.isFile()) return { ...base, linkType: 'file' }
+  return { ...base, linkType: 'other' }
+}
+
+function buildDependencyLayoutNonPortableReasons(options: {
+  symlinkDependencyCount: number
+  missingDependencyCount: number
+  pnpmVirtualStoreExists: boolean
+}): string[] {
+  const reasons = [
+    'The current source-layout package does not include node_modules, so runtime dependency resolution still depends on the source checkout.',
+  ]
+  if (options.symlinkDependencyCount > 0) {
+    reasons.push('pnpm node_modules entries are symlinks; the Host App installer rejects symlink archive entries and a symlinked layout is not portable without dereferencing.')
+  }
+  if (options.pnpmVirtualStoreExists) {
+    reasons.push('Dependencies resolve through node_modules/.pnpm virtual store entries, so copying package-level node_modules links alone is insufficient.')
+  }
+  if (options.missingDependencyCount > 0) {
+    reasons.push('Some runtime package dependencies are missing from local node_modules and must be installed or bundled before standalone packaging.')
+  }
+  return reasons
 }
 
 function collectPackageInputStats(openDesignRoot: string): { fileCount: number; uncompressedBytes: number } {
@@ -505,6 +632,11 @@ function toZipPath(relativePath: string): string {
 
 function normalizePath(value: string): string {
   return value.split(path.sep).join('/')
+}
+
+function isPathInside(childPath: string, parentPath: string): boolean {
+  const relative = path.relative(path.resolve(parentPath), path.resolve(childPath))
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
 
 function sha256File(filePath: string): string {
