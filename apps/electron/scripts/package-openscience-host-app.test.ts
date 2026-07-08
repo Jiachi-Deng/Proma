@@ -104,6 +104,19 @@ describe('OpenScience host app package builder', () => {
           sha256: string
           sizeBytes: number
           expectedRootMarkers: string[]
+          packageManifestPath: string
+          runtimeManifestPath: string
+          runtimeDependencies: Array<{
+            id: string
+            name?: string
+            version?: string
+            required?: boolean
+          }>
+          resourceDependencies: Array<{
+            id: string
+            name?: string
+            required?: boolean
+          }>
         }
       }>
     }
@@ -114,6 +127,24 @@ describe('OpenScience host app package builder', () => {
     expect(installation?.archiveType).toBe('zip')
     expect(installation?.sha256).toMatch(/^[a-f0-9]{64}$/)
     expect(installation?.sizeBytes).toBeGreaterThan(0)
+    expect(installation?.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
+    expect(installation?.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(installation?.runtimeDependencies).toContainEqual({
+      id: 'bun',
+      name: 'Bun',
+      version: '>=1.3.5',
+      required: true,
+    })
+    expect(installation?.resourceDependencies).toContainEqual({
+      id: 'openscience-workspace-web',
+      name: 'OpenScience workspace web',
+      required: true,
+    })
+    expect(installation?.resourceDependencies).toContainEqual({
+      id: 'openscience-skills',
+      name: 'OpenScience skills',
+      required: true,
+    })
     expect(installation?.expectedRootMarkers).toContain('SIMULATOR_MODULE_PACKAGE.json')
     expect(installation?.expectedRootMarkers).toContain('SIMULATOR_RUNTIME_MANIFEST.json')
     expect(installation?.expectedRootMarkers).toContain('backend/cli/src/index.ts')
@@ -157,12 +188,17 @@ describe('OpenScience host app package builder', () => {
 
     const modulePackage = readZipJson(new AdmZip(archivePath), 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
       requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
+      runtimeDependencies: Array<{ id: string }>
+      resourceDependencies: Array<{ id: string }>
       reportedUrl: { source: string; healthUrlTemplate: string }
     }
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
       .toContain('frontend/workspace/dist/index.html')
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'skills')?.requiredArtifacts)
       .toContain('backend/cli/skills')
+    expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'bun' }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'openscience-workspace-web' }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'openscience-skills' }))
     expect(modulePackage.reportedUrl).toMatchObject({
       source: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',

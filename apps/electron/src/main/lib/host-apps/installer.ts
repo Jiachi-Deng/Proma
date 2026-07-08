@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import AdmZip from 'adm-zip'
-import type { HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
+import type { HostAppInstallationManifest, HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
 
 export interface HostAppInstallPackageOptions {
@@ -78,6 +78,7 @@ export async function installHostAppPackage(
     extractZipSafely(archivePath, extractDir)
     const payloadRoot = resolvePayloadRoot(extractDir)
     assertExpectedRootMarkers(payloadRoot, options.manifest.installation?.expectedRootMarkers)
+    assertPackageMetadataFiles(payloadRoot, options.manifest.installation)
     assertNotAborted(options.signal)
     emitProgress(options, { stage: 'installing', message: '正在安装模块' })
     await mkdir(path.dirname(targetPath), { recursive: true })
@@ -415,6 +416,29 @@ function assertExpectedRootMarkers(payloadRoot: string, expectedRootMarkers?: re
   const missingMarkers = expectedRootMarkers.filter((marker) => !existsSync(path.join(payloadRoot, marker)))
   if (missingMarkers.length > 0) {
     throw new Error(`模块包根目录缺少必要文件: ${missingMarkers.join(', ')}`)
+  }
+}
+
+function assertPackageMetadataFiles(payloadRoot: string, installation?: HostAppInstallationManifest): void {
+  const metadataPaths = [
+    installation?.packageManifestPath,
+    installation?.runtimeManifestPath,
+  ].filter((value): value is string => Boolean(value))
+
+  if (metadataPaths.length === 0) return
+
+  const resolvedPayloadRoot = path.resolve(payloadRoot)
+  const missingMetadataFiles: string[] = []
+  for (const metadataPath of metadataPaths) {
+    const resolvedMetadataPath = path.resolve(payloadRoot, metadataPath)
+    if (!isPathInside(resolvedMetadataPath, resolvedPayloadRoot)) {
+      throw new Error(`模块包 metadata 路径越界: ${metadataPath}`)
+    }
+    if (!existsSync(resolvedMetadataPath)) missingMetadataFiles.push(metadataPath)
+  }
+
+  if (missingMetadataFiles.length > 0) {
+    throw new Error(`模块包缺少 package metadata 文件: ${missingMetadataFiles.join(', ')}`)
   }
 }
 

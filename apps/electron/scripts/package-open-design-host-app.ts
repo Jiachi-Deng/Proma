@@ -314,6 +314,23 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
           sha256,
           sizeBytes,
           expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+          packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+          runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          runtimeDependencies: [
+            {
+              id: 'node',
+              name: 'Node.js',
+              version: '>=24 <25',
+              required: true,
+            },
+          ],
+          resourceDependencies: [
+            {
+              id: 'open-design-resources',
+              name: 'OpenDesign resources',
+              required: true,
+            },
+          ],
         },
       },
     ],
@@ -361,6 +378,21 @@ function createModulePackageManifestBuffer(): Buffer {
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
     requiredArtifacts: OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS,
+    runtimeDependencies: [
+      {
+        id: 'node',
+        name: 'Node.js',
+        version: '>=24 <25',
+        required: true,
+      },
+    ],
+    resourceDependencies: [
+      {
+        id: 'open-design-resources',
+        name: 'OpenDesign resources',
+        required: true,
+      },
+    ],
   }, null, 2), 'utf-8')
 }
 

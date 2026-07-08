@@ -319,6 +319,28 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
           sha256,
           sizeBytes,
           expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+          packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+          runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          runtimeDependencies: [
+            {
+              id: 'bun',
+              name: 'Bun',
+              version: '>=1.3.5',
+              required: true,
+            },
+          ],
+          resourceDependencies: [
+            {
+              id: 'openscience-workspace-web',
+              name: 'OpenScience workspace web',
+              required: true,
+            },
+            {
+              id: 'openscience-skills',
+              name: 'OpenScience skills',
+              required: true,
+            },
+          ],
         },
       },
     ],
@@ -368,6 +390,26 @@ function createModulePackageManifestBuffer(): Buffer {
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
     requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
     requiredArtifactGroups: SOURCE_REQUIRED_ARTIFACT_GROUPS,
+    runtimeDependencies: [
+      {
+        id: 'bun',
+        name: 'Bun',
+        version: '>=1.3.5',
+        required: true,
+      },
+    ],
+    resourceDependencies: [
+      {
+        id: 'openscience-workspace-web',
+        name: 'OpenScience workspace web',
+        required: true,
+      },
+      {
+        id: 'openscience-skills',
+        name: 'OpenScience skills',
+        required: true,
+      },
+    ],
     reportedUrl: REPORTED_URL_SEMANTICS,
   }, null, 2), 'utf-8')
 }

@@ -50,7 +50,7 @@ describe('host app installer', () => {
     const requiredArtifacts = [
       'apps/packaged/dist/headless.mjs',
       'packages/platform/dist/index.mjs',
-    ]
+    ] as const
     const sourceRoot = path.join(root, 'vendor', 'Proma')
     const sourceArtifactPath = path.join(sourceRoot, requiredArtifacts[0])
     mkdirSync(path.dirname(sourceArtifactPath), { recursive: true })
@@ -73,7 +73,7 @@ describe('host app installer', () => {
         profile: 'packaged-headless',
         command: 'node',
         args: ['apps/packaged/dist/headless.mjs'],
-        requiredArtifacts,
+        requiredArtifacts: [...requiredArtifacts],
       },
     }
 
@@ -247,6 +247,41 @@ describe('host app installer', () => {
       hostStateDir: path.join(root, '.state'),
       allowedWorkspaceRoots: ['vendor'],
     })).rejects.toThrow('缺少必要文件')
+  })
+
+  test('Given package metadata path is declared but missing When install package Then rejects the archive', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+      runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    })
+
+    await expect(installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('缺少 package metadata 文件')
+  })
+
+  test('Given package metadata path escapes payload root When install package Then rejects the archive', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      packageManifestPath: '../SIMULATOR_MODULE_PACKAGE.json',
+    })
+
+    await expect(installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('metadata 路径越界')
   })
 })
 

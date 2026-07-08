@@ -140,6 +140,17 @@ export interface HostAppInstallationManifest {
   sha256?: string
   sizeBytes?: number
   expectedRootMarkers?: string[]
+  packageManifestPath?: string
+  runtimeManifestPath?: string
+  runtimeDependencies?: HostAppPackageDependency[]
+  resourceDependencies?: HostAppPackageDependency[]
+}
+
+export interface HostAppPackageDependency {
+  id: string
+  name?: string
+  version?: string
+  required?: boolean
 }
 
 export interface HostAppModuleCatalogEntry {

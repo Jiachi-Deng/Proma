@@ -98,6 +98,19 @@ describe('OpenDesign host app package builder', () => {
           sha256: string
           sizeBytes: number
           expectedRootMarkers: string[]
+          packageManifestPath: string
+          runtimeManifestPath: string
+          runtimeDependencies: Array<{
+            id: string
+            name?: string
+            version?: string
+            required?: boolean
+          }>
+          resourceDependencies: Array<{
+            id: string
+            name?: string
+            required?: boolean
+          }>
         }
       }>
     }
@@ -107,6 +120,19 @@ describe('OpenDesign host app package builder', () => {
     expect(installation?.archiveType).toBe('zip')
     expect(installation?.sha256).toMatch(/^[a-f0-9]{64}$/)
     expect(installation?.sizeBytes).toBeGreaterThan(0)
+    expect(installation?.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
+    expect(installation?.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(installation?.runtimeDependencies).toContainEqual({
+      id: 'node',
+      name: 'Node.js',
+      version: '>=24 <25',
+      required: true,
+    })
+    expect(installation?.resourceDependencies).toContainEqual({
+      id: 'open-design-resources',
+      name: 'OpenDesign resources',
+      required: true,
+    })
     expect(installation?.expectedRootMarkers).toContain('package.json')
     expect(installation?.expectedRootMarkers).toContain('pnpm-lock.yaml')
     expect(installation?.expectedRootMarkers).toContain('pnpm-workspace.yaml')
@@ -128,6 +154,15 @@ describe('OpenDesign host app package builder', () => {
     expect(entries).toContain('open-design/apps/web/.next/static/chunks/app.js')
     expect(entries).toContain('open-design/SIMULATOR_MODULE_PACKAGE.json')
     expect(entries).toContain('open-design/SIMULATOR_RUNTIME_MANIFEST.json')
+    const modulePackage = JSON.parse(new AdmZip(archivePath)
+      .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
+      runtimeManifest: string
+      runtimeDependencies: Array<{ id: string }>
+      resourceDependencies: Array<{ id: string }>
+    }
+    expect(modulePackage.runtimeManifest).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'node' }))
+    expect(modulePackage.resourceDependencies).toContainEqual(expect.objectContaining({ id: 'open-design-resources' }))
   })
 
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports unresolved runtime dependencies without writing artifacts', async () => {

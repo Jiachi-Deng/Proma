@@ -5,6 +5,7 @@ import type {
   HostAppId,
   HostAppInstallationManifest,
   HostAppInstallSource,
+  HostAppPackageDependency,
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
@@ -172,6 +173,10 @@ function parseCatalogInstallation(value: unknown): HostAppInstallationManifest {
     sha256: optionalString(value.sha256, 'sha256'),
     sizeBytes: optionalPositiveNumber(value.sizeBytes, 'sizeBytes'),
     expectedRootMarkers: optionalStringArray(value.expectedRootMarkers, 'expectedRootMarkers'),
+    packageManifestPath: optionalString(value.packageManifestPath, 'packageManifestPath'),
+    runtimeManifestPath: optionalString(value.runtimeManifestPath, 'runtimeManifestPath'),
+    runtimeDependencies: optionalPackageDependencies(value.runtimeDependencies, 'runtimeDependencies'),
+    resourceDependencies: optionalPackageDependencies(value.resourceDependencies, 'resourceDependencies'),
   }
 }
 
@@ -200,6 +205,32 @@ function optionalStringArray(value: unknown, field: string): string[] | undefine
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
     throw new Error(`模块 catalog ${field} 必须是字符串数组`)
   }
+  return value
+}
+
+function optionalPackageDependencies(value: unknown, field: string): HostAppPackageDependency[] | undefined {
+  if (value == null) return undefined
+  if (!Array.isArray(value)) throw new Error(`模块 catalog ${field} 必须是数组`)
+  return value.map((item, index) => parsePackageDependency(item, `${field}[${index}]`))
+}
+
+function parsePackageDependency(value: unknown, field: string): HostAppPackageDependency {
+  if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
+  if (typeof value.id !== 'string' || value.id.trim().length === 0) {
+    throw new Error(`模块 catalog ${field}.id 必须是非空字符串`)
+  }
+
+  return {
+    id: value.id,
+    name: optionalString(value.name, `${field}.name`),
+    version: optionalString(value.version, `${field}.version`),
+    required: optionalBoolean(value.required, `${field}.required`),
+  }
+}
+
+function optionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'boolean') throw new Error(`模块 catalog ${field} 必须是布尔值`)
   return value
 }
 

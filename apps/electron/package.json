@@ -28,6 +28,7 @@
     "smoke:host-apps-start": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-open-design --start-openscience",
     "smoke:host-apps-start:openscience": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-openscience",
     "package:host-app:open-design": "bun run scripts/package-open-design-host-app.ts",
+    "package:host-app:openscience": "bun run scripts/package-openscience-host-app.ts",
     "preview:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --keep-open",
     "preview:host-apps-start": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-open-design --start-openscience --leave-running --keep-open",
     "start": "bun run build && bunx electron .",

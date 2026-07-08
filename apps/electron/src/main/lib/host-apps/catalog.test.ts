@@ -23,7 +23,24 @@ describe('host app module catalog', () => {
   test('Given catalog JSON file When load catalog Then parses package metadata', () => {
     const root = makeTempRoot()
     const catalogPath = path.join(root, 'host-app-catalog.json')
-    const catalog = createCatalog('file:///tmp/open-design.zip')
+    const catalog = createCatalog('file:///tmp/open-design.zip', {
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+      runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+      runtimeDependencies: [
+        {
+          id: 'node',
+          name: 'Node.js',
+          version: '>=24 <25',
+          required: true,
+        },
+      ],
+      resourceDependencies: [
+        {
+          id: 'open-design-resources',
+          required: true,
+        },
+      ],
+    })
     writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
 
     const loaded = loadHostAppModuleCatalog(catalogPath)
@@ -31,6 +48,18 @@ describe('host app module catalog', () => {
     expect(loaded?.schemaVersion).toBe('host-app-module-catalog-v0')
     expect(loaded?.packages[0]?.id).toBe('open-design')
     expect(loaded?.packages[0]?.installation.downloadUrl).toBe('file:///tmp/open-design.zip')
+    expect(loaded?.packages[0]?.installation.packageManifestPath).toBe('SIMULATOR_MODULE_PACKAGE.json')
+    expect(loaded?.packages[0]?.installation.runtimeManifestPath).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(loaded?.packages[0]?.installation.runtimeDependencies?.[0]).toEqual({
+      id: 'node',
+      name: 'Node.js',
+      version: '>=24 <25',
+      required: true,
+    })
+    expect(loaded?.packages[0]?.installation.resourceDependencies?.[0]).toEqual({
+      id: 'open-design-resources',
+      required: true,
+    })
   })
 
   test('Given catalog expected sha256 When hash matches Then loads catalog', () => {
