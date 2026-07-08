@@ -376,6 +376,7 @@ describe('OpenScience host app package builder', () => {
       standaloneReady: true,
       workspacePackageSourcesBundled: true,
       nodeModulesBundled: false,
+      nodeModulesBundleMode: 'none',
       missingWorkspacePackages: [],
     })
     expect(dependencyMaterializationReport.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.name)).toEqual([
@@ -397,6 +398,7 @@ describe('OpenScience host app package builder', () => {
     expect(dependencyMaterializationReport.detectedNodeModulesPaths).toEqual([
       'backend/cli/node_modules',
       'node_modules',
+      'tooling/plugin/node_modules',
     ])
     expect(dependencyMaterializationReport.isolatedInstallRootVerification.installCommand).toEqual([
       'bun',
@@ -597,6 +599,68 @@ describe('OpenScience host app package builder', () => {
     }))
   })
 
+  test('Given runtime node modules bundle flag When package CLI runs Then it packages only the runtime dependency closure', async () => {
+    const openScienceRoot = makeTempDir('openscience-root-')
+    const outDir = makeTempDir('openscience-out-')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir, ['--bundle-runtime-node-modules'])
+    expect(result.exitCode).toBe(0)
+
+    const archivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const packageSizeReportPath = path.join(outDir, 'openscience-package-size-report.json')
+    const zip = new AdmZip(archivePath)
+    const entries = zip.getEntries().map((entry) => entry.entryName)
+    expect(entries).toContain('openscience/node_modules/.bun/hono@4.10.7/node_modules/hono/package.json')
+    expect(entries).toContain('openscience/node_modules/.bun/zod@4.1.8/node_modules/zod/package.json')
+    expect(entries).toContain('openscience/SIMULATOR_PACKAGE_SYMLINKS.json')
+    expect(entries).not.toContain('openscience/node_modules/root.txt')
+    expect(entries).not.toContain('openscience/node_modules/.bun/unused@1.0.0/node_modules/unused/package.json')
+    expect(entries).not.toContain('openscience/node_modules/.bun/node_modules/hono/package.json')
+    expect(existsSync(packageSizeReportPath)).toBe(true)
+
+    const runtimeManifest = readZipJson(zip, 'openscience/SIMULATOR_RUNTIME_MANIFEST.json') as {
+      dependencyMode: string
+      dependencyMaterialization: {
+        nodeModulesBundled: boolean
+        nodeModulesBundleMode: string
+      }
+    }
+    const symlinkManifest = readZipJson(zip, 'openscience/SIMULATOR_PACKAGE_SYMLINKS.json') as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(runtimeManifest.dependencyMode).toBe('bundled-runtime-node-modules')
+    expect(runtimeManifest.dependencyMaterialization.nodeModulesBundled).toBe(true)
+    expect(runtimeManifest.dependencyMaterialization.nodeModulesBundleMode).toBe('runtime-closure')
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'backend/cli/node_modules/hono',
+      target: '../../../node_modules/.bun/hono@4.10.7/node_modules/hono',
+    })
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'tooling/plugin/node_modules/zod',
+      target: '../../../node_modules/.bun/zod@4.1.8/node_modules/zod',
+    })
+    expect(symlinkManifest.links).not.toContainEqual(expect.objectContaining({
+      path: 'node_modules/hono',
+    }))
+
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-openscience-package-size-report-v0',
+      dependencyMode: 'bundled-runtime-node-modules',
+      nodeModulesBundled: true,
+    })
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'bundled-runtime-node-modules',
+      relativePath: 'node_modules/.bun runtime closure',
+    }))
+    expect(packageSizeReport.inputs.find((input) => input.relativePath === 'node_modules')).toBeUndefined()
+    expect(packageSizeReport.sizeBudgetWarnings).toContainEqual(expect.objectContaining({
+      id: 'bundled-runtime-node-modules-fallback',
+      severity: 'warning',
+    }))
+  })
+
   test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
     const root = makeTempDir('proma-openscience-dry-run-')
     const openScienceRoot = path.join(root, 'openscience')
@@ -791,6 +855,9 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'node_modules/root.txt'), 'excluded\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/node_modules/hono/package.json'), '{"name":"hono"}\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/node_modules/zod/package.json'), '{"name":"zod"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/hono/package.json'), '{"name":"hono","version":"4.10.7"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/zod@4.1.8/node_modules/zod/package.json'), '{"name":"zod","version":"4.1.8"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/unused@1.0.0/node_modules/unused/package.json'), '{"name":"unused"}\n')
   writeJson(path.join(openScienceRoot, 'backend/cli/package.json'), {
     name: '@synsci/openscience',
     dependencies: {
@@ -807,7 +874,8 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'backend/cli/bunfig.toml'), '[install]\n')
   writeText(path.join(openScienceRoot, 'backend/cli/tsconfig.json'), '{"compilerOptions":{}}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/bin/openscience'), '#!/usr/bin/env bun\n')
-  writeText(path.join(openScienceRoot, 'backend/cli/node_modules/hono/index.js'), 'module.exports = {}\n')
+  mkdirSync(path.join(openScienceRoot, 'backend/cli/node_modules'), { recursive: true })
+  symlinkSync('../../../node_modules/.bun/hono@4.10.7/node_modules/hono', path.join(openScienceRoot, 'backend/cli/node_modules/hono'))
   writeText(path.join(openScienceRoot, 'backend/cli/src/index.ts'), 'export {}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/server.ts'), 'export function serve() {}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/routes/global.ts'), 'export const health = true\n')
@@ -847,6 +915,8 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
     },
   })
   writeText(path.join(openScienceRoot, 'tooling/plugin/src/index.ts'), 'export const plugin = true\n')
+  mkdirSync(path.join(openScienceRoot, 'tooling/plugin/node_modules'), { recursive: true })
+  symlinkSync('../../../node_modules/.bun/zod@4.1.8/node_modules/zod', path.join(openScienceRoot, 'tooling/plugin/node_modules/zod'))
   writeJson(path.join(openScienceRoot, 'tooling/script/package.json'), {
     name: '@synsci/script',
     dependencies: {},
