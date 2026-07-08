@@ -21,6 +21,9 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     allowedWorkspaceRoots: ['vendor'],
     hostStateDir,
     promaOrigin: 'http://127.0.0.1',
+    runtimePathPrefixes: {
+      'open-design': resolveOpenDesignRuntimePathPrefixes(),
+    },
   }
 }
 
@@ -80,4 +83,30 @@ function parsePositiveInteger(value?: string): number | undefined {
   if (!value) return undefined
   const parsed = Number(value)
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+function resolveOpenDesignRuntimePathPrefixes(): string[] {
+  const candidates = [
+    normalizeRuntimeBinaryPath(process.env.PROMA_OPEN_DESIGN_NODE24_PATH),
+    ...splitRuntimePathPrefixes(process.env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES),
+  ].filter((item): item is string => Boolean(item))
+
+  return Array.from(new Set(candidates))
+}
+
+function splitRuntimePathPrefixes(value?: string): Array<string | null> {
+  if (!value) return []
+  return value.split(path.delimiter).map(normalizeRuntimePathPrefix)
+}
+
+function normalizeRuntimePathPrefix(value?: string): string | null {
+  const trimmed = value?.trim()
+  if (!trimmed) return null
+  return trimmed
+}
+
+function normalizeRuntimeBinaryPath(value?: string): string | null {
+  const trimmed = value?.trim()
+  if (!trimmed) return null
+  return path.basename(trimmed) === 'node' ? path.dirname(trimmed) : trimmed
 }

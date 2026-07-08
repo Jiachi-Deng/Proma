@@ -4,6 +4,7 @@ import type { HostAppErrorInfo, HostAppId, HostAppManifest } from '@proma/shared
 
 export interface HostAppEnvOptions {
   hostStateDir: string
+  pathPrefixes?: string[]
 }
 
 export interface HostAppLogTail {
@@ -46,6 +47,7 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
     if (value && !proxyContainsCredentials(value)) env[key] = value
   }
 
+  env.PATH = prependPathPrefixes(options.pathPrefixes, env.PATH)
   env.NO_COLOR = '1'
   env.PROMA_HOST_APP_ID = manifest.id
   env.PROMA_HOST_STATE_DIR = options.hostStateDir
@@ -62,6 +64,12 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
   }
 
   return env
+}
+
+function prependPathPrefixes(prefixes: string[] | undefined, existingPath: string | undefined): string | undefined {
+  const runtimePaths = Array.from(new Set((prefixes ?? []).map((item) => item.trim()).filter(Boolean)))
+  if (runtimePaths.length === 0) return existingPath
+  return [...runtimePaths, existingPath].filter((item): item is string => Boolean(item)).join(path.delimiter)
 }
 
 export function resolveHostAppLogPath(appId: HostAppId, hostStateDir: string): string {

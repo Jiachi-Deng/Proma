@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   createSimulatorHostAppCatalogRefreshOptions,
@@ -14,6 +16,8 @@ const hostAppConfigEnvKeys = [
   'PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH',
   'PROMA_HOST_APP_CATALOG_SHA256',
   'PROMA_HOST_APP_CATALOG_TIMEOUT_MS',
+  'PROMA_OPEN_DESIGN_NODE24_PATH',
+  'PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES',
   'PROMA_SIMULATOR_ROOT',
 ] as const
 
@@ -45,6 +49,31 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     expect(createSimulatorHostAppRuntimeOptions()).toMatchObject({
       simulatorRoot,
     })
+  })
+
+  test('Given runtime path env overrides When creating runtime options Then normalizes path prefixes', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-'))
+    try {
+      const node24Dir = path.join(tempRoot, 'node24')
+      const node24Bin = path.join(node24Dir, 'node')
+      const sharedRuntimeBin = path.join(tempRoot, 'host-runtimes', 'bin')
+      mkdirSync(node24Dir, { recursive: true })
+      writeFileSync(node24Bin, '#!/bin/sh\necho v24.0.0\n', 'utf-8')
+      process.env.PROMA_OPEN_DESIGN_NODE24_PATH = node24Bin
+      process.env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES = [
+        sharedRuntimeBin,
+        node24Dir,
+      ].join(path.delimiter)
+
+      expect(createSimulatorHostAppRuntimeOptions().runtimePathPrefixes).toEqual({
+        'open-design': [
+          node24Dir,
+          sharedRuntimeBin,
+        ],
+      })
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
   })
 })
 

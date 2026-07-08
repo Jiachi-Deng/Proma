@@ -26,6 +26,7 @@ interface ManagedHostApp {
 export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   hostStateDir?: string
   promaOrigin?: string
+  runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
 }
 
 export interface HostAppInstallOptions {
@@ -38,6 +39,7 @@ export class HostAppRuntimeManager {
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
   private readonly promaOrigin: string
+  private readonly runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   private readonly registryOptions: HostAppRegistryOptions
 
   constructor(options: HostAppRuntimeManagerOptions = {}) {
@@ -45,6 +47,7 @@ export class HostAppRuntimeManager {
     this.hostStateDir =
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
+    this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
     this.registryOptions = {
       simulatorRoot: this.simulatorRoot,
       manifests: options.manifests,
@@ -528,7 +531,10 @@ export class HostAppRuntimeManager {
   }
 
   private buildEnv(manifest: HostAppManifest): NodeJS.ProcessEnv {
-    return buildHostAppEnv(manifest, { hostStateDir: this.hostStateDir })
+    return buildHostAppEnv(manifest, {
+      hostStateDir: this.hostStateDir,
+      pathPrefixes: this.runtimePathPrefixes[manifest.id],
+    })
   }
 
   private errorResult(id: HostAppId, code: string, message: string): HostAppActionResult {

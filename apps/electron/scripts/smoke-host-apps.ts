@@ -84,38 +84,38 @@ function createElectronEnv(): NodeJS.ProcessEnv {
 
   if (!startOpenDesign) return env
 
-  const node24Dir = resolveOpenDesignNode24Dir(env)
-  if (node24Dir == null) {
+  const node24Path = resolveOpenDesignNode24Path(env)
+  if (node24Path == null) {
     throw new Error(
       'OpenDesign real-start smoke requires Node.js 24.x. Set PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary or directory.',
     )
   }
 
-  if (node24Dir) env.PATH = [node24Dir, env.PATH].filter(Boolean).join(':')
-  console.log(`[smoke:host-apps] using Node 24 for OpenDesign: ${node24Dir || 'PATH'}`)
+  if (node24Path) env.PROMA_OPEN_DESIGN_NODE24_PATH = node24Path
+  console.log(`[smoke:host-apps] using Node 24 for OpenDesign: ${node24Path || 'PATH'}`)
   return env
 }
 
-function resolveOpenDesignNode24Dir(env: NodeJS.ProcessEnv): string | null {
+function resolveOpenDesignNode24Path(env: NodeJS.ProcessEnv): string | null {
   const override = env.PROMA_OPEN_DESIGN_NODE24_PATH
   const candidates = [
-    override ? resolveNodeDirCandidate(override) : null,
-    resolveNodeDirCandidate('/Users/jachi/Library/Caches/ms-playwright-go/1.57.0'),
+    override ? resolveNodeCandidate(override) : null,
+    resolveNodeCandidate('/Users/jachi/Library/Caches/ms-playwright-go/1.57.0'),
   ].filter((candidate): candidate is string => Boolean(candidate))
 
   for (const candidate of candidates) {
-    if (isNode24Executable(resolve(candidate, 'node'))) return candidate
+    if (isNode24Executable(candidate)) return candidate
   }
 
   if (isNode24InPath(env)) return ''
   return null
 }
 
-function resolveNodeDirCandidate(candidate: string): string | null {
+function resolveNodeCandidate(candidate: string): string | null {
   try {
     const stats = statSync(candidate)
-    if (stats.isDirectory()) return candidate
-    if (stats.isFile() && candidate.endsWith('/node')) return resolve(candidate, '..')
+    if (stats.isDirectory()) return resolve(candidate, 'node')
+    if (stats.isFile() && candidate.endsWith('/node')) return candidate
   } catch {
     // candidate is unavailable
   }
