@@ -240,6 +240,7 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
     "window.electronAPI.listHostApps().then((result) => result.apps.map((app) => app.id + ':' + app.status).join(','))",
     true,
   ) as string
+  const hasCatalogUpdateApi = await evaluate('typeof window.electronAPI.onHostAppCatalogUpdated === "function"')
 
   await selectHostAppCard(evaluate, 'open-design')
   await selectHostAppCard(evaluate, 'openscience')
@@ -251,6 +252,9 @@ async function runCdpSmoke(webSocketDebuggerUrl: string): Promise<{ list: string
   }
   if (!list.includes('proma:active') || !list.includes('open-design:') || !list.includes('openscience:')) {
     throw new Error(`Host Apps IPC returned unexpected list: ${list}`)
+  }
+  if (hasCatalogUpdateApi !== true) {
+    throw new Error('Host Apps catalog update preload API is not available')
   }
 
   return { list }

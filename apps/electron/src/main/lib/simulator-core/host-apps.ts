@@ -1,3 +1,5 @@
+import { BrowserWindow } from 'electron'
+import { HOST_APP_IPC_CHANNELS, type HostAppCatalogUpdatedPayload } from '@proma/shared'
 import { refreshHostAppModuleCatalog } from '../host-apps/catalog'
 import { registerHostAppIpc } from '../host-apps/ipc'
 import { HostAppRuntimeManager } from '../host-apps/runtime-manager'
@@ -37,9 +39,20 @@ export async function refreshSimulatorHostAppCatalog(): Promise<boolean> {
   if (!catalog) return false
 
   hostAppRuntimeManager.setModuleCatalog(catalog)
+  broadcastHostAppCatalogUpdated({
+    refreshedAt: new Date().toISOString(),
+    apps: hostAppRuntimeManager.list(),
+  })
   return true
 }
 
 export async function stopSimulatorHostApps(): Promise<void> {
   await hostAppRuntimeManager.stopAll()
+}
+
+function broadcastHostAppCatalogUpdated(payload: HostAppCatalogUpdatedPayload): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.webContents.isDestroyed()) continue
+    win.webContents.send(HOST_APP_IPC_CHANNELS.CATALOG_UPDATED, payload)
+  }
 }

@@ -13,6 +13,7 @@ export const HOST_APP_IPC_CHANNELS = {
   INSTALL: 'host-app:install',
   INSTALL_CANCEL: 'host-app:install-cancel',
   INSTALL_PROGRESS: 'host-app:install-progress',
+  CATALOG_UPDATED: 'host-app:catalog-updated',
   START: 'host-app:start',
   STOP: 'host-app:stop',
   STOP_ALL: 'host-app:stop-all',
@@ -212,6 +213,11 @@ export interface HostAppActionResult {
 
 export interface HostAppListResult {
   apps: HostAppState[]
+}
+
+export interface HostAppCatalogUpdatedPayload {
+  refreshedAt: string
+  apps?: HostAppState[]
 }
 
 export type HostAppInstallStage =
