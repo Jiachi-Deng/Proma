@@ -1,0 +1,329 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import AdmZip from 'adm-zip'
+
+const scriptPath = path.join(import.meta.dir, 'package-openscience-host-app.ts')
+const tempDirs: string[] = []
+
+type DryRunPackageOutput = {
+  runtimeManifest: {
+    runtime: {
+      command: string[]
+      packageManager: string | null
+      bun: string | null
+    }
+    adapter: {
+      type: string
+      profile: string
+      readiness: {
+        source: string
+        pattern: string
+        acceptedHosts: string[]
+        runtimeFields: {
+          url: string
+          port: string
+        }
+        uiUrl: string
+        healthUrlTemplate: string
+      }
+    }
+    health: {
+      type: string
+      urlTemplate: string
+      usesReportedUrl: boolean
+    }
+    requiredArtifactGroups: Array<{
+      role: string
+      requiredArtifacts: string[]
+    }>
+    requiredArtifacts: string[]
+    unresolvedDependencies: {
+      externalBunWorkspaceRequired: boolean
+      workspaceDependencies: string[]
+      externalDependencies: string[]
+    }
+  }
+  runtimeManifestSummary: {
+    dependencyMode: string
+    requiredArtifactGroupCount: number
+    reportedUrlSource: string
+    healthUrlTemplate: string
+  }
+}
+
+afterEach(() => {
+  for (const tempDir of tempDirs.splice(0)) {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+describe('OpenScience host app package builder', () => {
+  test('Given OpenScience required artifacts are missing When package CLI runs Then it fails with missing artifact details', async () => {
+    const root = makeTempDir('proma-openscience-missing-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    writeJson(path.join(openScienceRoot, 'package.json'), { name: '@synsci/monorepo', private: true })
+
+    const result = await runPackageCli(openScienceRoot, outDir)
+
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain('OpenScience downloadable module artifacts are missing.')
+    expect(result.stderr).toContain('Missing:')
+    expect(result.stderr).toContain('backend/cli/src/index.ts')
+    expect(existsSync(path.join(outDir, 'openscience-source-layout.zip'))).toBe(false)
+    expect(existsSync(path.join(outDir, 'host-app-catalog.openscience.json'))).toBe(false)
+  })
+
+  test('Given minimal fake OpenScience root with required artifacts When package CLI runs Then it writes catalog, runtime manifest, and source-layout zip', async () => {
+    const root = makeTempDir('proma-openscience-package-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir)
+
+    const archivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const catalogPath = path.join(outDir, 'host-app-catalog.openscience.json')
+    const runtimeManifestPath = path.join(outDir, 'openscience-runtime-manifest.json')
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(existsSync(archivePath)).toBe(true)
+    expect(existsSync(catalogPath)).toBe(true)
+    expect(existsSync(runtimeManifestPath)).toBe(true)
+
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+      packages: Array<{
+        id: string
+        installation: {
+          source: string
+          downloadUrl: string
+          archiveType: string
+          sha256: string
+          sizeBytes: number
+          expectedRootMarkers: string[]
+        }
+      }>
+    }
+    const installation = catalog.packages[0]?.installation
+    expect(catalog.packages[0]?.id).toBe('openscience')
+    expect(installation?.source).toBe('downloadable')
+    expect(installation?.downloadUrl).toBe(pathToFileURL(archivePath).toString())
+    expect(installation?.archiveType).toBe('zip')
+    expect(installation?.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(installation?.sizeBytes).toBeGreaterThan(0)
+    expect(installation?.expectedRootMarkers).toContain('SIMULATOR_MODULE_PACKAGE.json')
+    expect(installation?.expectedRootMarkers).toContain('SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(installation?.expectedRootMarkers).toContain('backend/cli/src/index.ts')
+    expect(installation?.expectedRootMarkers).toContain('frontend/workspace/dist/index.html')
+    expect(installation?.expectedRootMarkers).toContain('backend/cli/skills')
+    expect(installation?.expectedRootMarkers).toContain('backend/cli/bin/openscience')
+
+    const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf-8')) as {
+      id: string
+      adapter: { readiness: { source: string; pattern: string } }
+      requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
+      health: { urlTemplate: string; usesReportedUrl: boolean }
+    }
+    expect(runtimeManifest.id).toBe('openscience')
+    expect(runtimeManifest.adapter.readiness.source).toBe('stdout')
+    expect(runtimeManifest.adapter.readiness.pattern).toContain('<reportedUrl>')
+    expect(runtimeManifest.health.urlTemplate).toBe('${reportedUrl}/global/health')
+    expect(runtimeManifest.health.usesReportedUrl).toBe(true)
+    expect(runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
+      'adapter',
+      'server',
+      'skills',
+      'workspace-web',
+    ])
+
+    const entries = new AdmZip(archivePath).getEntries().map((entry) => entry.entryName)
+    expect(entries.length).toBeGreaterThan(0)
+    for (const entry of entries) {
+      expect(entry.startsWith('openscience/')).toBe(true)
+    }
+    expect(entries).toContain('openscience/package.json')
+    expect(entries).toContain('openscience/backend/cli/package.json')
+    expect(entries).toContain('openscience/backend/cli/bin/openscience')
+    expect(entries).toContain('openscience/backend/cli/src/index.ts')
+    expect(entries).toContain('openscience/backend/cli/src/server/server.ts')
+    expect(entries).toContain('openscience/backend/cli/src/server/routes/global.ts')
+    expect(entries).toContain('openscience/frontend/workspace/dist/index.html')
+    expect(entries).toContain('openscience/backend/cli/skills/research/example/SKILL.md')
+    expect(entries).toContain('openscience/SIMULATOR_MODULE_PACKAGE.json')
+    expect(entries).toContain('openscience/SIMULATOR_RUNTIME_MANIFEST.json')
+
+    const modulePackage = readZipJson(new AdmZip(archivePath), 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
+      requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
+      reportedUrl: { source: string; healthUrlTemplate: string }
+    }
+    expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
+      .toContain('frontend/workspace/dist/index.html')
+    expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'skills')?.requiredArtifacts)
+      .toContain('backend/cli/skills')
+    expect(modulePackage.reportedUrl).toMatchObject({
+      source: 'stdout',
+      healthUrlTemplate: '${reportedUrl}/global/health',
+    })
+  })
+
+  test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
+    const root = makeTempDir('proma-openscience-dry-run-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir, ['--dry-run'])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(existsSync(path.join(outDir, 'openscience-source-layout.zip'))).toBe(false)
+    expect(existsSync(path.join(outDir, 'host-app-catalog.openscience.json'))).toBe(false)
+
+    const output = JSON.parse(result.stdout) as DryRunPackageOutput
+    expect(output.runtimeManifest.runtime.command).toEqual([
+      'bun',
+      'run',
+      '--cwd',
+      'backend/cli',
+      '--conditions=browser',
+      'src/index.ts',
+      '--print-logs',
+      '--log-level',
+      'INFO',
+      'serve',
+      '--port',
+      '0',
+      '--cors',
+      '${promaOrigin}',
+    ])
+    expect(output.runtimeManifest.runtime.packageManager).toBe('bun@1.3.5')
+    expect(output.runtimeManifest.runtime.bun).toBe('1.3.5')
+    expect(output.runtimeManifest.adapter.type).toBe('openscience-cli')
+    expect(output.runtimeManifest.adapter.profile).toBe('cli-serve')
+    expect(output.runtimeManifest.adapter.readiness.source).toBe('stdout')
+    expect(output.runtimeManifest.adapter.readiness.acceptedHosts).toEqual(['localhost', '127.0.0.1'])
+    expect(output.runtimeManifest.adapter.readiness.runtimeFields).toEqual({
+      url: 'reportedUrl',
+      port: 'reportedUrl.port',
+    })
+    expect(output.runtimeManifest.adapter.readiness.uiUrl).toBe('reportedUrl')
+    expect(output.runtimeManifest.health).toMatchObject({
+      type: 'http',
+      urlTemplate: '${reportedUrl}/global/health',
+      usesReportedUrl: true,
+    })
+    expect(output.runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual([
+      'adapter',
+      'server',
+      'skills',
+      'workspace-web',
+    ])
+    expect(output.runtimeManifest.requiredArtifactGroups.find((group) => group.role === 'server')?.requiredArtifacts)
+      .toContain('backend/cli/src/server/server.ts')
+    expect(output.runtimeManifest.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
+      .toContain('frontend/workspace/dist/index.html')
+    expect(output.runtimeManifest.requiredArtifacts).toContain('backend/cli/skills')
+    expect(output.runtimeManifest.unresolvedDependencies.externalBunWorkspaceRequired).toBe(true)
+    expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@synsci/plugin')
+    expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('hono')
+    expect(output.runtimeManifestSummary).toMatchObject({
+      dependencyMode: 'external-bun-workspace-required',
+      requiredArtifactGroupCount: 4,
+      reportedUrlSource: 'stdout',
+      healthUrlTemplate: '${reportedUrl}/global/health',
+    })
+  })
+})
+
+async function runPackageCli(
+  openScienceRoot: string,
+  outDir: string,
+  extraArgs: string[] = [],
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([
+    process.execPath,
+    scriptPath,
+    '--openscience-root',
+    openScienceRoot,
+    '--out-dir',
+    outDir,
+    ...extraArgs,
+  ], {
+    cwd: path.resolve(import.meta.dir, '..'),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { exitCode, stdout, stderr }
+}
+
+function makeTempDir(prefix: string): string {
+  const tempDir = mkdtempSync(path.join(tmpdir(), prefix))
+  tempDirs.push(tempDir)
+  return tempDir
+}
+
+function createMinimalOpenScienceRoot(openScienceRoot: string): void {
+  writeJson(path.join(openScienceRoot, 'package.json'), {
+    name: '@synsci/monorepo',
+    private: true,
+    packageManager: 'bun@1.3.5',
+    dependencies: {
+      '@synsci/plugin': 'workspace:*',
+    },
+  })
+  writeText(path.join(openScienceRoot, 'bun.lock'), '# lock fixture\n')
+  writeText(path.join(openScienceRoot, 'bunfig.toml'), '[install]\n')
+  writeJson(path.join(openScienceRoot, 'backend/cli/package.json'), {
+    name: '@synsci/openscience',
+    dependencies: {
+      '@synsci/plugin': 'workspace:*',
+      hono: '4.10.7',
+    },
+    bin: {
+      openscience: './bin/openscience',
+    },
+  })
+  writeText(path.join(openScienceRoot, 'backend/cli/tsconfig.json'), '{"compilerOptions":{}}\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/bin/openscience'), '#!/usr/bin/env bun\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/src/index.ts'), 'export {}\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/src/server/server.ts'), 'export function serve() {}\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/src/server/routes/global.ts'), 'export const health = true\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/skills/research/example/SKILL.md'), 'name: example\n')
+  writeJson(path.join(openScienceRoot, 'frontend/workspace/package.json'), {
+    name: '@synsci/workspace',
+    dependencies: {
+      '@synsci/ui': 'workspace:*',
+      'solid-js': '1.9.10',
+    },
+  })
+  writeText(path.join(openScienceRoot, 'frontend/workspace/dist/index.html'), '<div id="root"></div>\n')
+  writeText(path.join(openScienceRoot, 'frontend/workspace/dist/assets/index.js'), 'console.log("workspace")\n')
+  writeJson(path.join(openScienceRoot, '.openscience/package.json'), {
+    dependencies: {
+      '@synsci/plugin': '1.3.0',
+    },
+  })
+}
+
+function readZipJson(zip: AdmZip, entryName: string): unknown {
+  const entry = zip.getEntry(entryName)
+  if (!entry) throw new Error(`Missing zip entry: ${entryName}`)
+  return JSON.parse(entry.getData().toString('utf-8'))
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  writeText(filePath, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+function writeText(filePath: string, content: string): void {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, content, 'utf-8')
+}
