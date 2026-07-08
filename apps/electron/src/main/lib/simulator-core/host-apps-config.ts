@@ -13,11 +13,13 @@ import {
   resolveRuntimePackDependencies,
   type RuntimePackResolutionOptions,
 } from '../host-apps/runtime-packs'
+import { resolveResourcePackDependencies } from '../host-apps/resource-packs'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 
 export interface HostAppRuntimeDependencyOptions {
   runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
+  resourceDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
 }
 
 export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOptions {
@@ -44,6 +46,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     promaOrigin: resolvePromaOrigin(),
     runtimePathPrefixes: runtimeDependencyResolution.runtimePathPrefixes,
     runtimeDependencyErrors: runtimeDependencyResolution.runtimeDependencyErrors,
+    resourceDependencyErrors: runtimeDependencyResolution.resourceDependencyErrors,
     adapterProfileOverrides: resolveAdapterProfileOverrides(),
   }
 }
@@ -126,6 +129,14 @@ export function resolveHostAppRuntimeDependencyErrors(
   return resolveHostAppRuntimeDependencyOptions(manifests, moduleCatalog, options).runtimeDependencyErrors
 }
 
+export function resolveHostAppResourceDependencyErrors(
+  manifests: readonly HostAppManifest[],
+  moduleCatalog: HostAppModuleCatalog | null | undefined,
+  options: RuntimePackResolutionOptions = {},
+): Partial<Record<HostAppId, HostAppErrorInfo>> {
+  return resolveHostAppRuntimeDependencyOptions(manifests, moduleCatalog, options).resourceDependencyErrors
+}
+
 export function resolveHostAppRuntimeDependencyOptions(
   manifests: readonly HostAppManifest[],
   moduleCatalog: HostAppModuleCatalog | null | undefined,
@@ -134,6 +145,7 @@ export function resolveHostAppRuntimeDependencyOptions(
   const effectiveManifests = applyHostAppModuleCatalog(manifests, moduleCatalog)
   const runtimePathPrefixes: Partial<Record<HostAppId, string[]>> = {}
   const runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>> = {}
+  const resourceDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>> = {}
 
   for (const manifest of effectiveManifests) {
     const runtimeDependencyResolution = resolveRuntimePackDependencies(
@@ -155,11 +167,26 @@ export function resolveHostAppRuntimeDependencyOptions(
           .join('\n'),
       }
     }
+
+    const resourceDependencyResolution = resolveResourcePackDependencies(
+      manifest.installation?.resourceDependencies,
+      options,
+    )
+    if (resourceDependencyResolution.missingRequired.length > 0) {
+      resourceDependencyErrors[manifest.id] = {
+        code: 'HOST_APP_RESOURCE_PACK_MISSING',
+        message: `${manifest.name} 缺少必需 resource pack`,
+        details: resourceDependencyResolution.missingRequired
+          .map(formatMissingResourceDependency)
+          .join('\n'),
+      }
+    }
   }
 
   return {
     runtimePathPrefixes,
     runtimeDependencyErrors,
+    resourceDependencyErrors,
   }
 }
 
@@ -211,6 +238,15 @@ function formatMissingRuntimeDependency(
   const dependencyName = item.dependency.name ?? item.dependency.id
   const version = item.dependency.version ? ` ${item.dependency.version}` : ''
   const reason = item.reason ?? item.pack?.reason ?? 'runtime pack unavailable'
+  return `${dependencyName}${version}: ${reason}`
+}
+
+function formatMissingResourceDependency(
+  item: ReturnType<typeof resolveResourcePackDependencies>['missingRequired'][number],
+): string {
+  const dependencyName = item.dependency.name ?? item.dependency.id
+  const version = item.dependency.version ? ` ${item.dependency.version}` : ''
+  const reason = item.reason ?? item.pack?.reason ?? 'resource pack unavailable'
   return `${dependencyName}${version}: ${reason}`
 }
 

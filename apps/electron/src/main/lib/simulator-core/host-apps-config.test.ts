@@ -6,6 +6,7 @@ import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
   resolveBundledOpenDesignNode24PathPrefixes,
+  resolveHostAppResourceDependencyErrors,
   resolveHostAppRuntimeDependencyErrors,
   resolveHostAppRuntimePathPrefixes,
 } from './host-apps-config'
@@ -211,6 +212,61 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     expect(errors.openscience?.code).toBe('HOST_APP_RUNTIME_PACK_MISSING')
     expect(errors.openscience?.message).toContain('OpenScience')
     expect(errors.openscience?.details).toContain('Bun >=2.0.0')
+  })
+
+  test('Given required external resource pack is missing When resolving dependency errors Then module gets a preflight error', () => {
+    const errors = resolveHostAppResourceDependencyErrors(DEFAULT_HOST_APP_MANIFESTS, {
+      schemaVersion: 'host-app-module-catalog-v0',
+      packages: [
+        {
+          id: 'openscience',
+          installation: {
+            source: 'downloadable',
+            resourceDependencies: [
+              {
+                id: 'openscience-skills',
+                name: 'OpenScience skills',
+                version: '>=1.0.0',
+                required: true,
+                delivery: 'resource-pack',
+              },
+            ],
+          },
+        },
+      ],
+    }, {
+      resourcesDirs: [path.join('/tmp', 'proma-missing-resource-packs')],
+    })
+
+    expect(errors.openscience?.code).toBe('HOST_APP_RESOURCE_PACK_MISSING')
+    expect(errors.openscience?.message).toContain('OpenScience')
+    expect(errors.openscience?.details).toContain('OpenScience skills >=1.0.0')
+  })
+
+  test('Given bundled resource dependency When resolving dependency errors Then module has no resource error', () => {
+    const errors = resolveHostAppResourceDependencyErrors(DEFAULT_HOST_APP_MANIFESTS, {
+      schemaVersion: 'host-app-module-catalog-v0',
+      packages: [
+        {
+          id: 'openscience',
+          installation: {
+            source: 'downloadable',
+            resourceDependencies: [
+              {
+                id: 'openscience-skills',
+                name: 'OpenScience skills',
+                required: true,
+                delivery: 'bundled',
+              },
+            ],
+          },
+        },
+      ],
+    }, {
+      resourcesDirs: [],
+    })
+
+    expect(errors.openscience).toBeUndefined()
   })
 })
 

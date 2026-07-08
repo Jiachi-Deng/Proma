@@ -38,6 +38,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   promaOrigin?: string
   runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
   runtimeDependencyErrors?: Partial<Record<HostAppId, HostAppErrorInfo>>
+  resourceDependencyErrors?: Partial<Record<HostAppId, HostAppErrorInfo>>
   adapterProfileOverrides?: Partial<Record<HostAppId, string>>
   healthMonitorIntervalMs?: number
 }
@@ -55,6 +56,7 @@ export class HostAppRuntimeManager {
   private readonly promaOrigin: string
   private runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   private runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
+  private resourceDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
   private readonly adapterProfileOverrides: Partial<Record<HostAppId, string>>
   private readonly healthMonitorIntervalMs: number
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
@@ -68,6 +70,7 @@ export class HostAppRuntimeManager {
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
     this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
+    this.resourceDependencyErrors = options.resourceDependencyErrors ?? {}
     this.adapterProfileOverrides = options.adapterProfileOverrides ?? {}
     this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
     this.registryOptions = {
@@ -93,10 +96,11 @@ export class HostAppRuntimeManager {
 
   setRuntimeDependencyResolution(options: Pick<
     HostAppRuntimeManagerOptions,
-    'runtimePathPrefixes' | 'runtimeDependencyErrors'
+    'runtimePathPrefixes' | 'runtimeDependencyErrors' | 'resourceDependencyErrors'
   >): void {
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
     this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
+    this.resourceDependencyErrors = options.resourceDependencyErrors ?? {}
   }
 
   async start(id: HostAppId, projectDir?: string): Promise<HostAppActionResult> {
@@ -116,18 +120,18 @@ export class HostAppRuntimeManager {
     if (current.status === 'missing') return { ok: false, app: current, error: current.lastError }
     if (current.status === 'running' || current.status === 'active') return { ok: true, app: current }
     if (current.manifest?.kind === 'host') return { ok: true, app: current }
-    const runtimeDependencyError = this.runtimeDependencyErrors[id]
-    if (runtimeDependencyError) {
+    const dependencyError = this.dependencyErrorFor(id)
+    if (dependencyError) {
       const failedState = this.updateState(id, {
         ...current,
         status: 'error',
-        lastError: runtimeDependencyError,
+        lastError: dependencyError,
         runtime: {
           ...current.runtime,
           updatedAt: new Date().toISOString(),
         },
       })
-      return { ok: false, app: failedState, error: runtimeDependencyError }
+      return { ok: false, app: failedState, error: dependencyError }
     }
 
     const discoveredManifest = current.manifest
@@ -294,12 +298,12 @@ export class HostAppRuntimeManager {
       }
       return { ok: false, app: this.applyInstallError(id, current, error), error }
     }
-    const runtimeDependencyError = this.runtimeDependencyErrors[id]
-    if (runtimeDependencyError) {
+    const dependencyError = this.dependencyErrorFor(id)
+    if (dependencyError) {
       return {
         ok: false,
-        app: this.applyInstallError(id, current, runtimeDependencyError),
-        error: runtimeDependencyError,
+        app: this.applyInstallError(id, current, dependencyError),
+        error: dependencyError,
       }
     }
 
@@ -603,6 +607,10 @@ export class HostAppRuntimeManager {
         updatedAt: new Date().toISOString(),
       },
     })
+  }
+
+  private dependencyErrorFor(id: HostAppId): HostAppErrorInfo | undefined {
+    return this.runtimeDependencyErrors[id] ?? this.resourceDependencyErrors[id]
   }
 
   private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {
