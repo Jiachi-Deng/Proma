@@ -45,6 +45,7 @@ export class HostAppRuntimeManager {
   private readonly runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   private readonly healthMonitorIntervalMs: number
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
+  private readonly adapterReadinessChecks = new Set<HostAppId>()
   private readonly registryOptions: HostAppRegistryOptions
 
   constructor(options: HostAppRuntimeManagerOptions = {}) {
@@ -148,6 +149,7 @@ export class HostAppRuntimeManager {
       this.apps.set(id, { state: spawnedState, process: processHandle })
       processHandle.child.once('exit', (code) => {
         this.clearHealthMonitor(id)
+        this.adapterReadinessChecks.delete(id)
         const existing = this.apps.get(id)
         if (!existing) return
         const expectedStop = existing.state.status === 'stopping' || existing.state.status === 'stopped'
@@ -283,6 +285,7 @@ export class HostAppRuntimeManager {
     const state = managed?.state ?? this.get(id)
     if (!state) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
     this.clearHealthMonitor(id)
+    this.adapterReadinessChecks.delete(id)
     if (!managed?.process) {
       const stoppedState = this.updateState(id, {
         ...state,
@@ -470,14 +473,71 @@ export class HostAppRuntimeManager {
     const uiUrl = adapter.getUiUrl(runtime)
     if (uiUrl) assertLoopbackUrl(uiUrl, id)
 
+    const nextStatus = existing.status === 'running' ? 'running' : 'starting'
     this.updateState(id, {
       ...existing,
-      status: 'running',
+      status: nextStatus,
       runtime,
       lastError: undefined,
     })
 
-    void this.applyAdapterHealthCheck(id, adapter, context, runtime)
+    if (nextStatus === 'running') {
+      void this.applyAdapterHealthCheck(id, adapter, context, runtime)
+      return
+    }
+
+    void this.waitForAdapterReadiness(id, adapter, context)
+  }
+
+  private async waitForAdapterReadiness(
+    id: HostAppId,
+    adapter: HostAppAdapter,
+    context: HostAppAdapterContext,
+  ): Promise<void> {
+    if (this.adapterReadinessChecks.has(id)) return
+    this.adapterReadinessChecks.add(id)
+
+    const timeoutMs = Math.max(context.manifest.health?.timeoutMs ?? 0, 30_000)
+    const deadline = Date.now() + timeoutMs
+    let lastError: HostAppErrorInfo | undefined
+
+    try {
+      while (Date.now() < deadline) {
+        const existing = this.apps.get(id)
+        if (!existing || existing.state.status === 'stopping' || existing.state.status === 'stopped') return
+        if (existing.state.status === 'error') return
+
+        const health = await adapter.checkHealth(existing.state.runtime ?? {}, context)
+        if (health.ok) {
+          const latest = this.apps.get(id)
+          if (!latest || latest.state.status === 'stopping' || latest.state.status === 'stopped' || latest.state.status === 'error') return
+          this.updateState(id, {
+            ...latest.state,
+            status: 'running',
+            runtime: {
+              ...latest.state.runtime,
+              updatedAt: new Date().toISOString(),
+            },
+            lastError: undefined,
+          })
+          this.scheduleAdapterHealthMonitor(id, adapter, context)
+          return
+        }
+
+        lastError = health.error ?? {
+          code: 'HOST_APP_HEALTH_FAILED',
+          message: `模块健康检查失败: ${id}`,
+        }
+        await sleep(500)
+      }
+
+      this.failAdapterHealthCheck(id, lastError ?? {
+        code: 'HOST_APP_HEALTH_FAILED',
+        message: `模块健康检查超时: ${id}`,
+      })
+    } finally {
+      this.adapterReadinessChecks.delete(id)
+    }
   }
 
   private async applyAdapterHealthCheck(
@@ -668,4 +728,8 @@ function mergeHostAppState(existing: HostAppState, discovered: HostAppState): Ho
 
 function isRuntimeManagedStatus(status: HostAppState['status']): boolean {
   return status === 'starting' || status === 'running' || status === 'stopping'
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
