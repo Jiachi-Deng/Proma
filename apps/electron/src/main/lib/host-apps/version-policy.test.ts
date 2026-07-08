@@ -50,4 +50,21 @@ describe('host app version policy', () => {
     expect(isHostAppCatalogVersionNewer('v1.2.4-beta', 'v1.2.3')).toBe(false)
     expect(isHostAppCatalogVersionNewer('1.2.4+build.1', '1.2.3')).toBe(false)
   })
+
+  test('Given explicit release channels When checking update policy Then it only updates within the same channel', () => {
+    expect(isHostAppCatalogVersionNewer('1.2.4', '1.2.3', {
+      catalogChannel: 'stable',
+      installedChannel: 'stable',
+    })).toBe(true)
+    expect(isHostAppCatalogVersionNewer('1.2.4', '1.2.3', {
+      catalogChannel: 'beta',
+      installedChannel: 'stable',
+    })).toBe(false)
+    expect(isHostAppCatalogVersionNewer('1.2.4', '1.2.3', {
+      catalogChannel: 'stable',
+    })).toBe(true)
+    expect(isHostAppCatalogVersionNewer('1.2.4', '1.2.3', {
+      installedChannel: 'canary',
+    })).toBe(true)
+  })
 })

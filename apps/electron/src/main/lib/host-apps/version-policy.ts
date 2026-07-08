@@ -1,3 +1,5 @@
+import type { HostAppReleaseChannel } from '@proma/shared'
+
 interface ParsedHostAppVersion {
   major: number
   minor: number
@@ -9,7 +11,15 @@ const HOST_APP_VERSION_PATTERN = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)
 export function isHostAppCatalogVersionNewer(
   catalogVersion?: string,
   installedVersion?: string,
+  options: {
+    catalogChannel?: HostAppReleaseChannel
+    installedChannel?: HostAppReleaseChannel
+  } = {},
 ): boolean {
+  if (options.catalogChannel && options.installedChannel && options.catalogChannel !== options.installedChannel) {
+    return false
+  }
+
   const catalog = parseHostAppVersion(catalogVersion)
   const installed = parseHostAppVersion(installedVersion)
   if (!catalog || !installed) return false

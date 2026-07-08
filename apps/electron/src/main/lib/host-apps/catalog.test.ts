@@ -341,28 +341,48 @@ describe('host app module catalog', () => {
     expect(result.app?.installation?.catalogVersion).toBe('1.0.0')
     expect(result.app?.installation?.catalogChannel).toBe('stable')
     expect(result.app?.installation?.installedVersion).toBe('1.0.0')
+    expect(result.app?.installation?.installedChannel).toBe('stable')
     expect(result.app?.installation?.updateAvailable).toBe(false)
     expect(existsSync(path.join(root, 'vendor', 'open-design', 'package.json'))).toBe(true)
 
     manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
       version: '0.9.9',
+      channel: 'stable',
       expectedRootMarkers: ['package.json'],
     }))
 
     const [olderCatalogApp] = manager.list()
 
     expect(olderCatalogApp?.installation?.catalogVersion).toBe('0.9.9')
+    expect(olderCatalogApp?.installation?.catalogChannel).toBe('stable')
     expect(olderCatalogApp?.installation?.installedVersion).toBe('1.0.0')
+    expect(olderCatalogApp?.installation?.installedChannel).toBe('stable')
     expect(olderCatalogApp?.installation?.updateAvailable).toBe(false)
 
     manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
       version: '2.0.0',
+      channel: 'beta',
+      expectedRootMarkers: ['package.json'],
+    }))
+
+    const [betaCatalogApp] = manager.list()
+    expect(betaCatalogApp?.installation?.catalogVersion).toBe('2.0.0')
+    expect(betaCatalogApp?.installation?.catalogChannel).toBe('beta')
+    expect(betaCatalogApp?.installation?.installedVersion).toBe('1.0.0')
+    expect(betaCatalogApp?.installation?.installedChannel).toBe('stable')
+    expect(betaCatalogApp?.installation?.updateAvailable).toBe(false)
+
+    manager.setModuleCatalog(createCatalog(pathToFileURL(archivePath).toString(), {
+      version: '2.0.0',
+      channel: 'stable',
       expectedRootMarkers: ['package.json'],
     }))
 
     const [updatedCatalogApp] = manager.list()
     expect(updatedCatalogApp?.installation?.catalogVersion).toBe('2.0.0')
+    expect(updatedCatalogApp?.installation?.catalogChannel).toBe('stable')
     expect(updatedCatalogApp?.installation?.installedVersion).toBe('1.0.0')
+    expect(updatedCatalogApp?.installation?.installedChannel).toBe('stable')
     expect(updatedCatalogApp?.installation?.updateAvailable).toBe(true)
   })
 })

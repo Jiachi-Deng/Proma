@@ -25,11 +25,12 @@ describe('host app installer', () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {
       'open-design/package.json': '{"name":"open-design"}',
-      'open-design/SIMULATOR_MODULE_PACKAGE.json': '{"version":"1.0.0"}',
+      'open-design/SIMULATOR_MODULE_PACKAGE.json': '{"version":"1.0.0","channel":"stable"}',
       'open-design/src/index.ts': 'export {}',
     })
     const manifest = createManifest(pathToFileURL(archivePath).toString(), {
       version: '1.0.0',
+      channel: 'stable',
       sha256: sha256File(archivePath),
       sizeBytes: readFileSync(archivePath).byteLength,
       expectedRootMarkers: ['package.json'],
@@ -50,10 +51,28 @@ describe('host app installer', () => {
     expect(readHostAppInstalledPackageRecord(hostStateDir, 'open-design')).toMatchObject({
       id: 'open-design',
       version: '1.0.0',
+      channel: 'stable',
       sha256: sha256File(archivePath),
       installedPath: path.join(root, 'vendor', 'open-design'),
       packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
     })
+  })
+
+  test('Given installed package record has unsupported channel When read record Then it is ignored', () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const recordPath = path.join(hostStateDir, 'install-state', 'open-design.json')
+    mkdirSync(path.dirname(recordPath), { recursive: true })
+    writeFileSync(recordPath, JSON.stringify({
+      schemaVersion: 'host-app-installed-package-v0',
+      id: 'open-design',
+      version: '1.0.0',
+      channel: 'nightly',
+      installedAt: new Date().toISOString(),
+      installedPath: path.join(root, 'vendor', 'open-design'),
+    }), 'utf-8')
+
+    expect(readHostAppInstalledPackageRecord(hostStateDir, 'open-design')).toBeNull()
   })
 
   test('Given existing module directory When install package succeeds Then atomically replaces it', async () => {
@@ -360,11 +379,15 @@ describe('host app installer', () => {
 
     const v2ArchivePath = createZip(root, {
       'open-design/package.json': '{"name":"v2-open-design"}',
+      'open-design/SIMULATOR_MODULE_PACKAGE.json': '{"version":"2.0.0","channel":"stable"}',
       'open-design/version.txt': 'v2',
     })
     await installHostAppPackage({
       manifest: createManifest(pathToFileURL(v2ArchivePath).toString(), {
-        expectedRootMarkers: ['package.json', 'version.txt'],
+        version: '2.0.0',
+        channel: 'stable',
+        packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+        expectedRootMarkers: ['package.json', 'SIMULATOR_MODULE_PACKAGE.json', 'version.txt'],
       }),
       simulatorRoot: root,
       hostStateDir,
@@ -373,10 +396,14 @@ describe('host app installer', () => {
 
     const v3ArchivePath = createZip(root, {
       'open-design/package.json': '{"name":"v3-open-design"}',
+      'open-design/SIMULATOR_MODULE_PACKAGE.json': '{"version":"3.0.0","channel":"beta"}',
       'open-design/version.txt': 'v3',
     })
     const v3Manifest = createManifest(pathToFileURL(v3ArchivePath).toString(), {
-      expectedRootMarkers: ['package.json', 'version.txt'],
+      version: '3.0.0',
+      channel: 'beta',
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+      expectedRootMarkers: ['package.json', 'SIMULATOR_MODULE_PACKAGE.json', 'version.txt'],
     })
     const v3Result = await installHostAppPackage({
       manifest: v3Manifest,
@@ -402,6 +429,11 @@ describe('host app installer', () => {
     expect(rollback.restoredFromBackupPath).toBe(previousInstallBackupPath)
     expect(readFileSync(path.join(installedRoot, 'package.json'), 'utf-8')).toContain('v2-open-design')
     expect(readFileSync(path.join(installedRoot, 'version.txt'), 'utf-8')).toBe('v2')
+    expect(readHostAppInstalledPackageRecord(hostStateDir, 'open-design')).toMatchObject({
+      version: '2.0.0',
+      channel: 'stable',
+      packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+    })
     expect(existsSync(previousInstallBackupPath)).toBe(false)
     expect(listRetainedLastKnownGoodDirs(hostStateDir, 'open-design')).toEqual([])
     expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])

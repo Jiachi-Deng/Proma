@@ -201,6 +201,7 @@ export interface HostAppInstallationInfo {
   catalogVersion?: string
   catalogChannel?: HostAppReleaseChannel
   installedVersion?: string
+  installedChannel?: HostAppReleaseChannel
   installedSha256?: string
   installedAt?: string
   updateAvailable?: boolean

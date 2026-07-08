@@ -8,7 +8,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import AdmZip from 'adm-zip'
-import type { HostAppId, HostAppInstallationManifest, HostAppInstallProgressPayload, HostAppManifest } from '@proma/shared'
+import type {
+  HostAppId,
+  HostAppInstallationManifest,
+  HostAppInstallProgressPayload,
+  HostAppManifest,
+  HostAppReleaseChannel,
+} from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
 
 export interface HostAppInstallPackageOptions {
@@ -41,6 +47,7 @@ export interface HostAppInstalledPackageRecord {
   schemaVersion: 'host-app-installed-package-v0'
   id: HostAppId
   version?: string
+  channel?: HostAppReleaseChannel
   sha256?: string
   installedAt: string
   installedPath: string
@@ -54,6 +61,7 @@ const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_UNPACKED_BYTES = 4 * 1024 * 1024 * 1024
 const HTTP_DOWNLOAD_ATTEMPTS = 3
 const HTTP_DOWNLOAD_RETRY_DELAY_MS = 250
+const RELEASE_CHANNELS = new Set<HostAppReleaseChannel>(['stable', 'beta', 'canary'])
 
 export async function installHostAppPackage(
   options: HostAppInstallPackageOptions,
@@ -218,11 +226,12 @@ function writeHostAppInstalledPackageRecord(
   installedPath: string,
   sha256: string,
 ): void {
-  const installedPackageVersion = readInstalledPackageVersion(installedPath, options.manifest.installation)
+  const packageMetadata = readInstalledPackageMetadata(installedPath, options.manifest.installation)
   writeInstalledPackageRecord(options.hostStateDir, {
     schemaVersion: 'host-app-installed-package-v0',
     id: options.manifest.id,
-    version: installedPackageVersion ?? options.manifest.installation?.version,
+    version: packageMetadata.version ?? options.manifest.installation?.version,
+    channel: packageMetadata.channel ?? options.manifest.installation?.channel,
     sha256,
     installedAt: new Date().toISOString(),
     installedPath,
@@ -236,11 +245,12 @@ function writeHostAppInstalledPackageRecordFromInstalledRoot(
   options: HostAppRollbackPackageOptions,
   installedPath: string,
 ): void {
-  const version = readInstalledPackageVersion(installedPath, options.manifest.installation)
+  const packageMetadata = readInstalledPackageMetadata(installedPath, options.manifest.installation)
   writeInstalledPackageRecord(options.hostStateDir, {
     schemaVersion: 'host-app-installed-package-v0',
     id: options.manifest.id,
-    version,
+    version: packageMetadata.version,
+    channel: packageMetadata.channel ?? options.manifest.installation?.channel,
     installedAt: new Date().toISOString(),
     installedPath,
     packageManifestPath: options.manifest.installation?.packageManifestPath,
@@ -260,23 +270,30 @@ function resolveInstalledPackageRecordPath(hostStateDir: string, appId: HostAppI
   return path.join(hostStateDir, 'install-state', `${appId}.json`)
 }
 
-function readInstalledPackageVersion(
+function readInstalledPackageMetadata(
   installedPath: string,
   installation?: HostAppInstallationManifest,
-): string | undefined {
+): { version?: string; channel?: HostAppReleaseChannel } {
   const packageManifestPath = installation?.packageManifestPath
-  if (!packageManifestPath) return undefined
+  if (!packageManifestPath) return {}
   const resolvedPackageManifestPath = path.resolve(installedPath, packageManifestPath)
-  if (!isPathInside(resolvedPackageManifestPath, path.resolve(installedPath))) return undefined
-  if (!existsSync(resolvedPackageManifestPath)) return undefined
+  if (!isPathInside(resolvedPackageManifestPath, path.resolve(installedPath))) return {}
+  if (!existsSync(resolvedPackageManifestPath)) return {}
 
   try {
-    const value = JSON.parse(readFileSync(resolvedPackageManifestPath, 'utf-8')) as { version?: unknown }
-    return typeof value.version === 'string' && value.version.trim().length > 0
+    const value = JSON.parse(readFileSync(resolvedPackageManifestPath, 'utf-8')) as {
+      version?: unknown
+      channel?: unknown
+    }
+    const version = typeof value.version === 'string' && value.version.trim().length > 0
       ? value.version.trim()
       : undefined
+    const channel = typeof value.channel === 'string' && RELEASE_CHANNELS.has(value.channel as HostAppReleaseChannel)
+      ? value.channel as HostAppReleaseChannel
+      : undefined
+    return { version, channel }
   } catch {
-    return undefined
+    return {}
   }
 }
 
@@ -285,6 +302,7 @@ function isInstalledPackageRecord(value: unknown, appId: HostAppId): value is Ho
   const record = value as Partial<HostAppInstalledPackageRecord>
   return record.schemaVersion === 'host-app-installed-package-v0' &&
     record.id === appId &&
+    (record.channel == null || RELEASE_CHANNELS.has(record.channel)) &&
     typeof record.installedAt === 'string' &&
     typeof record.installedPath === 'string'
 }
