@@ -85,12 +85,55 @@ describe('OpenDesign host app package builder', () => {
     expect(entries).toContain('open-design/apps/packaged/dist/headless.mjs')
     expect(entries).toContain('open-design/apps/web/.next/static/chunks/app.js')
     expect(entries).toContain('open-design/SIMULATOR_MODULE_PACKAGE.json')
+    expect(entries).toContain('open-design/SIMULATOR_RUNTIME_MANIFEST.json')
+  })
+
+  test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports unresolved runtime dependencies without writing artifacts', async () => {
+    const root = makeTempDir('proma-open-design-dry-run-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+
+    const result = await runPackageCli(openDesignRoot, outDir, ['--dry-run'])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(existsSync(path.join(outDir, 'open-design-source-layout.zip'))).toBe(false)
+    expect(existsSync(path.join(outDir, 'host-app-catalog.open-design.json'))).toBe(false)
+
+    const output = JSON.parse(result.stdout) as {
+      runtimeManifest: {
+        standalone: boolean
+        dependencyMode: string
+        runtime: { command: string[]; node: string | null; packageManager: string | null }
+        unresolvedDependencies: {
+          externalNodeModulesRequired: boolean
+          workspaceDependencies: string[]
+          externalDependencies: string[]
+        }
+      }
+      runtimeManifestSummary: {
+        standalone: boolean
+        externalDependencyCount: number
+      }
+    }
+    expect(output.runtimeManifest.standalone).toBe(false)
+    expect(output.runtimeManifest.dependencyMode).toBe('external-node-modules-required')
+    expect(output.runtimeManifest.runtime.command).toEqual(['node', 'apps/packaged/dist/headless.mjs'])
+    expect(output.runtimeManifest.runtime.node).toBe('~24')
+    expect(output.runtimeManifest.runtime.packageManager).toBe('pnpm@10.33.2')
+    expect(output.runtimeManifest.unresolvedDependencies.externalNodeModulesRequired).toBe(true)
+    expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@open-design/daemon')
+    expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('next')
+    expect(output.runtimeManifestSummary.standalone).toBe(false)
+    expect(output.runtimeManifestSummary.externalDependencyCount).toBeGreaterThan(0)
   })
 })
 
 async function runPackageCli(
   openDesignRoot: string,
   outDir: string,
+  extraArgs: string[] = [],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([
     process.execPath,
@@ -99,6 +142,7 @@ async function runPackageCli(
     openDesignRoot,
     '--out-dir',
     outDir,
+    ...extraArgs,
   ], {
     cwd: path.resolve(import.meta.dir, '..'),
     stdout: 'pipe',
@@ -119,9 +163,28 @@ function makeTempDir(prefix: string): string {
 }
 
 function createMinimalOpenDesignRoot(openDesignRoot: string): void {
-  writeJson(path.join(openDesignRoot, 'package.json'), { name: 'open-design', private: true })
+  writeJson(path.join(openDesignRoot, 'package.json'), {
+    name: 'open-design',
+    private: true,
+    packageManager: 'pnpm@10.33.2',
+    engines: { node: '~24' },
+  })
   writeText(path.join(openDesignRoot, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n')
   writeText(path.join(openDesignRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n')
+  writeJson(path.join(openDesignRoot, 'apps/packaged/package.json'), {
+    name: '@open-design/packaged',
+    dependencies: {
+      '@open-design/daemon': 'workspace:*',
+      '@open-design/web': 'workspace:*',
+    },
+  })
+  writeJson(path.join(openDesignRoot, 'apps/web/package.json'), {
+    name: '@open-design/web',
+    dependencies: {
+      next: '16.2.6',
+      react: '18.3.1',
+    },
+  })
   writeText(path.join(openDesignRoot, 'apps/daemon/bin/od.mjs'), 'export {}\n')
 
   for (const artifact of OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS) {
