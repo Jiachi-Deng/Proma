@@ -60,6 +60,9 @@ const INSTALL_STAGE_LABEL: Record<string, string> = {
   complete: '安装完成',
 }
 
+export const HOST_APP_IFRAME_SANDBOX = 'allow-forms allow-same-origin allow-scripts'
+export const HOST_APP_IFRAME_REFERRER_POLICY = 'no-referrer'
+
 type ElectronApiWithHostAppInstaller = typeof window.electronAPI & {
   installHostApp?: (id: HostAppId) => Promise<HostAppActionResult>
   cancelHostAppInstall?: (id: HostAppId) => Promise<boolean>
@@ -463,8 +466,8 @@ function HostAppStage({
         key={url}
         src={url}
         title={app.manifest?.name ?? app.id}
-        sandbox="allow-forms allow-same-origin allow-scripts"
-        referrerPolicy="no-referrer"
+        sandbox={HOST_APP_IFRAME_SANDBOX}
+        referrerPolicy={HOST_APP_IFRAME_REFERRER_POLICY}
         className="absolute inset-0 h-full w-full border-0 bg-background"
       />
       <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5 opacity-25 transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100">
