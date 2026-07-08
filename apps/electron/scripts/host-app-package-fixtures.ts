@@ -18,17 +18,24 @@ export interface HostAppModuleArchiveFixture {
   expectedRootMarkers: string[]
 }
 
-export const HOST_APP_FIXTURE_REQUIRED_ARTIFACTS = [
+export const OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS = [
   'apps/packaged/dist/headless.mjs',
   'apps/daemon/dist/sidecar/index.js',
   'apps/web/dist/sidecar/index.js',
   'apps/web/.next/BUILD_ID',
+  'apps/web/.next/required-server-files.json',
+  'apps/web/.next/routes-manifest.json',
+  'apps/web/.next/server/app-paths-manifest.json',
+  'apps/web/.next/server/pages-manifest.json',
+  'apps/web/.next/static',
   'packages/launcher-proto/dist/index.mjs',
   'packages/platform/dist/index.mjs',
   'packages/release/dist/index.mjs',
   'packages/sidecar/dist/index.mjs',
   'packages/sidecar-proto/dist/index.mjs',
 ] as const
+
+export const HOST_APP_FIXTURE_REQUIRED_ARTIFACTS = OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS
 
 export function createHostAppModuleArchive(
   options: CreateHostAppModuleArchiveOptions,
