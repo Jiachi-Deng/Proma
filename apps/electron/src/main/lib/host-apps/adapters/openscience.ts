@@ -16,7 +16,7 @@ export const openScienceAdapter: HostAppAdapter = {
 
     const port = Number(match[2])
     return {
-      url: `http://127.0.0.1:${port}`,
+      url: match[1],
       port,
       updatedAt: new Date().toISOString(),
     }

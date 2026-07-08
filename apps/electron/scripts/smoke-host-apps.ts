@@ -473,6 +473,9 @@ async function startOpenScienceFromUi(
     typeof state.url === 'string' &&
     state.url.length > 0
   ))
+  if (new URL(runningState.url ?? '').hostname !== 'localhost') {
+    throw new Error(`OpenScience embedded UI must use localhost to satisfy its origin guard: ${JSON.stringify(runningState)}`)
+  }
 
   setStep('openscience-health')
   const health = await evaluate(`window.electronAPI.listHostApps().then(async (result) => {
