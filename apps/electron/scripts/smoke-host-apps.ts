@@ -26,6 +26,7 @@ const keepOpen = process.argv.includes('--keep-open')
 const leaveRunning = process.argv.includes('--leave-running')
 const startOpenDesign = process.argv.includes('--start-open-design')
 const startOpenScience = process.argv.includes('--start-openscience')
+const assertWorkspaceFill = process.argv.includes('--assert-workspace-fill') || process.env.PROMA_SMOKE_ASSERT_WORKSPACE_FILL === '1'
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const vitePort = 5173
 const loopbackHosts = ['127.0.0.1', '::1'] as const
@@ -65,7 +66,7 @@ try {
   setStep('wait-cdp-target')
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
   setStep('run-cdp-smoke')
-  const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenDesign, startOpenScience, leaveRunning })
+  const result = await runCdpSmoke(target.webSocketDebuggerUrl, { startOpenDesign, startOpenScience, leaveRunning, assertWorkspaceFill })
 
   console.log(`[smoke:host-apps] ${result.list}`)
   if (result.runtimeSummary) console.log(`[smoke:host-apps] runtime ${result.runtimeSummary}`)
@@ -105,7 +106,7 @@ function printStartupBanner(env: NodeJS.ProcessEnv): void {
         : 'smoke:host-apps'
 
   console.log(`[smoke:host-apps] mode=${mode}`)
-  console.log(`[smoke:host-apps] flags startOpenDesign=${startOpenDesign} startOpenScience=${startOpenScience} leaveRunning=${leaveRunning} keepOpen=${keepOpen}`)
+  console.log(`[smoke:host-apps] flags startOpenDesign=${startOpenDesign} startOpenScience=${startOpenScience} leaveRunning=${leaveRunning} keepOpen=${keepOpen} assertWorkspaceFill=${assertWorkspaceFill}`)
   console.log(`[smoke:host-apps] ports vite=${vitePort} cdp=${cdpPort}`)
   console.log(`[smoke:host-apps] paths smokeHome=${smokeHome}`)
   console.log(`[smoke:host-apps] paths smokeUserData=${smokeUserData}`)
@@ -289,7 +290,7 @@ async function waitForPromaTarget(
 
 async function runCdpSmoke(
   webSocketDebuggerUrl: string,
-  options: { startOpenDesign: boolean; startOpenScience: boolean; leaveRunning: boolean },
+  options: { startOpenDesign: boolean; startOpenScience: boolean; leaveRunning: boolean; assertWorkspaceFill: boolean },
 ): Promise<{ list: string; runtimeSummary?: string }> {
   const ws = new WebSocket(webSocketDebuggerUrl)
   let nextId = 1
@@ -392,11 +393,11 @@ async function runCdpSmoke(
   setStep('select-open-design')
   await selectHostAppCard(evaluate, 'open-design')
   setStep(options.startOpenDesign ? 'start-open-design' : 'preview-open-design-card')
-  if (options.startOpenDesign) await startOpenDesignFromUi(evaluate, options.leaveRunning)
+  if (options.startOpenDesign) await startOpenDesignFromUi(evaluate, options.leaveRunning, options.assertWorkspaceFill)
   setStep('select-openscience')
   await selectHostAppCard(evaluate, 'openscience')
   setStep(options.startOpenScience ? 'start-openscience' : 'preview-openscience-card')
-  if (options.startOpenScience) await startOpenScienceFromUi(evaluate, options.leaveRunning)
+  if (options.startOpenScience) await startOpenScienceFromUi(evaluate, options.leaveRunning, options.assertWorkspaceFill)
 
   setStep('read-final-runtime')
   const finalList = await evaluate(
@@ -432,6 +433,7 @@ async function runCdpSmoke(
 async function startOpenDesignFromUi(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   leaveRunning: boolean,
+  assertWorkspaceFill: boolean,
 ): Promise<void> {
   await selectHostAppCard(evaluate, 'open-design')
 
@@ -449,6 +451,10 @@ async function startOpenDesignFromUi(
 
   setStep('open-design-health')
   await assertOpenDesignHealth(runningState)
+  if (assertWorkspaceFill) {
+    setStep('assert-open-design-workspace-fill')
+    await waitForWorkspaceIframeFill(evaluate, 'open-design', 'OpenDesign')
+  }
   if (leaveRunning) return
 
   setStep('stop-open-design')
@@ -461,6 +467,7 @@ async function startOpenDesignFromUi(
 async function startOpenScienceFromUi(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   leaveRunning: boolean,
+  assertWorkspaceFill: boolean,
 ): Promise<void> {
   await selectHostAppCard(evaluate, 'openscience')
 
@@ -527,6 +534,10 @@ async function startOpenScienceFromUi(
   }
   if (web.ok !== true) {
     throw new Error(`OpenScience renderer web check failed: ${JSON.stringify(web)} state=${JSON.stringify(runningState)}`)
+  }
+  if (assertWorkspaceFill) {
+    setStep('assert-openscience-workspace-fill')
+    await waitForWorkspaceIframeFill(evaluate, 'openscience', 'OpenScience')
   }
   if (leaveRunning) return
 
@@ -604,7 +615,14 @@ async function clickHostAppCardButton(
 ): Promise<string> {
   return await evaluate(`(() => {
     const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
-    if (!card) return 'missing-card'
+    if (!card) {
+      const stage = document.querySelector(${JSON.stringify(`[data-host-app-stage="${appId}"]`)})
+      const stageButton = stage?.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)})
+      if (!stageButton) return 'missing-card'
+      if (stageButton.disabled) return 'disabled-button:' + ${JSON.stringify(label)}
+      stageButton.click()
+      return 'clicked'
+    }
     const button = card.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)}) || Array.from(card.querySelectorAll('button'))
       .find((item) => item.innerText.includes(${JSON.stringify(label)}))
     if (!button) return 'missing-button:' + ${JSON.stringify(label)}
@@ -672,6 +690,188 @@ interface HostAppRuntimeSnapshot {
   webUrl?: string
   daemonUrl?: string
   lastError?: unknown
+}
+
+async function waitForWorkspaceIframeFill(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: HostAppIdForSmoke,
+  appName: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let lastSnapshot: WorkspaceFillSnapshot | undefined
+
+  while (Date.now() < deadline) {
+    lastSnapshot = await inspectWorkspaceIframeFill(evaluate, appId, appName)
+    if (lastSnapshot.ok) {
+      console.log(`[smoke:host-apps] visual ${appId} iframe fills workspace: ${formatWorkspaceFillSnapshot(lastSnapshot)}`)
+      return
+    }
+    await sleep(250)
+  }
+
+  throw new Error(`Workspace iframe did not fill Proma main area for ${appId}: ${JSON.stringify(lastSnapshot)}`)
+}
+
+async function inspectWorkspaceIframeFill(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: HostAppIdForSmoke,
+  appName: string,
+): Promise<WorkspaceFillSnapshot> {
+  return await evaluate(`(() => {
+    const appId = ${JSON.stringify(appId)}
+    const appName = ${JSON.stringify(appName)}
+    const viewport = {
+      left: 0,
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }
+    const toRect = (element) => {
+      if (!element) return null
+      const rect = element.getBoundingClientRect()
+      return {
+        left: Math.round(rect.left * 10) / 10,
+        top: Math.round(rect.top * 10) / 10,
+        right: Math.round(rect.right * 10) / 10,
+        bottom: Math.round(rect.bottom * 10) / 10,
+        width: Math.round(rect.width * 10) / 10,
+        height: Math.round(rect.height * 10) / 10,
+      }
+    }
+    const isVisible = (element) => {
+      if (!element) return false
+      const style = window.getComputedStyle(element)
+      const rect = element.getBoundingClientRect()
+      return style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        Number(style.opacity || '1') !== 0 &&
+        rect.width > 1 &&
+        rect.height > 1
+    }
+    const findFullHeightAncestor = (element, minWidth, maxWidth) => {
+      let current = element
+      while (current && current !== document.body) {
+        const rect = current.getBoundingClientRect()
+        if (
+          rect.left <= 12 &&
+          rect.height >= window.innerHeight - 16 &&
+          rect.width >= minWidth &&
+          rect.width <= maxWidth
+        ) {
+          return current
+        }
+        current = current.parentElement
+      }
+      return null
+    }
+
+    const stage = document.querySelector('[data-host-app-stage="' + appId + '"]')
+    const stageIframe = stage?.querySelector('iframe')
+    const namedIframe = Array.from(document.querySelectorAll('iframe'))
+      .find((item) => item.getAttribute('title') === appName || item.getAttribute('title') === appId)
+    const iframe = stageIframe || namedIframe || null
+    const host = stage || iframe?.parentElement || null
+    const expandButton = document.querySelector('button[aria-label="展开侧边栏"]')
+    const collapseButton = document.querySelector('.sidebar-collapse-button')
+    const rail = findFullHeightAncestor(expandButton, 50, 80)
+    const expandedSidebar = findFullHeightAncestor(collapseButton, 180, 460)
+    const visibleCards = Array.from(document.querySelectorAll('[data-host-app-card]'))
+      .filter(isVisible)
+      .map((item) => item.getAttribute('data-host-app-card') || '')
+      .filter(Boolean)
+    const titleVisible = Array.from(document.querySelectorAll('h1'))
+      .some((item) => isVisible(item) && (item.textContent || '').includes('工作区模块'))
+
+    const iframeRect = toRect(iframe)
+    const hostRect = toRect(host)
+    const railRect = toRect(rail)
+    const expandedSidebarRect = toRect(expandedSidebar)
+    const problems = []
+    const edgeTolerance = 12
+    const iframeTolerance = 4
+
+    if (!iframeRect) problems.push('missing-iframe')
+    if (!hostRect) problems.push('missing-host-container')
+    if (!railRect) {
+      problems.push('missing-collapsed-rail')
+    } else {
+      if (railRect.left > edgeTolerance) problems.push('collapsed-rail-not-at-left-edge')
+      if (railRect.width < 50 || railRect.width > 80) problems.push('collapsed-rail-width:' + railRect.width)
+    }
+    if (expandedSidebarRect) problems.push('expanded-sidebar-visible:' + expandedSidebarRect.width)
+    if (visibleCards.length > 0) problems.push('host-app-card-list-visible:' + visibleCards.join(','))
+    if (titleVisible) problems.push('host-apps-title-visible')
+
+    if (hostRect && railRect) {
+      const expectedLeft = railRect.right
+      if (hostRect.left < expectedLeft - iframeTolerance || hostRect.left > expectedLeft + edgeTolerance) {
+        problems.push('host-left-gap:' + Math.round((hostRect.left - expectedLeft) * 10) / 10)
+      }
+      if (hostRect.top > edgeTolerance) problems.push('host-top-gap:' + hostRect.top)
+      if (viewport.width - hostRect.right > edgeTolerance) problems.push('host-right-gap:' + Math.round((viewport.width - hostRect.right) * 10) / 10)
+      if (viewport.height - hostRect.bottom > edgeTolerance) problems.push('host-bottom-gap:' + Math.round((viewport.height - hostRect.bottom) * 10) / 10)
+    }
+
+    if (iframeRect && hostRect) {
+      if (Math.abs(iframeRect.left - hostRect.left) > iframeTolerance) problems.push('iframe-left-not-flush')
+      if (Math.abs(iframeRect.top - hostRect.top) > iframeTolerance) problems.push('iframe-top-not-flush')
+      if (Math.abs(iframeRect.right - hostRect.right) > iframeTolerance) problems.push('iframe-right-not-flush')
+      if (Math.abs(iframeRect.bottom - hostRect.bottom) > iframeTolerance) problems.push('iframe-bottom-not-flush')
+    }
+
+    return {
+      ok: problems.length === 0,
+      problems,
+      appId,
+      viewport,
+      rail: railRect,
+      host: hostRect,
+      iframe: iframeRect,
+      expandedSidebar: expandedSidebarRect,
+      visibleCards,
+      titleVisible,
+    }
+  })()`) as WorkspaceFillSnapshot
+}
+
+function formatWorkspaceFillSnapshot(snapshot: WorkspaceFillSnapshot): string {
+  return [
+    `rail=${formatRect(snapshot.rail)}`,
+    `host=${formatRect(snapshot.host)}`,
+    `iframe=${formatRect(snapshot.iframe)}`,
+  ].join(' ')
+}
+
+function formatRect(rect: RectSnapshot | null | undefined): string {
+  if (!rect) return 'null'
+  return `${rect.left},${rect.top} ${rect.width}x${rect.height}`
+}
+
+type HostAppIdForSmoke = 'open-design' | 'openscience'
+
+interface WorkspaceFillSnapshot {
+  ok: boolean
+  problems: string[]
+  appId: HostAppIdForSmoke
+  viewport: RectSnapshot
+  rail: RectSnapshot | null
+  host: RectSnapshot | null
+  iframe: RectSnapshot | null
+  expandedSidebar: RectSnapshot | null
+  visibleCards: string[]
+  titleVisible: boolean
+}
+
+interface RectSnapshot {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  width: number
+  height: number
 }
 
 function printFailureDiagnostics(): void {
@@ -750,12 +950,26 @@ async function selectHostAppCard(
 ): Promise<void> {
   const selector = `[data-host-app-card="${appId}"]`
   const selected = await evaluate(`(() => {
+    const activeStage = document.querySelector('[data-host-app-stage]')
+    if (activeStage) {
+      const catalogButton = activeStage.querySelector('button[data-host-app-action="catalog"]')
+      if (!catalogButton) return 'missing-catalog-button'
+      catalogButton.click()
+      return 'opened-catalog'
+    }
     const card = document.querySelector(${JSON.stringify(selector)})
     if (!card) return 'missing'
     card.click()
     return card.getAttribute('aria-pressed')
   })()`)
   if (selected === 'missing') throw new Error(`Host App card was not found: ${appId}`)
+  if (selected === 'missing-catalog-button') throw new Error('Host App stage catalog button was not found')
+
+  if (selected === 'opened-catalog') {
+    await sleep(300)
+    await selectHostAppCard(evaluate, appId)
+    return
+  }
 
   await sleep(300)
   const active = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')`)

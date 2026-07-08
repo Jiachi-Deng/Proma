@@ -20,6 +20,7 @@ import { UserAvatar } from '@/components/chat/UserAvatar'
 import { activeViewAtom, agentSkillsTabAtom } from '@/atoms/active-view'
 import { automationFormAtom, automationsAtom } from '@/atoms/automation-atoms'
 import { appModeAtom, type AppMode } from '@/atoms/app-mode'
+import { hostAppStageAppIdAtom } from '@/atoms/host-apps-atoms'
 import { settingsOpenAtom, settingsTabAtom } from '@/atoms/settings-tab'
 import {
   conversationsAtom,
@@ -684,6 +685,8 @@ function deleteSetEntry<T>(prev: Set<T>, value: T): Set<T> {
 export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.ReactElement {
   const [activeView, setActiveView] = useAtom(activeViewAtom)
   const setAgentSkillsTab = useSetAtom(agentSkillsTabAtom)
+  const hostAppStageAppId = useAtomValue(hostAppStageAppIdAtom)
+  const setHostAppStageAppId = useSetAtom(hostAppStageAppIdAtom)
   const setAutomationForm = useSetAtom(automationFormAtom)
   const automations = useAtomValue(automationsAtom)
   const setAutomations = useSetAtom(automationsAtom)
@@ -1026,12 +1029,16 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
   /** 打开/关闭 Workspace 模块视图 */
   const handleOpenHostApps = React.useCallback((): void => {
     if (activeView === WORKSPACE_MODULES_VIEW.id) {
+      if (hostAppStageAppId) {
+        setHostAppStageAppId(null)
+        return
+      }
       setActiveView('conversations')
       return
     }
     setAutomationForm({ open: false, draft: null })
     setActiveView(WORKSPACE_MODULES_VIEW.id)
-  }, [activeView, setAutomationForm, setActiveView])
+  }, [activeView, hostAppStageAppId, setAutomationForm, setActiveView, setHostAppStageAppId])
 
   /** 打开当前工作区的 MCP 管理页 */
   const handleOpenMcpManagement = React.useCallback((): void => {

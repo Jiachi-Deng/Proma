@@ -1,10 +1,12 @@
 import * as React from 'react'
+import { useAtom, useSetAtom } from 'jotai'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
+  LayoutGrid,
   Loader2,
   Monitor,
   Play,
@@ -13,6 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { hostAppStageAppIdAtom } from '@/atoms/host-apps-atoms'
+import { sidebarCollapsedAtom } from '@/atoms/tab-atoms'
 import type {
   HostAppActionResult,
   HostAppErrorInfo,
@@ -71,9 +75,11 @@ type HostAppCatalogUpdatedPayload = {
 export function HostAppsView(): React.ReactElement {
   const [apps, setApps] = React.useState<HostAppState[]>([])
   const [selectedId, setSelectedId] = React.useState<HostAppId>('proma')
+  const [stageAppId, setStageAppId] = useAtom(hostAppStageAppIdAtom)
   const [loading, setLoading] = React.useState(true)
   const [busyId, setBusyId] = React.useState<HostAppId | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const setSidebarCollapsed = useSetAtom(sidebarCollapsedAtom)
   const [installProgress, setInstallProgress] = React.useState<
     Partial<Record<HostAppId, HostAppInstallProgressPayload>>
   >({})
@@ -155,6 +161,26 @@ export function HostAppsView(): React.ReactElement {
   const selectedApp = apps.find((app) => app.id === selectedId) ?? apps[0] ?? null
   const selectedUrl = selectedApp ? getHostAppUrl(selectedApp) : null
   const selectedInstallProgress = selectedApp ? installProgress[selectedApp.id] ?? null : null
+  const stageApp = selectedApp && selectedApp.id === stageAppId && canShowHostAppStage(selectedApp, selectedUrl)
+    ? selectedApp
+    : null
+  const stageUrl = stageApp ? selectedUrl : null
+  const activeStageAppId = stageApp?.id ?? null
+
+  React.useEffect(() => {
+    if (!activeStageAppId) return
+    setSidebarCollapsed(true)
+  }, [setSidebarCollapsed, activeStageAppId])
+
+  React.useEffect(() => {
+    if (!stageAppId) return
+    const app = apps.find((item) => item.id === stageAppId)
+    if (!app || !canShowHostAppStage(app, getHostAppUrl(app))) {
+      if (!app || !canBecomeHostAppStage(app)) {
+        setStageAppId(null)
+      }
+    }
+  }, [apps, stageAppId])
 
   const handleStart = React.useCallback(async (appId: HostAppId) => {
     setBusyId(appId)
@@ -168,6 +194,9 @@ export function HostAppsView(): React.ReactElement {
       if (result.app) {
         setApps((prev) => upsertHostApp(prev, result.app!))
         setSelectedId(result.app.id)
+        if (result.app.manifest?.kind !== 'host') {
+          setStageAppId(result.app.id)
+        }
       }
       await refresh()
     } catch (err) {
@@ -187,6 +216,7 @@ export function HostAppsView(): React.ReactElement {
         toast.success('已停止')
       }
       if (result.app) setApps((prev) => upsertHostApp(prev, result.app!))
+      setStageAppId((current) => (current === appId ? null : current))
       await refresh()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '停止失败')
@@ -237,6 +267,7 @@ export function HostAppsView(): React.ReactElement {
       if (result.app) {
         setApps((prev) => upsertHostApp(prev, result.app!))
         setSelectedId(result.app.id)
+        setStageAppId(null)
       } else {
         await refresh()
       }
@@ -291,6 +322,33 @@ export function HostAppsView(): React.ReactElement {
     void window.electronAPI.openExternal(url)
   }, [])
 
+  const handleSelectApp = React.useCallback((app: HostAppState) => {
+    const url = getHostAppUrl(app)
+    setSelectedId(app.id)
+    setStageAppId(canShowHostAppStage(app, url) ? app.id : null)
+  }, [])
+
+  const handleReturnToCatalog = React.useCallback(() => {
+    setStageAppId(null)
+  }, [])
+
+  if (stageApp && stageUrl) {
+    return (
+      <HostAppStage
+        app={stageApp}
+        url={stageUrl}
+        busy={
+          busyId === stageApp.id ||
+          BUSY_STATUSES.has(stageApp.status) ||
+          isHostAppInstallInProgress(selectedInstallProgress)
+        }
+        onReturnToCatalog={handleReturnToCatalog}
+        onStop={() => void handleStop(stageApp.id)}
+        onOpenExternal={() => handleOpenExternal(stageUrl)}
+      />
+    )
+  }
+
   return (
     <div className="h-full min-h-0 flex flex-col overflow-hidden">
       <div className="titlebar-drag-region flex items-center justify-between max-w-6xl w-full mx-auto px-8 pt-8 pb-5 flex-shrink-0">
@@ -340,7 +398,7 @@ export function HostAppsView(): React.ReactElement {
                       }
                       installProgress={appInstallProgress}
                       cancellingInstall={cancellingInstallIds[app.id] === true}
-                      onSelect={() => setSelectedId(app.id)}
+                      onSelect={() => handleSelectApp(app)}
                       onStart={() => void handleStart(app.id)}
                       onStop={() => void handleStop(app.id)}
                       onInstall={() => void handleInstall(app.id)}
@@ -376,6 +434,71 @@ export function HostAppsView(): React.ReactElement {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+function HostAppStage({
+  app,
+  url,
+  busy,
+  onReturnToCatalog,
+  onStop,
+  onOpenExternal,
+}: {
+  app: HostAppState
+  url: string
+  busy: boolean
+  onReturnToCatalog: () => void
+  onStop: () => void
+  onOpenExternal: () => void
+}): React.ReactElement {
+  return (
+    <div
+      data-host-app-stage={app.id}
+      className="relative h-full min-h-0 w-full overflow-hidden bg-background titlebar-no-drag"
+    >
+      <iframe
+        key={url}
+        src={url}
+        title={app.manifest?.name ?? app.id}
+        sandbox="allow-forms allow-same-origin allow-scripts"
+        referrerPolicy="no-referrer"
+        className="absolute inset-0 h-full w-full border-0 bg-background"
+      />
+      <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5 opacity-25 transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100">
+        <button
+          type="button"
+          data-host-app-action="catalog"
+          aria-label="返回模块列表"
+          title="返回模块列表"
+          onClick={onReturnToCatalog}
+          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground"
+        >
+          <LayoutGrid size={14} />
+        </button>
+        <button
+          type="button"
+          data-host-app-action="open"
+          aria-label="在浏览器打开"
+          title="在浏览器打开"
+          onClick={onOpenExternal}
+          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground"
+        >
+          <ExternalLink size={14} />
+        </button>
+        <button
+          type="button"
+          data-host-app-action="stop"
+          aria-label="停止模块"
+          title="停止模块"
+          disabled={busy}
+          onClick={onStop}
+          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground disabled:opacity-45"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
+        </button>
       </div>
     </div>
   )
@@ -688,6 +811,22 @@ function getHostAppUrl(app: HostAppState): string | null {
   const port = app.runtime?.port
   if (!template || port == null) return null
   return template.replaceAll('${port}', String(port))
+}
+
+function canShowHostAppStage(app: HostAppState, url: string | null): boolean {
+  return (
+    app.manifest?.kind !== 'host' &&
+    (app.status === 'running' || app.status === 'active') &&
+    typeof url === 'string' &&
+    url.length > 0
+  )
+}
+
+function canBecomeHostAppStage(app: HostAppState): boolean {
+  return (
+    app.manifest?.kind !== 'host' &&
+    (app.status === 'starting' || app.status === 'running' || app.status === 'active')
+  )
 }
 
 function getInstallLabel(app: HostAppState): string | null {
