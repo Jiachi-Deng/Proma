@@ -94,6 +94,24 @@ describe('host app runtime pack resolver contract', () => {
     expect(resolution.missingRequired[0]?.reason).toContain('Node.js 24 version v24.11.1 does not satisfy node >=26.0.0')
   })
 
+  test('Given a catalog uses major-only range syntax When resolving runtime packs Then it matches the bundled runtime', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const nodePathPrefix = writeRuntimeBinary(resourcesDir, 'node24', 'node', 'v24.11.1')
+
+    const resolution = resolveRuntimePackDependencies([
+      createRuntimeDependency('node', 'Node.js', '>=24 <25'),
+    ], {
+      resourcesDirs: [resourcesDir],
+      platform: 'darwin',
+      arch: 'arm64',
+    })
+
+    expect(resolution.missingRequired).toEqual([])
+    expect(resolution.pathPrefixes).toEqual([nodePathPrefix])
+    expect(resolution.dependencies[0]?.available).toBe(true)
+  })
+
   test('Given an earlier runtime candidate has the wrong version When a later candidate matches Then it uses the later candidate', () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')

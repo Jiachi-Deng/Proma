@@ -307,10 +307,10 @@ function parseVersionRangeConstraints(value: string): Array<{
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]
     if (!token) return null
-    const inlineMatch = token.match(/^(>=|>|<=|<|=)?v?(\d+\.\d+\.\d+)$/)
+    const inlineMatch = token.match(/^(>=|>|<=|<|=)?v?(\d+(?:\.\d+){0,2})$/)
     if (inlineMatch) {
       const operator = normalizeVersionOperator(inlineMatch[1])
-      const version = inlineMatch[2] ? parseSemver(inlineMatch[2]) : null
+      const version = inlineMatch[2] ? parseSemverRangeVersion(inlineMatch[2]) : null
       if (!operator || !version) return null
       constraints.push({
         operator,
@@ -322,8 +322,8 @@ function parseVersionRangeConstraints(value: string): Array<{
     const operator = normalizeVersionOperator(token)
     const nextToken = tokens[index + 1]
     if (!operator || !nextToken) return null
-    const version = parseSemver(nextToken)
-    if (!version || !nextToken.match(/^v?\d+\.\d+\.\d+$/)) return null
+    const version = parseSemverRangeVersion(nextToken)
+    if (!version || !nextToken.match(/^v?\d+(?:\.\d+){0,2}$/)) return null
     constraints.push({ operator, version })
     index += 1
   }
@@ -341,6 +341,16 @@ function parseSemver(value: string): [number, number, number] | null {
   const match = value.match(/(\d+)\.(\d+)\.(\d+)/)
   if (!match) return null
   return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+function parseSemverRangeVersion(value: string): [number, number, number] | null {
+  const match = value.match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/)
+  if (!match) return null
+  return [
+    Number(match[1]),
+    match[2] == null ? 0 : Number(match[2]),
+    match[3] == null ? 0 : Number(match[3]),
+  ]
 }
 
 function compareSemver(current: [number, number, number], minimum: [number, number, number]): number {
