@@ -21,6 +21,7 @@ interface PackageResult {
   archivePath?: string
   catalogPath?: string
   dependencyMaterializationReportPath?: string
+  packageSizeReportPath?: string
   runtimeManifestPath?: string
   sha256?: string
   sizeBytes?: number
@@ -28,6 +29,67 @@ interface PackageResult {
   uncompressedBytes: number
   expectedRootMarkers: string[]
   runtimeManifest: OpenScienceRuntimeManifest
+  packageSizeReport: OpenSciencePackageSizeReport
+}
+
+type PackageInputCategory =
+  | 'source-file'
+  | 'source-directory'
+  | 'install-support-directory'
+  | 'materialized-workspace-package'
+  | 'bundled-node-modules'
+  | 'generated-metadata'
+
+interface PackageSizeInput {
+  category: PackageInputCategory
+  relativePath: string
+  fileCount: number
+  uncompressedBytes: number
+}
+
+interface PackageInputStats {
+  fileCount: number
+  uncompressedBytes: number
+  inputs: PackageSizeInput[]
+}
+
+interface GeneratedPackageMetadata {
+  relativePath: string
+  bytes: number
+}
+
+interface PackageSizeWarning {
+  id: 'bundled-node-modules-fallback' | 'archive-size-over-budget' | 'uncompressed-size-over-budget'
+  severity: 'warning'
+  message: string
+  budgetBytes?: number
+  actualBytes?: number
+}
+
+interface OpenSciencePackageSizeReport {
+  schemaVersion: 'simulator-openscience-package-size-report-v0'
+  id: 'openscience'
+  dependencyMode: OpenScienceRuntimeManifest['dependencyMode']
+  nodeModulesBundled: boolean
+  generatedAt: string
+  archive?: {
+    path?: string
+    sizeBytes: number
+    compressionRatio: number
+  }
+  totals: {
+    sourceFileCount: number
+    sourceUncompressedBytes: number
+    generatedFileCount: number
+    generatedUncompressedBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+    compressionRatio?: number
+  }
+  inputs: PackageSizeInput[]
+  largestInputs: PackageSizeInput[]
+  sizeBudgetWarnings: PackageSizeWarning[]
 }
 
 interface PackageJsonSummary {
@@ -314,6 +376,9 @@ const EXPECTED_ROOT_MARKERS = uniqueSorted([
 ])
 
 const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
+const PACKAGE_SIZE_REPORT_FILE = 'openscience-package-size-report.json'
+const ARCHIVE_SIZE_WARNING_BYTES = 250 * 1024 * 1024
+const UNCOMPRESSED_SIZE_WARNING_BYTES = 1024 * 1024 * 1024
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
@@ -387,13 +452,11 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   const runtimeManifest = createOpenScienceRuntimeManifest(options.openScienceRoot, {
     bundleNodeModules: options.bundleNodeModules,
   })
+  const materializedWorkspaceDirectories = runtimeManifest.dependencyMaterialization.materializedWorkspacePackages
+    .map((workspacePackage) => workspacePackage.packageDirectory)
   const installRootPackageJsonBuffer = createInstallRootPackageJsonBuffer(
     options.openScienceRoot,
-    runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory),
-  )
-  const inputStats = collectPackageInputStats(
-    options.openScienceRoot,
-    runtimeManifest.dependencyMaterialization.materializedWorkspacePackages.map((workspacePackage) => workspacePackage.packageDirectory),
+    materializedWorkspaceDirectories,
   )
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
   const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
@@ -401,13 +464,43 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
   )
+  const initialPackageSymlinks = options.bundleNodeModules
+    ? createBundledPackageSymlinkRecords(
+      options.openScienceRoot,
+      runtimeManifest.dependencyMaterialization.materializedWorkspacePackages,
+      runtimeManifest.dependencyMaterialization.unresolvedExternalDependencies,
+    )
+    : []
+  const packageSymlinksManifestBuffer = options.bundleNodeModules
+    ? createPackageSymlinksManifestBuffer(initialPackageSymlinks)
+    : undefined
+  const generatedMetadata = collectGeneratedPackageMetadata([
+    { relativePath: 'package.json', buffer: installRootPackageJsonBuffer },
+    { relativePath: 'SIMULATOR_RUNTIME_MANIFEST.json', buffer: runtimeManifestBuffer },
+    { relativePath: 'SIMULATOR_MODULE_PACKAGE.json', buffer: modulePackageBuffer },
+    { relativePath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json', buffer: dependencyMaterializationBuffer },
+    ...(packageSymlinksManifestBuffer
+      ? [{ relativePath: PACKAGE_SYMLINKS_MANIFEST, buffer: packageSymlinksManifestBuffer }]
+      : []),
+  ])
+  const inputStats = collectPackageInputStats(
+    options.openScienceRoot,
+    materializedWorkspaceDirectories,
+    { bundleNodeModules: options.bundleNodeModules },
+  )
 
   if (options.dryRun) {
+    const packageSizeReport = createPackageSizeReport({
+      runtimeManifest,
+      inputStats,
+      generatedMetadata,
+    })
     return {
-      fileCount: inputStats.fileCount + 4,
-      uncompressedBytes: inputStats.uncompressedBytes + installRootPackageJsonBuffer.length + runtimeManifestBuffer.length + modulePackageBuffer.length + dependencyMaterializationBuffer.length,
+      fileCount: packageSizeReport.totals.fileCount,
+      uncompressedBytes: packageSizeReport.totals.uncompressedBytes,
       expectedRootMarkers: EXPECTED_ROOT_MARKERS,
       runtimeManifest,
+      packageSizeReport,
     }
   }
 
@@ -416,10 +509,11 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   const archivePath = path.join(options.outDir, 'openscience-source-layout.zip')
   const catalogPath = path.join(options.outDir, 'host-app-catalog.openscience.json')
   const dependencyMaterializationReportPath = path.join(options.outDir, 'openscience-dependency-materialization-report.json')
+  const packageSizeReportPath = path.join(options.outDir, PACKAGE_SIZE_REPORT_FILE)
   const runtimeManifestPath = path.join(options.outDir, 'openscience-runtime-manifest.json')
   const zip = new AdmZip()
   let fileCount = 0
-  const packageSymlinks: PackageSymlinkRecord[] = []
+  const packageSymlinks: PackageSymlinkRecord[] = [...initialPackageSymlinks]
 
   zip.addFile('openscience/package.json', installRootPackageJsonBuffer)
   fileCount += 1
@@ -447,10 +541,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
       runtimeManifest.dependencyMaterialization.unresolvedExternalDependencies,
       packageSymlinks,
     )
-    zip.addFile(`openscience/${PACKAGE_SYMLINKS_MANIFEST}`, Buffer.from(JSON.stringify({
-      schemaVersion: 'simulator-package-symlinks-v0',
-      links: uniqueSortedSymlinks(packageSymlinks),
-    }, null, 2), 'utf-8'))
+    zip.addFile(`openscience/${PACKAGE_SYMLINKS_MANIFEST}`, createPackageSymlinksManifestBuffer(packageSymlinks))
     fileCount += 1
   }
 
@@ -466,6 +557,13 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   zip.writeZip(archivePath)
   const sha256 = sha256File(archivePath)
   const sizeBytes = statSync(archivePath).size
+  const packageSizeReport = createPackageSizeReport({
+    runtimeManifest,
+    inputStats,
+    generatedMetadata,
+    archivePath,
+    archiveSizeBytes: sizeBytes,
+  })
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
@@ -512,19 +610,22 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   }
   writeJson(catalogPath, catalog)
   writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
+  writeJson(packageSizeReportPath, packageSizeReport)
   writeJson(runtimeManifestPath, runtimeManifest)
 
   return {
     archivePath,
     catalogPath,
     dependencyMaterializationReportPath,
+    packageSizeReportPath,
     runtimeManifestPath,
     sha256,
     sizeBytes,
-    fileCount,
-    uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length,
+    fileCount: packageSizeReport.totals.fileCount,
+    uncompressedBytes: packageSizeReport.totals.uncompressedBytes,
     expectedRootMarkers: EXPECTED_ROOT_MARKERS,
     runtimeManifest,
+    packageSizeReport,
   }
 }
 
@@ -542,10 +643,14 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
       missingWorkspacePackageCount: runtimeManifest.dependencyMaterialization.missingWorkspacePackages.length,
       workspaceDependencyCount: runtimeManifest.unresolvedDependencies.workspaceDependencies.length,
       externalDependencyCount: runtimeManifest.unresolvedDependencies.externalDependencies.length,
+      nodeModulesBundled: runtimeManifest.dependencyMaterialization.nodeModulesBundled,
       launchReady: runtimeManifest.launchReadyContract.launchReady,
       standaloneBlockerCount: runtimeManifest.standaloneBlockers.blockers.length,
       reportedUrlSource: runtimeManifest.adapter.readiness.source,
       healthUrlTemplate: runtimeManifest.health.urlTemplate,
+      packageInputCount: result.packageSizeReport.inputs.length,
+      largestPackageInput: result.packageSizeReport.largestInputs[0]?.relativePath ?? null,
+      sizeBudgetWarningCount: result.packageSizeReport.sizeBudgetWarnings.length,
     },
     ...(includeRuntimeManifest ? { runtimeManifest } : {}),
   }
@@ -969,31 +1074,90 @@ function createInstallRootPackageJsonBuffer(openScienceRoot: string, materialize
   return Buffer.from(`${JSON.stringify(installRootPackageJson, null, 2)}\n`, 'utf-8')
 }
 
+function collectGeneratedPackageMetadata(
+  metadata: readonly Array<{ relativePath: string; buffer: Buffer | undefined }>,
+): GeneratedPackageMetadata[] {
+  return metadata
+    .filter((item): item is { relativePath: string; buffer: Buffer } => Boolean(item.buffer))
+    .map((item) => ({
+      relativePath: item.relativePath,
+      bytes: item.buffer.length,
+    }))
+}
+
 function collectPackageInputStats(
   openScienceRoot: string,
   materializedWorkspaceDirectories: readonly string[],
-): { fileCount: number; uncompressedBytes: number } {
-  let fileCount = 0
-  let uncompressedBytes = 0
+  options: { bundleNodeModules?: boolean } = {},
+): PackageInputStats {
+  const inputs: PackageSizeInput[] = []
 
   for (const file of OPENSCIENCE_PACKAGE_FILES) {
     const absolutePath = path.join(openScienceRoot, file)
     if (!existsSync(absolutePath)) continue
     const stats = lstatSync(absolutePath)
     if (!stats.isFile()) continue
-    fileCount += 1
-    uncompressedBytes += stats.size
+    inputs.push({
+      category: 'source-file',
+      relativePath: normalizePath(file),
+      fileCount: 1,
+      uncompressedBytes: stats.size,
+    })
   }
-  for (const directory of uniqueSorted([...OPENSCIENCE_PACKAGE_DIRS, ...OPENSCIENCE_INSTALL_SUPPORT_DIRS, ...materializedWorkspaceDirectories])) {
+  for (const directory of OPENSCIENCE_PACKAGE_DIRS) {
     const stats = collectDirectoryInputStats(openScienceRoot, directory)
-    fileCount += stats.fileCount
-    uncompressedBytes += stats.uncompressedBytes
+    pushPackageSizeInput(inputs, {
+      category: 'source-directory',
+      relativePath: normalizePath(directory),
+      ...stats,
+    })
+  }
+  for (const directory of OPENSCIENCE_INSTALL_SUPPORT_DIRS) {
+    const stats = collectDirectoryInputStats(openScienceRoot, directory)
+    pushPackageSizeInput(inputs, {
+      category: 'install-support-directory',
+      relativePath: normalizePath(directory),
+      ...stats,
+    })
+  }
+  for (const directory of materializedWorkspaceDirectories) {
+    const stats = collectDirectoryInputStats(openScienceRoot, directory)
+    pushPackageSizeInput(inputs, {
+      category: 'materialized-workspace-package',
+      relativePath: normalizePath(directory),
+      ...stats,
+    })
+  }
+  if (options.bundleNodeModules === true) {
+    const stats = collectBundledNodeModulesInputStats(openScienceRoot, 'node_modules')
+    pushPackageSizeInput(inputs, {
+      category: 'bundled-node-modules',
+      relativePath: 'node_modules',
+      ...stats,
+    })
   }
 
-  return { fileCount, uncompressedBytes }
+  return {
+    fileCount: inputs.reduce((total, input) => total + input.fileCount, 0),
+    uncompressedBytes: inputs.reduce((total, input) => total + input.uncompressedBytes, 0),
+    inputs,
+  }
 }
 
 function collectDirectoryInputStats(root: string, relativeDirectory: string): { fileCount: number; uncompressedBytes: number } {
+  return collectDirectoryInputStatsWithExclusions(root, relativeDirectory, shouldExclude, true)
+}
+
+function collectBundledNodeModulesInputStats(root: string, relativeDirectory: string): { fileCount: number; uncompressedBytes: number } {
+  return collectDirectoryInputStatsWithExclusions(root, relativeDirectory, shouldExcludeBundledNodeModulesEntry, false)
+}
+
+function collectDirectoryInputStatsWithExclusions(
+  root: string,
+  relativeDirectory: string,
+  shouldExcludeEntry: (entryName: string) => boolean,
+  includeSymlinkTargetFiles: boolean,
+): { fileCount: number; uncompressedBytes: number } {
   const absoluteDirectory = path.join(root, relativeDirectory)
   if (!existsSync(absoluteDirectory)) return { fileCount: 0, uncompressedBytes: 0 }
   if (!lstatSync(absoluteDirectory).isDirectory()) return { fileCount: 0, uncompressedBytes: 0 }
@@ -1002,16 +1166,22 @@ function collectDirectoryInputStats(root: string, relativeDirectory: string): { 
   let uncompressedBytes = 0
   for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
     const relativePath = path.join(relativeDirectory, entry.name)
-    if (shouldExclude(entry.name)) continue
+    if (shouldExcludeEntry(entry.name)) continue
 
     if (entry.isSymbolicLink()) {
+      if (!includeSymlinkTargetFiles) continue
       const stats = statRequiredFileSymlink(root, relativePath)
       fileCount += 1
       uncompressedBytes += stats.size
       continue
     }
     if (entry.isDirectory()) {
-      const stats = collectDirectoryInputStats(root, relativePath)
+      const stats = collectDirectoryInputStatsWithExclusions(
+        root,
+        relativePath,
+        shouldExcludeEntry,
+        includeSymlinkTargetFiles,
+      )
       fileCount += stats.fileCount
       uncompressedBytes += stats.uncompressedBytes
       continue
@@ -1022,6 +1192,109 @@ function collectDirectoryInputStats(root: string, relativeDirectory: string): { 
     uncompressedBytes += lstatSync(path.join(root, relativePath)).size
   }
   return { fileCount, uncompressedBytes }
+}
+
+function pushPackageSizeInput(inputs: PackageSizeInput[], input: PackageSizeInput): void {
+  if (input.fileCount === 0 && input.uncompressedBytes === 0) return
+  inputs.push(input)
+}
+
+function createPackageSizeReport(options: {
+  runtimeManifest: OpenScienceRuntimeManifest
+  inputStats: PackageInputStats
+  generatedMetadata: readonly GeneratedPackageMetadata[]
+  archivePath?: string
+  archiveSizeBytes?: number
+}): OpenSciencePackageSizeReport {
+  const generatedUncompressedBytes = options.generatedMetadata.reduce((total, item) => total + item.bytes, 0)
+  const generatedInputs = options.generatedMetadata.map((item): PackageSizeInput => ({
+    category: 'generated-metadata',
+    relativePath: item.relativePath,
+    fileCount: 1,
+    uncompressedBytes: item.bytes,
+  }))
+  const inputs = [...options.inputStats.inputs, ...generatedInputs]
+  const sourceFileCount = options.inputStats.fileCount
+  const sourceUncompressedBytes = options.inputStats.uncompressedBytes
+  const generatedFileCount = generatedInputs.length
+  const fileCount = sourceFileCount + generatedFileCount
+  const uncompressedBytes = sourceUncompressedBytes + generatedUncompressedBytes
+  const compressionRatio = options.archiveSizeBytes && uncompressedBytes > 0
+    ? roundRatio(options.archiveSizeBytes / uncompressedBytes)
+    : undefined
+  const archive = options.archiveSizeBytes
+    ? {
+      ...(options.archivePath ? { path: options.archivePath } : {}),
+      sizeBytes: options.archiveSizeBytes,
+      compressionRatio: compressionRatio ?? 0,
+    }
+    : undefined
+
+  return {
+    schemaVersion: 'simulator-openscience-package-size-report-v0',
+    id: 'openscience',
+    dependencyMode: options.runtimeManifest.dependencyMode,
+    nodeModulesBundled: options.runtimeManifest.dependencyMaterialization.nodeModulesBundled,
+    generatedAt: new Date().toISOString(),
+    ...(archive ? { archive } : {}),
+    totals: {
+      sourceFileCount,
+      sourceUncompressedBytes,
+      generatedFileCount,
+      generatedUncompressedBytes,
+      fileCount,
+      uncompressedBytes,
+      ...(options.archiveSizeBytes ? { archiveSizeBytes: options.archiveSizeBytes } : {}),
+      ...(compressionRatio !== undefined ? { compressionRatio } : {}),
+    },
+    inputs: inputs.sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
+    largestInputs: [...inputs]
+      .sort((left, right) => right.uncompressedBytes - left.uncompressedBytes || left.relativePath.localeCompare(right.relativePath))
+      .slice(0, 10),
+    sizeBudgetWarnings: createPackageSizeWarnings(
+      options.runtimeManifest,
+      uncompressedBytes,
+      options.archiveSizeBytes,
+    ),
+  }
+}
+
+function createPackageSizeWarnings(
+  runtimeManifest: OpenScienceRuntimeManifest,
+  uncompressedBytes: number,
+  archiveSizeBytes: number | undefined,
+): PackageSizeWarning[] {
+  const warnings: PackageSizeWarning[] = []
+  if (runtimeManifest.dependencyMaterialization.nodeModulesBundled) {
+    warnings.push({
+      id: 'bundled-node-modules-fallback',
+      severity: 'warning',
+      message: 'Bundled node_modules is a smoke/recovery fallback; release packages should prefer install-root materialization or a shared runtime pack.',
+    })
+  }
+  if (archiveSizeBytes !== undefined && archiveSizeBytes > ARCHIVE_SIZE_WARNING_BYTES) {
+    warnings.push({
+      id: 'archive-size-over-budget',
+      severity: 'warning',
+      message: 'OpenScience archive size exceeds the provisional downloadable module budget.',
+      budgetBytes: ARCHIVE_SIZE_WARNING_BYTES,
+      actualBytes: archiveSizeBytes,
+    })
+  }
+  if (uncompressedBytes > UNCOMPRESSED_SIZE_WARNING_BYTES) {
+    warnings.push({
+      id: 'uncompressed-size-over-budget',
+      severity: 'warning',
+      message: 'OpenScience unpacked package size exceeds the provisional install-root budget.',
+      budgetBytes: UNCOMPRESSED_SIZE_WARNING_BYTES,
+      actualBytes: uncompressedBytes,
+    })
+  }
+  return warnings
+}
+
+function roundRatio(value: number): number {
+  return Number(value.toFixed(4))
 }
 
 function assertOpenScienceRoot(openScienceRoot: string): void {
@@ -1044,6 +1317,51 @@ function assertRequiredArtifacts(openScienceRoot: string): void {
       'Build OpenScience workspace-web and keep server/skills/adapter files present before packaging.',
     ].join('\n'))
   }
+}
+
+function createBundledPackageSymlinkRecords(
+  openScienceRoot: string,
+  workspacePackages: readonly WorkspacePackageMaterialization[],
+  dependencyNames: readonly string[],
+): PackageSymlinkRecord[] {
+  const symlinks = collectDirectorySymlinks(openScienceRoot, 'node_modules', shouldExcludeBundledNodeModulesEntry)
+  addBundledNodeModulesWorkspaceSymlinks(workspacePackages, symlinks)
+  addBundledNodeModulesDependencySymlinks(openScienceRoot, dependencyNames, symlinks)
+  return uniqueSortedSymlinks(symlinks)
+}
+
+function createPackageSymlinksManifestBuffer(symlinks: readonly PackageSymlinkRecord[]): Buffer {
+  return Buffer.from(JSON.stringify({
+    schemaVersion: 'simulator-package-symlinks-v0',
+    links: uniqueSortedSymlinks(symlinks),
+  }, null, 2), 'utf-8')
+}
+
+function collectDirectorySymlinks(
+  root: string,
+  relativeDirectory: string,
+  shouldExcludeEntry: (entryName: string) => boolean,
+): PackageSymlinkRecord[] {
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  if (!existsSync(absoluteDirectory) || !lstatSync(absoluteDirectory).isDirectory()) return []
+
+  const symlinks: PackageSymlinkRecord[] = []
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name)
+    if (shouldExcludeEntry(entry.name)) continue
+
+    if (entry.isSymbolicLink()) {
+      symlinks.push({
+        path: normalizePath(relativePath),
+        target: normalizePath(readlinkSync(path.join(root, relativePath))),
+      })
+      continue
+    }
+    if (entry.isDirectory()) {
+      symlinks.push(...collectDirectorySymlinks(root, relativePath, shouldExcludeEntry))
+    }
+  }
+  return symlinks
 }
 
 function addFileIfExists(zip: AdmZip, root: string, relativePath: string): boolean {

@@ -9,6 +9,7 @@ const scriptPath = path.join(import.meta.dir, 'package-openscience-host-app.ts')
 const tempDirs: string[] = []
 
 type DryRunPackageOutput = {
+  packageSizeReport: PackageSizeReport
   runtimeManifest: {
     runtime: {
       command: string[]
@@ -76,13 +77,55 @@ type DryRunPackageOutput = {
     dependencyMode: string
     standalone: boolean
     launchReady: boolean
+    nodeModulesBundled: boolean
     materializedWorkspacePackageCount: number
     missingWorkspacePackageCount: number
     standaloneBlockerCount: number
     requiredArtifactGroupCount: number
     reportedUrlSource: string
     healthUrlTemplate: string
+    packageInputCount: number
+    largestPackageInput: string | null
+    sizeBudgetWarningCount: number
   }
+}
+
+type PackageSizeReport = {
+  schemaVersion: string
+  dependencyMode: string
+  nodeModulesBundled: boolean
+  archive?: {
+    path?: string
+    sizeBytes: number
+    compressionRatio: number
+  }
+  totals: {
+    sourceFileCount: number
+    sourceUncompressedBytes: number
+    generatedFileCount: number
+    generatedUncompressedBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+    compressionRatio?: number
+  }
+  inputs: Array<{
+    category: string
+    relativePath: string
+    fileCount: number
+    uncompressedBytes: number
+  }>
+  largestInputs: Array<{
+    category: string
+    relativePath: string
+    fileCount: number
+    uncompressedBytes: number
+  }>
+  sizeBudgetWarnings: Array<{
+    id: string
+    severity: string
+    message: string
+  }>
 }
 
 type DependencyMaterializationReport = {
@@ -157,12 +200,14 @@ describe('OpenScience host app package builder', () => {
     const archivePath = path.join(outDir, 'openscience-source-layout.zip')
     const catalogPath = path.join(outDir, 'host-app-catalog.openscience.json')
     const dependencyMaterializationReportPath = path.join(outDir, 'openscience-dependency-materialization-report.json')
+    const packageSizeReportPath = path.join(outDir, 'openscience-package-size-report.json')
     const runtimeManifestPath = path.join(outDir, 'openscience-runtime-manifest.json')
     expect(result.exitCode).toBe(0)
     expect(result.stderr).toBe('')
     expect(existsSync(archivePath)).toBe(true)
     expect(existsSync(catalogPath)).toBe(true)
     expect(existsSync(dependencyMaterializationReportPath)).toBe(true)
+    expect(existsSync(packageSizeReportPath)).toBe(true)
     expect(existsSync(runtimeManifestPath)).toBe(true)
 
     const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
@@ -268,6 +313,7 @@ describe('OpenScience host app package builder', () => {
       }
     }
     const dependencyMaterializationReport = JSON.parse(readFileSync(dependencyMaterializationReportPath, 'utf-8')) as DependencyMaterializationReport
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
     expect(runtimeManifest.id).toBe('openscience')
     expect(runtimeManifest.standalone).toBe(true)
     expect(runtimeManifest.dependencyMode).toBe('install-root-bun-production-frozen-online-materialized')
@@ -359,6 +405,36 @@ describe('OpenScience host app package builder', () => {
       '--frozen-lockfile',
     ])
     expect(dependencyMaterializationReport.isolatedInstallRootVerification.serveCommand).toEqual(runtimeManifest.launchReadyContract.command)
+
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-openscience-package-size-report-v0',
+      dependencyMode: 'install-root-bun-production-frozen-online-materialized',
+      nodeModulesBundled: false,
+    })
+    expect(packageSizeReport.archive?.path).toBe(archivePath)
+    expect(packageSizeReport.archive?.sizeBytes).toBe(installation?.sizeBytes)
+    expect(packageSizeReport.totals.archiveSizeBytes).toBe(installation?.sizeBytes)
+    expect(packageSizeReport.totals.fileCount).toBeGreaterThan(0)
+    expect(packageSizeReport.totals.uncompressedBytes).toBeGreaterThan(packageSizeReport.totals.generatedUncompressedBytes)
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'source-directory',
+      relativePath: 'backend/cli/src',
+    }))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'source-directory',
+      relativePath: 'frontend/workspace/dist',
+    }))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'materialized-workspace-package',
+      relativePath: 'tooling/plugin',
+    }))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'generated-metadata',
+      relativePath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    }))
+    expect(packageSizeReport.inputs.find((input) => input.relativePath === 'node_modules')).toBeUndefined()
+    expect(packageSizeReport.largestInputs.length).toBeGreaterThan(0)
+    expect(packageSizeReport.sizeBudgetWarnings).toEqual([])
 
     const entries = new AdmZip(archivePath).getEntries().map((entry) => entry.entryName)
     expect(entries.length).toBeGreaterThan(0)
@@ -474,10 +550,12 @@ describe('OpenScience host app package builder', () => {
     expect(result.exitCode).toBe(0)
 
     const archivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const packageSizeReportPath = path.join(outDir, 'openscience-package-size-report.json')
     const zip = new AdmZip(archivePath)
     const entries = zip.getEntries().map((entry) => entry.entryName)
     expect(entries).toContain('openscience/node_modules/.bun/node_modules/hono/package.json')
     expect(entries).toContain('openscience/SIMULATOR_PACKAGE_SYMLINKS.json')
+    expect(existsSync(packageSizeReportPath)).toBe(true)
 
     const runtimeManifest = readZipJson(zip, 'openscience/SIMULATOR_RUNTIME_MANIFEST.json') as {
       dependencyMode: string
@@ -498,6 +576,25 @@ describe('OpenScience host app package builder', () => {
       path: 'node_modules/@synsci/util',
       target: '../../tooling/util',
     })
+
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-openscience-package-size-report-v0',
+      dependencyMode: 'bundled-node-modules',
+      nodeModulesBundled: true,
+    })
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'bundled-node-modules',
+      relativePath: 'node_modules',
+    }))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'generated-metadata',
+      relativePath: 'SIMULATOR_PACKAGE_SYMLINKS.json',
+    }))
+    expect(packageSizeReport.sizeBudgetWarnings).toContainEqual(expect.objectContaining({
+      id: 'bundled-node-modules-fallback',
+      severity: 'warning',
+    }))
   })
 
   test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
@@ -601,17 +698,35 @@ describe('OpenScience host app package builder', () => {
       '--production',
       '--frozen-lockfile',
     ])
+    expect(output.packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-openscience-package-size-report-v0',
+      dependencyMode: 'install-root-bun-production-frozen-online-materialized',
+      nodeModulesBundled: false,
+    })
+    expect(output.packageSizeReport.archive).toBeUndefined()
+    expect(output.packageSizeReport.totals.fileCount).toBeGreaterThan(0)
+    expect(output.packageSizeReport.totals.uncompressedBytes).toBeGreaterThan(0)
+    expect(output.packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'materialized-workspace-package',
+      relativePath: 'tooling/sdk',
+    }))
+    expect(output.packageSizeReport.inputs.find((input) => input.relativePath === 'node_modules')).toBeUndefined()
+    expect(output.packageSizeReport.sizeBudgetWarnings).toEqual([])
     expect(output.runtimeManifestSummary).toMatchObject({
       dependencyMode: 'install-root-bun-production-frozen-online-materialized',
       standalone: true,
       launchReady: true,
+      nodeModulesBundled: false,
       materializedWorkspacePackageCount: 4,
       missingWorkspacePackageCount: 0,
       standaloneBlockerCount: 0,
       requiredArtifactGroupCount: 4,
       reportedUrlSource: 'stdout',
       healthUrlTemplate: '${reportedUrl}/global/health',
+      sizeBudgetWarningCount: 0,
     })
+    expect(output.runtimeManifestSummary.packageInputCount).toBe(output.packageSizeReport.inputs.length)
+    expect(output.runtimeManifestSummary.largestPackageInput).toBe(output.packageSizeReport.largestInputs[0]?.relativePath)
   })
 })
 
