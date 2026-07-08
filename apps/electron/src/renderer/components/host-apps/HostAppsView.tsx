@@ -22,6 +22,7 @@ import type {
   HostAppErrorInfo,
   HostAppId,
   HostAppInstallProgressPayload,
+  HostAppReleaseChannel,
   HostAppState,
   HostAppStatus,
 } from '@proma/shared'
@@ -1032,18 +1033,28 @@ export function getHostAppVersionLabel(app: HostAppState): string | null {
 
   const installedVersion = formatHostAppVersion(installation.installedVersion)
   const catalogVersion = formatHostAppVersion(installation.catalogVersion)
+  const catalogChannel = formatHostAppReleaseChannel(installation.catalogChannel)
+  const parts: string[] = []
   if (installedVersion && installation.updateAvailable === true && catalogVersion) {
-    return `已装 ${installedVersion} · 可更新 ${catalogVersion}`
+    parts.push(`已装 ${installedVersion}`, `可更新 ${catalogVersion}`)
+  } else if (installedVersion) {
+    parts.push(`已装 ${installedVersion}`)
+  } else if (catalogVersion) {
+    parts.push(`可安装 ${catalogVersion}`)
   }
-  if (installedVersion) return `已装 ${installedVersion}`
-  if (catalogVersion) return `可安装 ${catalogVersion}`
-  return null
+
+  if (catalogChannel) parts.push(catalogChannel)
+  return parts.length > 0 ? parts.join(' · ') : null
 }
 
 function formatHostAppVersion(version: string | undefined): string | null {
   const trimmed = version?.trim()
   if (!trimmed) return null
   return trimmed.startsWith('v') ? trimmed : `v${trimmed}`
+}
+
+function formatHostAppReleaseChannel(channel: HostAppReleaseChannel | undefined): string | null {
+  return channel ?? null
 }
 
 export function canRollbackHostApp(app: HostAppState): boolean {

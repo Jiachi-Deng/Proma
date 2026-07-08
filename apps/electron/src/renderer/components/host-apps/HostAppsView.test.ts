@@ -83,9 +83,10 @@ describe('Host App update affordance', () => {
         source: 'downloadable',
         installedVersion: '1.0.0',
         catalogVersion: '2.0.0',
+        catalogChannel: 'beta',
         updateAvailable: true,
       },
-    }))).toBe('已装 v1.0.0 · 可更新 v2.0.0')
+    }))).toBe('已装 v1.0.0 · 可更新 v2.0.0 · beta')
 
     expect(getHostAppVersionLabel(createHostAppState({
       id: 'open-design',
@@ -106,14 +107,20 @@ describe('Host App update affordance', () => {
         state: 'not-installed',
         source: 'downloadable',
         catalogVersion: '3.0.0',
+        catalogChannel: 'canary',
       },
-    }))).toBe('可安装 v3.0.0')
+    }))).toBe('可安装 v3.0.0 · canary')
 
     expect(getHostAppVersionLabel(createHostAppState({
       id: 'proma',
       status: 'active',
       kind: 'host',
-      installation: { state: 'available', source: 'bundled-source', installedVersion: '1.0.0' },
+      installation: {
+        state: 'available',
+        source: 'bundled-source',
+        installedVersion: '1.0.0',
+        catalogChannel: 'stable',
+      },
     }))).toBeNull()
   })
 })
