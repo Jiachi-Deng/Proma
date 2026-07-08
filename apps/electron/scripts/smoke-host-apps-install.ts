@@ -277,6 +277,8 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
 
   await assertInitialDownloadableState(evaluate)
   await installFromCard(evaluate, 'open-design')
+  await updateFromCard(evaluate, 'open-design')
+  await rollbackFromCard(evaluate, 'open-design')
   await installFromCard(evaluate, 'openscience')
   await startInstalledRuntime(evaluate, 'open-design')
   await startInstalledRuntime(evaluate, 'openscience')
@@ -353,6 +355,44 @@ async function installFromCard(
   })()`)
   if (clickResult !== 'clicked') throw new Error(`Could not click install for ${appId}: ${String(clickResult)}`)
   await waitForInstalled(evaluate, appId)
+}
+
+async function updateFromCard(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  await selectHostAppCard(evaluate, appId)
+  const clickResult = await evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+    if (!card) return 'missing-card'
+    const updateButton = Array.from(card.querySelectorAll('button'))
+      .find((button) => button.getAttribute('data-host-app-action') === 'update')
+    if (!updateButton) return 'missing-update-button'
+    updateButton.click()
+    return 'clicked'
+  })()`)
+  if (clickResult !== 'clicked') throw new Error(`Could not click update for ${appId}: ${String(clickResult)}`)
+  await waitForRollbackAvailability(evaluate, appId, true)
+  await waitForCardAction(evaluate, appId, 'rollback', true)
+}
+
+async function rollbackFromCard(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  await selectHostAppCard(evaluate, appId)
+  const clickResult = await evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+    if (!card) return 'missing-card'
+    const rollbackButton = Array.from(card.querySelectorAll('button'))
+      .find((button) => button.getAttribute('data-host-app-action') === 'rollback')
+    if (!rollbackButton) return 'missing-rollback-button'
+    rollbackButton.click()
+    return 'clicked'
+  })()`)
+  if (clickResult !== 'clicked') throw new Error(`Could not click rollback for ${appId}: ${String(clickResult)}`)
+  await waitForRollbackAvailability(evaluate, appId, false)
+  await waitForCardAction(evaluate, appId, 'rollback', false)
 }
 
 async function startInstalledRuntime(
@@ -453,6 +493,43 @@ async function waitForInstalled(
     })`, true)
     if (installationState === 'stopped:available:downloadable') return
     if (attempt === 79) throw new Error(`Host App did not install: ${appId} => ${String(installationState)}`)
+    await sleep(250)
+  }
+}
+
+async function waitForRollbackAvailability(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  expected: boolean,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const rollbackState = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
+      return app ? app.status + ':' + app.installation?.state + ':' + app.installation?.source + ':' + String(app.installation?.rollbackAvailable === true) : 'missing'
+    })`, true)
+    if (rollbackState === `stopped:available:downloadable:${String(expected)}`) return
+    if (attempt === 79) {
+      throw new Error(`Host App rollback availability did not become ${String(expected)}: ${appId} => ${String(rollbackState)}`)
+    }
+    await sleep(250)
+  }
+}
+
+async function waitForCardAction(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  action: string,
+  expected: boolean,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const hasAction = await evaluate(`(() => {
+      const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+      return Boolean(card?.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)}))
+    })()`)
+    if (hasAction === expected) return
+    if (attempt === 79) {
+      throw new Error(`Host App card action ${action} expected ${String(expected)}: ${appId} => ${String(hasAction)}`)
+    }
     await sleep(250)
   }
 }
