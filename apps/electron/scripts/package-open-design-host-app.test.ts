@@ -39,8 +39,25 @@ type DryRunPackageOutput = {
         }>
       }
     }
+    standaloneReadiness: {
+      status: string
+      launchFromInstalledRoot: boolean
+      installRootContract: {
+        cwd: string
+        command: string[]
+        node: string | null
+        dependencyModeRequired: string
+      }
+      copyPlanReady: boolean
+      blockers: string[]
+      nextSteps: string[]
+    }
     unresolvedDependencies: {
       externalNodeModulesRequired: boolean
+      reason: string
+      copyPlanReady: boolean
+      blockedBy: string[]
+      nextSteps: string[]
       workspaceDependencies: string[]
       externalDependencies: string[]
     }
@@ -184,7 +201,23 @@ describe('OpenDesign host app package builder', () => {
     expect(output.runtimeManifest.runtime.command).toEqual(['node', 'apps/packaged/dist/headless.mjs'])
     expect(output.runtimeManifest.runtime.node).toBe('~24')
     expect(output.runtimeManifest.runtime.packageManager).toBe('pnpm@10.33.2')
+    expect(output.runtimeManifest.standaloneReadiness).toMatchObject({
+      status: 'blocked',
+      launchFromInstalledRoot: false,
+      copyPlanReady: false,
+      installRootContract: {
+        cwd: '.',
+        command: ['node', 'apps/packaged/dist/headless.mjs'],
+        node: '~24',
+        dependencyModeRequired: 'bundled-node-modules',
+      },
+    })
+    expect(output.runtimeManifest.standaloneReadiness.nextSteps.some((step) => /installed root/i.test(step))).toBe(true)
     expect(output.runtimeManifest.unresolvedDependencies.externalNodeModulesRequired).toBe(true)
+    expect(output.runtimeManifest.unresolvedDependencies.copyPlanReady).toBe(false)
+    expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Copy plan readiness: not ready')
+    expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Direct runtime dependency layout:')
+    expect(output.runtimeManifest.unresolvedDependencies.reason).toContain('Next steps:')
     expect(output.runtimeManifest.unresolvedDependencies.workspaceDependencies).toContain('@open-design/daemon')
     expect(output.runtimeManifest.unresolvedDependencies.externalDependencies).toContain('next')
     expect(output.runtimeManifestSummary.standalone).toBe(false)
@@ -216,6 +249,8 @@ describe('OpenDesign host app package builder', () => {
 
     const output = JSON.parse(result.stdout) as DryRunPackageOutput
     const dependencyLayout = output.runtimeManifest.dependencyLayout
+    const standaloneReadiness = output.runtimeManifest.standaloneReadiness
+    const unresolvedDependencies = output.runtimeManifest.unresolvedDependencies
     const copyPlan = dependencyLayout.copyPlan
     const nextDependency = dependencyLayout.dependencies.find((dependency) => dependency.name === 'next')
     const nextCopyPlanEntry = copyPlan.entries.find((entry) => entry.name === 'next')
@@ -237,6 +272,18 @@ describe('OpenDesign host app package builder', () => {
     expect(copyPlan.blockedBy.some((reason) => /transitive/i.test(reason))).toBe(true)
     expect(copyPlan.blockedBy.some((reason) => /native/i.test(reason) && /verif/i.test(reason))).toBe(true)
     expect(copyPlan.uniqueSourceCount).toBeGreaterThan(0)
+    expect(standaloneReadiness.status).toBe('blocked')
+    expect(standaloneReadiness.launchFromInstalledRoot).toBe(false)
+    expect(standaloneReadiness.copyPlanReady).toBe(false)
+    expect(standaloneReadiness.blockers.some((reason) => /transitive/i.test(reason))).toBe(true)
+    expect(standaloneReadiness.blockers.some((reason) => /pnpm|\.pnpm/i.test(reason))).toBe(true)
+    expect(standaloneReadiness.nextSteps.some((step) => /isolated|installed root/i.test(step))).toBe(true)
+    expect(unresolvedDependencies.copyPlanReady).toBe(false)
+    expect(unresolvedDependencies.blockedBy).toEqual(standaloneReadiness.blockers)
+    expect(unresolvedDependencies.nextSteps).toEqual(standaloneReadiness.nextSteps)
+    expect(unresolvedDependencies.reason).toContain('Copy plan readiness: not ready')
+    expect(unresolvedDependencies.reason).toContain('Blockers:')
+    expect(unresolvedDependencies.reason).toContain('transitive dependency closure')
     expect(nextCopyPlanEntry).toMatchObject({
       name: 'next',
       sourcePath: 'node_modules/.pnpm/next@16.2.6/node_modules/next',

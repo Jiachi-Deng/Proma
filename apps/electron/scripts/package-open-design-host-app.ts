@@ -75,6 +75,20 @@ interface DependencyCopyPlan {
   entries: DependencyCopyPlanEntry[]
 }
 
+interface StandaloneReadiness {
+  status: 'blocked'
+  launchFromInstalledRoot: false
+  installRootContract: {
+    cwd: '.'
+    command: string[]
+    node: string | null
+    dependencyModeRequired: 'bundled-node-modules'
+  }
+  copyPlanReady: false
+  blockers: string[]
+  nextSteps: string[]
+}
+
 interface DependencyCopyPlanEntry {
   requestedBy: string
   requestedByPath: string
@@ -109,9 +123,13 @@ interface OpenDesignRuntimeManifest {
   }
   packageManifests: PackageJsonSummary[]
   dependencyLayout: DependencyLayoutSummary
+  standaloneReadiness: StandaloneReadiness
   unresolvedDependencies: {
     externalNodeModulesRequired: true
     reason: string
+    copyPlanReady: false
+    blockedBy: string[]
+    nextSteps: string[]
     workspaceDependencies: string[]
     externalDependencies: string[]
     knownNativeDependencies: string[]
@@ -411,6 +429,13 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
     ? rootPackageJson.pnpm.onlyBuiltDependencies.filter((value): value is string => typeof value === 'string').sort()
     : []
   const dependencyLayout = createDependencyLayoutSummary(openDesignRoot, packageManifests)
+  const runtimeCommand = ['node', 'apps/packaged/dist/headless.mjs']
+  const standaloneReadiness = createStandaloneReadiness({
+    runtimeCommand,
+    node: typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null,
+    dependencyLayout,
+    knownNativeDependencies,
+  })
 
   return {
     schemaVersion: 'simulator-open-design-runtime-manifest-v0',
@@ -420,7 +445,7 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
     dependencyMode: 'external-node-modules-required',
     generatedAt: new Date().toISOString(),
     runtime: {
-      command: ['node', 'apps/packaged/dist/headless.mjs'],
+      command: runtimeCommand,
       node: typeof rootPackageJson.engines?.node === 'string' ? rootPackageJson.engines.node : null,
       packageManager: typeof rootPackageJson.packageManager === 'string' ? rootPackageJson.packageManager : null,
     },
@@ -434,9 +459,19 @@ function createOpenDesignRuntimeManifest(openDesignRoot: string): OpenDesignRunt
     },
     packageManifests,
     dependencyLayout,
+    standaloneReadiness,
     unresolvedDependencies: {
       externalNodeModulesRequired: true,
-      reason: 'The current source-layout package does not include a resolved node_modules tree. OpenDesign packaged-headless still imports workspace packages and third-party dependencies at runtime.',
+      reason: formatStandaloneBlockerReason({
+        dependencyLayout,
+        standaloneReadiness,
+        workspaceDependencies,
+        externalDependencies,
+        knownNativeDependencies,
+      }),
+      copyPlanReady: standaloneReadiness.copyPlanReady,
+      blockedBy: standaloneReadiness.blockers,
+      nextSteps: standaloneReadiness.nextSteps,
       workspaceDependencies,
       externalDependencies,
       knownNativeDependencies,
@@ -613,6 +648,56 @@ function buildDependencyLayoutNonPortableReasons(options: {
     reasons.push('Some runtime package dependencies are missing from local node_modules and must be installed or bundled before standalone packaging.')
   }
   return reasons
+}
+
+function createStandaloneReadiness(options: {
+  runtimeCommand: string[]
+  node: string | null
+  dependencyLayout: DependencyLayoutSummary
+  knownNativeDependencies: string[]
+}): StandaloneReadiness {
+  const blockers = uniqueSorted([
+    ...options.dependencyLayout.nonPortableReasons,
+    ...options.dependencyLayout.copyPlan.blockedBy,
+    ...(options.knownNativeDependencies.length > 0
+      ? [`Native dependency candidates require target-platform verification: ${options.knownNativeDependencies.join(', ')}`]
+      : []),
+  ])
+
+  return {
+    status: 'blocked',
+    launchFromInstalledRoot: false,
+    installRootContract: {
+      cwd: '.',
+      command: options.runtimeCommand,
+      node: options.node,
+      dependencyModeRequired: 'bundled-node-modules',
+    },
+    copyPlanReady: options.dependencyLayout.copyPlan.ready,
+    blockers,
+    nextSteps: [
+      ...options.dependencyLayout.nextSteps,
+      'Run the packaged headless command from a fresh installed root with the source checkout node_modules hidden or unavailable.',
+    ],
+  }
+}
+
+function formatStandaloneBlockerReason(options: {
+  dependencyLayout: DependencyLayoutSummary
+  standaloneReadiness: StandaloneReadiness
+  workspaceDependencies: string[]
+  externalDependencies: string[]
+  knownNativeDependencies: string[]
+}): string {
+  const copyPlan = options.dependencyLayout.copyPlan
+  return [
+    'The current source-layout package cannot launch from an installed root yet because it does not include a resolved node_modules tree.',
+    `Copy plan readiness: ${copyPlan.ready ? 'ready' : 'not ready'} (mode=${copyPlan.mode}, entries=${copyPlan.entryCount}, uniqueSources=${copyPlan.uniqueSourceCount}, unresolvedEntries=${copyPlan.unresolvedEntryCount}).`,
+    `Direct runtime dependency layout: total=${options.dependencyLayout.dependencyCount}, symlinked=${options.dependencyLayout.symlinkDependencyCount}, directories=${options.dependencyLayout.directoryDependencyCount}, missing=${options.dependencyLayout.missingDependencyCount}.`,
+    `Workspace dependencies still resolved externally: ${options.workspaceDependencies.length}. External dependencies still resolved externally: ${options.externalDependencies.length}. Known native dependency candidates: ${options.knownNativeDependencies.length}.`,
+    `Blockers: ${options.standaloneReadiness.blockers.join(' | ')}`,
+    `Next steps: ${options.standaloneReadiness.nextSteps.join(' | ')}`,
+  ].join('\n')
 }
 
 function collectPackageInputStats(openDesignRoot: string): { fileCount: number; uncompressedBytes: number } {
