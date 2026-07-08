@@ -331,9 +331,10 @@ export class HostAppRuntimeManager {
     const abortController = new AbortController()
     try {
       this.installControllers.set(id, abortController)
-      const resourceDependencyError = this.installRequiredResourcePackDependencies(
+      const resourceDependencyError = await this.installRequiredResourcePackDependencies(
         manifest,
         options.onProgress,
+        abortController.signal,
       )
       if (resourceDependencyError) {
         return {
@@ -633,10 +634,11 @@ export class HostAppRuntimeManager {
     return this.runtimeDependencyErrors[id] ?? this.resourceDependencyErrors[id]
   }
 
-  private installRequiredResourcePackDependencies(
+  private async installRequiredResourcePackDependencies(
     manifest: HostAppManifest,
     onProgress?: (payload: HostAppInstallProgressPayload) => void,
-  ): HostAppErrorInfo | null {
+    signal?: AbortSignal,
+  ): Promise<HostAppErrorInfo | null> {
     const existingResourceError = this.resourceDependencyErrors[manifest.id]
     const dependencies = manifest.installation?.resourceDependencies ?? []
     if (dependencies.length === 0) return existingResourceError ?? null
@@ -663,15 +665,31 @@ export class HostAppRuntimeManager {
       }
       onProgress?.({
         id: manifest.id,
-        stage: 'installing',
-        message: `安装资源包 ${dependency.name ?? dependency.id}`,
+        stage: 'downloading',
+        message: `下载资源包 ${dependency.name ?? dependency.id}`,
       })
       try {
-        installResourcePackDependency({
+        await installResourcePackDependency({
           dependency,
           resourcesDir: this.resourcePackInstallDir(),
+          signal,
+          onDownloadProgress: (downloaded, total) => {
+            onProgress?.({
+              id: manifest.id,
+              stage: 'downloading',
+              downloaded,
+              total,
+              message: `下载资源包 ${dependency.name ?? dependency.id}`,
+            })
+          },
+        })
+        onProgress?.({
+          id: manifest.id,
+          stage: 'installing',
+          message: `安装资源包 ${dependency.name ?? dependency.id}`,
         })
       } catch (error) {
+        if (signal?.aborted) throw error
         return toHostAppError(
           'HOST_APP_RESOURCE_PACK_INSTALL_FAILED',
           `资源包安装失败: ${dependency.name ?? dependency.id}`,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import AdmZip from 'adm-zip'
@@ -21,6 +22,14 @@ export interface InstallResourcePackArchiveResult {
   manifest: ResourcePackManifest
 }
 
+export interface InstallResourcePackDependencyOptions {
+  dependency: HostAppResourceDependency
+  resourcesDir: string
+  downloadDir?: string
+  signal?: AbortSignal
+  onDownloadProgress?: (downloaded: number, total?: number) => void
+}
+
 export type InstallResourcePackDependencyResult =
   | {
       status: 'skipped'
@@ -32,10 +41,9 @@ export type InstallResourcePackDependencyResult =
       dependency: HostAppResourceDependency
     } & InstallResourcePackArchiveResult)
 
-export function installResourcePackDependency(options: {
-  dependency: HostAppResourceDependency
-  resourcesDir: string
-}): InstallResourcePackDependencyResult {
+export async function installResourcePackDependency(
+  options: InstallResourcePackDependencyOptions,
+): Promise<InstallResourcePackDependencyResult> {
   const dependency = options.dependency
   if (dependency.delivery === 'bundled') {
     return {
@@ -47,35 +55,39 @@ export function installResourcePackDependency(options: {
   if (dependency.archiveType && dependency.archiveType !== 'zip') {
     throw new Error(`resource pack archiveType is unsupported: ${dependency.archiveType}`)
   }
-  if (!dependency.downloadUrl) {
+  if (!dependency.downloadUrl && !dependency.fallbackUrl) {
     throw new Error(`resource pack dependency missing downloadUrl: ${dependency.id}`)
   }
 
-  const archivePath = resolveLocalArchivePath(dependency.downloadUrl)
-  if (dependency.sizeBytes != null) {
-    const actualSizeBytes = statSync(archivePath).size
-    if (actualSizeBytes !== dependency.sizeBytes) {
-      throw new Error(`resource pack size mismatch: expected ${dependency.sizeBytes}, actual ${actualSizeBytes}`)
+  const archive = await resolveResourcePackArchive(options)
+  try {
+    if (dependency.sizeBytes != null) {
+      const actualSizeBytes = statSync(archive.archivePath).size
+      if (actualSizeBytes !== dependency.sizeBytes) {
+        throw new Error(`resource pack size mismatch: expected ${dependency.sizeBytes}, actual ${actualSizeBytes}`)
+      }
     }
-  }
 
-  const result = installResourcePackArchive({
-    archivePath,
-    resourcesDir: options.resourcesDir,
-    definition: {
-      id: dependency.id,
-      dependencyIds: [dependency.id],
-      name: dependency.name ?? dependency.id,
-      resourceDirectoryName: dependency.resourceDirectoryName ?? dependency.id,
-      manifestFileName: dependency.manifestFileName,
-    },
-    expectedSha256: dependency.sha256,
-  })
+    const result = installResourcePackArchive({
+      archivePath: archive.archivePath,
+      resourcesDir: options.resourcesDir,
+      definition: {
+        id: dependency.id,
+        dependencyIds: [dependency.id],
+        name: dependency.name ?? dependency.id,
+        resourceDirectoryName: dependency.resourceDirectoryName ?? dependency.id,
+        manifestFileName: dependency.manifestFileName,
+      },
+      expectedSha256: dependency.sha256,
+    })
 
-  return {
-    ...result,
-    status: 'installed',
-    dependency,
+    return {
+      ...result,
+      status: 'installed',
+      dependency,
+    }
+  } finally {
+    archive.cleanup?.()
   }
 }
 
@@ -134,15 +146,122 @@ export function installResourcePackArchive(
   }
 }
 
-function resolveLocalArchivePath(downloadUrl: string): string {
+async function resolveResourcePackArchive(
+  options: InstallResourcePackDependencyOptions,
+): Promise<{ archivePath: string; cleanup?: () => void }> {
+  const urls = [options.dependency.downloadUrl, options.dependency.fallbackUrl]
+    .filter((item): item is string => Boolean(item?.trim()))
+  let lastError: unknown
+
+  for (const url of urls) {
+    try {
+      return await resolveResourcePackArchiveUrl(url, options)
+    } catch (error) {
+      lastError = error
+      if (options.signal?.aborted) throw error
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
+async function resolveResourcePackArchiveUrl(
+  downloadUrl: string,
+  options: InstallResourcePackDependencyOptions,
+): Promise<{ archivePath: string; cleanup?: () => void }> {
+  assertNotAborted(options.signal)
+
   try {
     const parsed = new URL(downloadUrl)
-    if (parsed.protocol === 'file:') return fileURLToPath(parsed)
+    if (parsed.protocol === 'file:') {
+      return { archivePath: fileURLToPath(parsed) }
+    }
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return await downloadResourcePackArchive(parsed.toString(), options)
+    }
     throw new Error(`resource pack downloadUrl protocol is unsupported: ${parsed.protocol}`)
   } catch (error) {
-    if (error instanceof TypeError) return path.resolve(downloadUrl)
+    if (error instanceof TypeError) return { archivePath: path.resolve(downloadUrl) }
     throw error
   }
+}
+
+async function downloadResourcePackArchive(
+  downloadUrl: string,
+  options: InstallResourcePackDependencyOptions,
+): Promise<{ archivePath: string; cleanup: () => void }> {
+  const downloadDir = path.resolve(
+    options.downloadDir ?? path.join(options.resourcesDir, '.resource-pack-downloads'),
+  )
+  mkdirSync(downloadDir, { recursive: true })
+  const archivePath = path.join(
+    downloadDir,
+    `${safeFileName(options.dependency.id)}-${Date.now()}-${process.pid}.zip`,
+  )
+
+  try {
+    await downloadHttpToFile(downloadUrl, archivePath, options)
+    return {
+      archivePath,
+      cleanup: () => rmSync(archivePath, { force: true }),
+    }
+  } catch (error) {
+    rmSync(archivePath, { force: true })
+    throw error
+  }
+}
+
+async function downloadHttpToFile(
+  downloadUrl: string,
+  filePath: string,
+  options: InstallResourcePackDependencyOptions,
+): Promise<void> {
+  assertNotAborted(options.signal)
+
+  const response = await fetch(downloadUrl, { signal: options.signal })
+  if (!response.ok) {
+    throw new Error(`resource pack download failed: HTTP ${response.status}`)
+  }
+  if (!response.body) {
+    throw new Error('resource pack download failed: empty response body')
+  }
+
+  const total = parseContentLength(response.headers.get('content-length'))
+  const writer = createWriteStream(filePath)
+  const reader = response.body.getReader()
+  let downloaded = 0
+  let completed = false
+
+  try {
+    while (true) {
+      assertNotAborted(options.signal)
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = Buffer.from(value)
+      downloaded += chunk.length
+      if (!writer.write(chunk)) await once(writer, 'drain')
+      options.onDownloadProgress?.(downloaded, total)
+    }
+    writer.end()
+    await once(writer, 'finish')
+    completed = true
+  } finally {
+    if (!completed) writer.destroy()
+  }
+}
+
+function parseContentLength(value: string | null): number | undefined {
+  if (!value) return undefined
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+function safeFileName(value: string): string {
+  return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'resource-pack'
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('resource pack install cancelled')
 }
 
 function extractResourcePackArchive(
