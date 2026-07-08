@@ -25,6 +25,8 @@ import {
 } from './installer'
 import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 import { isHostAppCatalogVersionNewer } from './version-policy'
+import { installResourcePackDependency } from './resource-pack-installer'
+import { resolveResourcePackDependencies } from './resource-packs'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -39,6 +41,7 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
   runtimeDependencyErrors?: Partial<Record<HostAppId, HostAppErrorInfo>>
   resourceDependencyErrors?: Partial<Record<HostAppId, HostAppErrorInfo>>
+  resourcePackResourcesDirs?: string[]
   adapterProfileOverrides?: Partial<Record<HostAppId, string>>
   healthMonitorIntervalMs?: number
 }
@@ -57,6 +60,7 @@ export class HostAppRuntimeManager {
   private runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   private runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
   private resourceDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
+  private readonly resourcePackResourcesDirs: string[]
   private readonly adapterProfileOverrides: Partial<Record<HostAppId, string>>
   private readonly healthMonitorIntervalMs: number
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
@@ -71,6 +75,10 @@ export class HostAppRuntimeManager {
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
     this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
     this.resourceDependencyErrors = options.resourceDependencyErrors ?? {}
+    this.resourcePackResourcesDirs = normalizeResourcePackResourcesDirs(
+      options.resourcePackResourcesDirs,
+      this.hostStateDir,
+    )
     this.adapterProfileOverrides = options.adapterProfileOverrides ?? {}
     this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
     this.registryOptions = {
@@ -298,31 +306,43 @@ export class HostAppRuntimeManager {
       }
       return { ok: false, app: this.applyInstallError(id, current, error), error }
     }
-    const dependencyError = this.dependencyErrorFor(id)
-    if (dependencyError) {
+    const runtimeDependencyError = this.runtimeDependencyErrors[id]
+    if (runtimeDependencyError) {
       return {
         ok: false,
-        app: this.applyInstallError(id, current, dependencyError),
-        error: dependencyError,
+        app: this.applyInstallError(id, current, runtimeDependencyError),
+        error: runtimeDependencyError,
       }
-    }
-
-    const downloadUrl = current.manifest?.installation?.downloadUrl
-    if (!downloadUrl) {
-      const error: HostAppErrorInfo = {
-        code: 'HOST_APP_DOWNLOAD_URL_MISSING',
-        message: `模块缺少下载地址: ${current.manifest?.name ?? id}`,
-        details: '需要在 manifest installation.downloadUrl 中提供 zip 模块包地址。',
-      }
-      return { ok: false, app: this.applyInstallError(id, current, error), error }
     }
 
     const manifest = current.manifest
     if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
 
+    const downloadUrl = manifest.installation?.downloadUrl
+    if (!downloadUrl) {
+      const error: HostAppErrorInfo = {
+        code: 'HOST_APP_DOWNLOAD_URL_MISSING',
+        message: `模块缺少下载地址: ${manifest.name}`,
+        details: '需要在 manifest installation.downloadUrl 中提供 zip 模块包地址。',
+      }
+      return { ok: false, app: this.applyInstallError(id, current, error), error }
+    }
+
     const abortController = new AbortController()
     try {
       this.installControllers.set(id, abortController)
+      const resourceDependencyError = this.installRequiredResourcePackDependencies(
+        manifest,
+        options.onProgress,
+      )
+      if (resourceDependencyError) {
+        return {
+          ok: false,
+          app: this.applyInstallError(id, current, resourceDependencyError),
+          error: resourceDependencyError,
+        }
+      }
+
       await installHostAppPackage({
         manifest,
         simulatorRoot: this.simulatorRoot,
@@ -613,6 +633,80 @@ export class HostAppRuntimeManager {
     return this.runtimeDependencyErrors[id] ?? this.resourceDependencyErrors[id]
   }
 
+  private installRequiredResourcePackDependencies(
+    manifest: HostAppManifest,
+    onProgress?: (payload: HostAppInstallProgressPayload) => void,
+  ): HostAppErrorInfo | null {
+    const existingResourceError = this.resourceDependencyErrors[manifest.id]
+    const dependencies = manifest.installation?.resourceDependencies ?? []
+    if (dependencies.length === 0) return existingResourceError ?? null
+
+    const before = resolveResourcePackDependencies(dependencies, {
+      resourcesDirs: this.resourcePackResourcesDirs,
+    })
+    const missingRequired = before.missingRequired.filter((item) => (
+      (item.dependency.delivery ?? 'resource-pack') === 'resource-pack'
+    ))
+    if (missingRequired.length === 0) {
+      this.clearResourceDependencyError(manifest.id)
+      return null
+    }
+
+    for (const item of missingRequired) {
+      const dependency = dependencies.find((candidate) => candidate.id === item.dependency.id)
+      if (!dependency) {
+        return {
+          code: 'HOST_APP_RESOURCE_PACK_MISSING',
+          message: `${manifest.name} 缺少必需 resource pack`,
+          details: `No resource dependency metadata found for ${item.dependency.id}`,
+        }
+      }
+      onProgress?.({
+        id: manifest.id,
+        stage: 'installing',
+        message: `安装资源包 ${dependency.name ?? dependency.id}`,
+      })
+      try {
+        installResourcePackDependency({
+          dependency,
+          resourcesDir: this.resourcePackInstallDir(),
+        })
+      } catch (error) {
+        return toHostAppError(
+          'HOST_APP_RESOURCE_PACK_INSTALL_FAILED',
+          `资源包安装失败: ${dependency.name ?? dependency.id}`,
+          error,
+        )
+      }
+    }
+
+    const after = resolveResourcePackDependencies(dependencies, {
+      resourcesDirs: this.resourcePackResourcesDirs,
+    })
+    if (after.missingRequired.length > 0) {
+      const error = resourceDependencyErrorFor(manifest, after.missingRequired)
+      this.resourceDependencyErrors = {
+        ...this.resourceDependencyErrors,
+        [manifest.id]: error,
+      }
+      return error
+    }
+
+    this.clearResourceDependencyError(manifest.id)
+    return null
+  }
+
+  private resourcePackInstallDir(): string {
+    return this.resourcePackResourcesDirs[0] ?? path.join(this.hostStateDir, 'resources')
+  }
+
+  private clearResourceDependencyError(id: HostAppId): void {
+    if (!this.resourceDependencyErrors[id]) return
+    const next = { ...this.resourceDependencyErrors }
+    delete next[id]
+    this.resourceDependencyErrors = next
+  }
+
   private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {
     const launchSpec = this.createManifestLaunchSpec(manifest, projectDir)
 
@@ -893,6 +987,34 @@ export class HostAppRuntimeManager {
     const error: HostAppErrorInfo = { code, message }
     return { ok: false, app: this.get(id) ?? undefined, error }
   }
+}
+
+type MissingResourceDependencies = ReturnType<typeof resolveResourcePackDependencies>['missingRequired']
+
+function normalizeResourcePackResourcesDirs(resourcesDirs: string[] | undefined, hostStateDir: string): string[] {
+  const candidates = resourcesDirs?.length ? resourcesDirs : [path.join(hostStateDir, 'resources')]
+  return Array.from(new Set(candidates
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => path.resolve(item))))
+}
+
+function resourceDependencyErrorFor(
+  manifest: HostAppManifest,
+  missingRequired: MissingResourceDependencies,
+): HostAppErrorInfo {
+  return {
+    code: 'HOST_APP_RESOURCE_PACK_MISSING',
+    message: `${manifest.name} 缺少必需 resource pack`,
+    details: missingRequired.map(formatMissingResourceDependency).join('\n'),
+  }
+}
+
+function formatMissingResourceDependency(item: MissingResourceDependencies[number]): string {
+  const dependencyName = item.dependency.name ?? item.dependency.id
+  const version = item.dependency.version ? ` ${item.dependency.version}` : ''
+  const reason = item.reason ?? item.pack?.reason ?? 'resource pack unavailable'
+  return `${dependencyName}${version}: ${reason}`
 }
 
 function toHostAppError(code: string, message: string, error: unknown): HostAppErrorInfo {

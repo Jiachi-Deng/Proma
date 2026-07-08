@@ -6,6 +6,7 @@ import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
   resolveBundledOpenDesignNode24PathPrefixes,
+  resolveSimulatorHostAppResourcePackResourcesDirs,
   resolveHostAppResourceDependencyErrors,
   resolveHostAppRuntimeDependencyErrors,
   resolveHostAppRuntimePathPrefixes,
@@ -99,6 +100,15 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
     expect(createSimulatorHostAppRuntimeOptions().adapterProfileOverrides).toEqual({
       'open-design': 'packaged-headless',
     })
+  })
+
+  test('Given host state dir When creating runtime options Then user-installed resources dir is first', () => {
+    const hostStateDir = path.join('/tmp', 'proma-host-state-resources')
+    process.env.PROMA_HOST_STATE_DIR = hostStateDir
+
+    const options = createSimulatorHostAppRuntimeOptions()
+
+    expect(options.resourcePackResourcesDirs?.[0]).toBe(path.join(hostStateDir, 'resources'))
   })
 
   test('Given catalog runtime dependencies and bundled Bun runtime When resolving prefixes Then applies shared runtime pack to OpenScience', () => {
@@ -271,6 +281,14 @@ describe('createSimulatorHostAppRuntimeOptions', () => {
 })
 
 describe('resolveBundledOpenDesignNode24PathPrefixes', () => {
+  test('Given host state dir When resolving resource pack resources dirs Then user state dir is searched before bundled dirs', () => {
+    const hostStateDir = path.join('/tmp', 'proma-host-resources-dir')
+
+    expect(resolveSimulatorHostAppResourcePackResourcesDirs(hostStateDir)[0]).toBe(
+      path.join(hostStateDir, 'resources'),
+    )
+  })
+
   test('Given bundled Node 24 runtimes When resolving prefixes Then returns valid runtime bin dirs', () => {
     const tempRoot = mkdtempSync(path.join(tmpdir(), 'proma-host-config-runtime-'))
     try {

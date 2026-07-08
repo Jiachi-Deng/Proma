@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { HostAppPackageDependency } from '@proma/shared'
+import type { HostAppPackageDependency, HostAppResourceDependency } from '@proma/shared'
 import { resolveResourcePackDependencies } from './resource-packs'
 
 let tempDir: string | null = null
@@ -97,6 +97,65 @@ describe('host app resource pack resolver contract', () => {
     expect(resolution.missingRequired[0]?.reason).toContain('No usable OpenScience workspace web manifest found')
   })
 
+  test('Given catalog resource dependency has no static definition When disk resource pack exists Then resolves from dependency metadata', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const resourceRoot = writeResourcePack(resourcesDir, 'catalog-assets', 'custom-assets', '1.0.0')
+
+    const dependency: HostAppResourceDependency = {
+      id: 'custom-assets',
+      name: 'Custom assets',
+      version: '>=1.0.0',
+      required: true,
+      delivery: 'resource-pack',
+      resourceDirectoryName: 'catalog-assets',
+    }
+
+    const resolution = resolveResourcePackDependencies([dependency], {
+      resourcesDirs: [resourcesDir],
+    })
+
+    expect(resolution.missingRequired).toEqual([])
+    expect(resolution.availableResourceRoots).toEqual([resourceRoot])
+    expect(resolution.dependencies[0]?.pack).toMatchObject({
+      id: 'custom-assets',
+      name: 'Custom assets',
+      dependencyIds: ['custom-assets'],
+      available: true,
+      resourceRoot,
+      version: '1.0.0',
+    })
+  })
+
+  test('Given catalog resource dependency declares manifest file name When disk resource pack uses that manifest Then resolves it', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const resourceRoot = writeResourcePack(
+      resourcesDir,
+      'catalog-manifest-assets',
+      'custom-manifest-assets',
+      '2.0.0',
+      'PACK.json',
+    )
+
+    const dependency: HostAppResourceDependency = {
+      id: 'custom-manifest-assets',
+      name: 'Custom manifest assets',
+      version: '>=2.0.0',
+      required: true,
+      resourceDirectoryName: 'catalog-manifest-assets',
+      manifestFileName: 'PACK.json',
+    }
+
+    const resolution = resolveResourcePackDependencies([dependency], {
+      resourcesDirs: [resourcesDir],
+    })
+
+    expect(resolution.missingRequired).toEqual([])
+    expect(resolution.availableResourceRoots).toEqual([resourceRoot])
+    expect(resolution.dependencies[0]?.pack?.manifestPath).toBe(path.join(resourceRoot, 'PACK.json'))
+  })
+
   test('Given resource pack version is incompatible When resolving dependencies Then fails closed', () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')
@@ -157,10 +216,11 @@ function writeResourcePack(
   directoryName: string,
   id: string,
   version: string,
+  manifestFileName = 'RESOURCE_PACK_MANIFEST.json',
 ): string {
   const resourceRoot = path.join(resourcesDir, 'resource-packs', directoryName)
   mkdirSync(resourceRoot, { recursive: true })
-  writeFileSync(path.join(resourceRoot, 'RESOURCE_PACK_MANIFEST.json'), JSON.stringify({
+  writeFileSync(path.join(resourceRoot, manifestFileName), JSON.stringify({
     schemaVersion: 'host-app-resource-pack-v0',
     id,
     version,

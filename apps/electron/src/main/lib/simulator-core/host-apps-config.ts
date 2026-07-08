@@ -10,6 +10,7 @@ import {
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
 import {
   resolveBundledRuntimePackPathPrefixes,
+  resolveRuntimePackResourcesDirs,
   resolveRuntimePackDependencies,
   type RuntimePackResolutionOptions,
 } from '../host-apps/runtime-packs'
@@ -30,10 +31,14 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     signaturePath: resolveInitialHostAppCatalogSignaturePath(catalogPath, hostStateDir),
     publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
   })
+  const resourcePackResourcesDirs = resolveSimulatorHostAppResourcePackResourcesDirs(hostStateDir)
 
   const runtimeDependencyResolution = resolveHostAppRuntimeDependencyOptions(
     DEFAULT_HOST_APP_MANIFESTS,
     moduleCatalog,
+    {
+      resourcesDirs: resourcePackResourcesDirs,
+    },
   )
 
   return {
@@ -47,6 +52,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     runtimePathPrefixes: runtimeDependencyResolution.runtimePathPrefixes,
     runtimeDependencyErrors: runtimeDependencyResolution.runtimeDependencyErrors,
     resourceDependencyErrors: runtimeDependencyResolution.resourceDependencyErrors,
+    resourcePackResourcesDirs,
     adapterProfileOverrides: resolveAdapterProfileOverrides(),
   }
 }
@@ -70,6 +76,13 @@ export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCata
 
 export function resolveSimulatorHostStateDir(): string {
   return process.env.PROMA_HOST_STATE_DIR ?? path.join(os.homedir(), '.proma', 'simulator-host')
+}
+
+export function resolveSimulatorHostAppResourcePackResourcesDirs(hostStateDir = resolveSimulatorHostStateDir()): string[] {
+  return unique([
+    path.join(hostStateDir, 'resources'),
+    ...resolveRuntimePackResourcesDirs(),
+  ])
 }
 
 function resolvePromaOrigin(): string {

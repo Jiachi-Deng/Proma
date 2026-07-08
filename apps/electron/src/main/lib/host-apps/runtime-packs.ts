@@ -194,7 +194,7 @@ export function runtimePackCandidatePaths(
   const platformArch = `${platform}-${arch}`
   const binaryName = runtimePackBinaryName(definition, platform)
 
-  return resolveBundledResourcesDirs(options.resourcesDirs).flatMap((resourcesDir) => {
+  return resolveRuntimePackResourcesDirs(options.resourcesDirs).flatMap((resourcesDir) => {
     const runtimeRoot = path.join(resourcesDir, 'runtimes', definition.resourceDirectoryName)
     return [
       path.join(runtimeRoot, platformArch, 'bin', binaryName),
@@ -203,6 +203,17 @@ export function runtimePackCandidatePaths(
       path.join(runtimeRoot, binaryName),
     ]
   })
+}
+
+export function resolveRuntimePackResourcesDirs(overrides?: string[]): string[] {
+  const processWithResourcesPath = process as NodeJS.Process & { resourcesPath?: string }
+  const candidates = overrides ?? [
+    processWithResourcesPath.resourcesPath,
+    path.join(__dirname, 'resources'),
+    path.join(__dirname, '..', 'resources'),
+  ]
+
+  return Array.from(new Set(candidates.filter((item): item is string => Boolean(item?.trim()))))
 }
 
 function findRuntimePackForDependency(
@@ -221,17 +232,6 @@ function runtimePackBinaryName(definition: RuntimePackDefinition, platform: Node
   if (!definition.binaryName) return definition.command
   if (typeof definition.binaryName === 'string') return definition.binaryName
   return definition.binaryName[platform] ?? definition.command
-}
-
-function resolveBundledResourcesDirs(overrides?: string[]): string[] {
-  const processWithResourcesPath = process as NodeJS.Process & { resourcesPath?: string }
-  const candidates = overrides ?? [
-    processWithResourcesPath.resourcesPath,
-    path.join(__dirname, 'resources'),
-    path.join(__dirname, '..', 'resources'),
-  ]
-
-  return Array.from(new Set(candidates.filter((item): item is string => Boolean(item?.trim()))))
 }
 
 function readRuntimeVersion(binaryPath: string, versionArgs: readonly string[]): string | null {

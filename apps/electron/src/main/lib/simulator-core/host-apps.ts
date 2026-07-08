@@ -6,6 +6,7 @@ import { HostAppRuntimeManager } from '../host-apps/runtime-manager'
 import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
+  resolveSimulatorHostAppResourcePackResourcesDirs,
   resolveHostAppRuntimeDependencyOptions,
 } from './host-apps-config'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
@@ -42,7 +43,9 @@ export async function refreshSimulatorHostAppCatalog(): Promise<boolean> {
 
   hostAppRuntimeManager.setModuleCatalog(catalog)
   hostAppRuntimeManager.setRuntimeDependencyResolution(
-    resolveHostAppRuntimeDependencyOptions(DEFAULT_HOST_APP_MANIFESTS, catalog),
+    resolveHostAppRuntimeDependencyOptions(DEFAULT_HOST_APP_MANIFESTS, catalog, {
+      resourcesDirs: resolveSimulatorHostAppResourcePackResourcesDirs(),
+    }),
   )
   broadcastHostAppCatalogUpdated({
     refreshedAt: new Date().toISOString(),

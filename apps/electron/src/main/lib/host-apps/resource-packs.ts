@@ -15,6 +15,16 @@ export interface ResourcePackResolutionOptions {
   resourcesDirs?: string[]
 }
 
+interface ResourcePackDependencyMetadata extends HostAppPackageDependency {
+  downloadUrl?: string
+  fallbackUrl?: string
+  archiveType?: 'zip'
+  sha256?: string
+  sizeBytes?: number
+  resourceDirectoryName?: string
+  manifestFileName?: string
+}
+
 export interface ResourcePackManifest {
   schemaVersion: 'host-app-resource-pack-v0'
   id: string
@@ -72,10 +82,6 @@ export function resolveResourcePackDependencies(
   options: ResourcePackResolutionOptions = {},
   definitions: readonly ResourcePackDefinition[] = DEFAULT_HOST_APP_RESOURCE_PACKS,
 ): ResourcePackDependencyResolution {
-  const statuses = new Map(definitions.map((definition) => [
-    definition.id,
-    resolveResourcePackStatus(definition, options),
-  ]))
   const dependencyStatuses = (dependencies ?? []).map((dependency) => {
     const required = dependency.required !== false
     const delivery = dependency.delivery ?? 'resource-pack'
@@ -87,8 +93,8 @@ export function resolveResourcePackDependencies(
       }
     }
 
-    const pack = findResourcePackForDependency(dependency, definitions, statuses)
-    if (!pack) {
+    const definition = resolveResourcePackDefinitionForDependency(dependency, definitions)
+    if (!definition) {
       return {
         dependency,
         required,
@@ -96,6 +102,7 @@ export function resolveResourcePackDependencies(
         reason: `No resource pack definition matches dependency ${dependency.id}`,
       }
     }
+    const pack = resolveResourcePackStatus(definition, options)
     if (!pack.available) {
       return {
         dependency,
@@ -210,16 +217,48 @@ export function resourcePackCandidateManifestPaths(
   ])
 }
 
-function findResourcePackForDependency(
+function resolveResourcePackDefinitionForDependency(
   dependency: HostAppPackageDependency,
   definitions: readonly ResourcePackDefinition[],
-  statuses: Map<string, ResourcePackStatus>,
-): ResourcePackStatus | undefined {
+): ResourcePackDefinition | undefined {
+  const metadata = dependency as ResourcePackDependencyMetadata
   const definition = definitions.find((item) => (
     item.dependencyIds.includes(dependency.id) || item.id === dependency.id
   ))
-  if (!definition) return undefined
-  return statuses.get(definition.id)
+  if (definition) {
+    return {
+      ...definition,
+      dependencyIds: definition.dependencyIds.includes(dependency.id)
+        ? [...definition.dependencyIds]
+        : [...definition.dependencyIds, dependency.id],
+      name: dependency.name ?? definition.name,
+      resourceDirectoryName: metadata.resourceDirectoryName ?? definition.resourceDirectoryName,
+      manifestFileName: metadata.manifestFileName ?? definition.manifestFileName,
+    }
+  }
+
+  if (!hasResourcePackMetadata(metadata)) return undefined
+
+  return {
+    id: dependency.id,
+    dependencyIds: [dependency.id],
+    name: dependency.name ?? dependency.id,
+    resourceDirectoryName: metadata.resourceDirectoryName ?? dependency.id,
+    manifestFileName: metadata.manifestFileName,
+  }
+}
+
+function hasResourcePackMetadata(dependency: ResourcePackDependencyMetadata): boolean {
+  return Boolean(
+    dependency.name
+    || dependency.downloadUrl
+    || dependency.fallbackUrl
+    || dependency.archiveType
+    || dependency.sha256
+    || dependency.sizeBytes
+    || dependency.resourceDirectoryName
+    || dependency.manifestFileName,
+  )
 }
 
 function resolveBundledResourcesDirs(overrides?: string[]): string[] {

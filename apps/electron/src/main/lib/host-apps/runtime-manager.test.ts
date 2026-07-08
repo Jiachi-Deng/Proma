@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import AdmZip from 'adm-zip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 
@@ -445,6 +448,80 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(install.error?.details).toContain('OpenScience skills >=1.0.0')
   })
 
+  test('Given missing required external resource pack has catalog metadata When installing Then it installs the resource pack before the module package', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const resourcesDir = path.join(hostStateDir, 'resources')
+    const moduleArchivePath = createZipArchive(root, {
+      'openscience/package.json': '{"name":"openscience"}',
+    })
+    const resourceArchivePath = createZipArchive(root, {
+      'openscience-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'openscience-skills',
+        version: '1.0.0',
+      }),
+      'openscience-skills/skills/SKILL.md': '# OpenScience skill',
+    })
+    const manifest = createLongRunningNativeManifest()
+    const progressMessages: string[] = []
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+      resourcePackResourcesDirs: [resourcesDir],
+      manifests: [
+        {
+          ...manifest,
+          installation: {
+            source: 'downloadable',
+            downloadUrl: pathToFileURL(moduleArchivePath).toString(),
+            archiveType: 'zip',
+            expectedRootMarkers: ['package.json'],
+            resourceDependencies: [
+              {
+                id: 'openscience-skills',
+                name: 'OpenScience skills',
+                version: '>=1.0.0',
+                required: true,
+                delivery: 'resource-pack',
+                downloadUrl: pathToFileURL(resourceArchivePath).toString(),
+                archiveType: 'zip',
+                sha256: sha256File(resourceArchivePath),
+                sizeBytes: readFileSync(resourceArchivePath).byteLength,
+                resourceDirectoryName: 'openscience-skills',
+                manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+              },
+            ],
+          },
+        },
+      ],
+      resourceDependencyErrors: {
+        openscience: {
+          code: 'HOST_APP_RESOURCE_PACK_MISSING',
+          message: 'OpenScience 缺少必需 resource pack',
+          details: 'OpenScience skills >=1.0.0: No usable OpenScience skills manifest found',
+        },
+      },
+    })
+
+    const install = await manager.install('openscience', {
+      onProgress: (payload) => {
+        if (payload.message) progressMessages.push(payload.message)
+      },
+    })
+
+    expect(install.ok).toBe(true)
+    expect(install.app?.installation?.state).toBe('available')
+    expect(progressMessages).toContain('安装资源包 OpenScience skills')
+    expect(readFileSync(path.join(root, 'vendor', 'openscience', 'package.json'), 'utf-8')).toContain('openscience')
+    expect(readFileSync(
+      path.join(resourcesDir, 'resource-packs', 'openscience-skills', 'skills', 'SKILL.md'),
+      'utf-8',
+    )).toBe('# OpenScience skill')
+    expect(manager.get('openscience')?.lastError).toBeUndefined()
+  })
+
   test('Given standalone downloadable package runtime manifest When starting Then package root drives cwd and command', async () => {
     const root = makeTempRoot()
     const workspaceRoot = path.join(root, 'vendor', 'open-design')
@@ -813,6 +890,20 @@ function writeExecutable(filePath: string, content: string): void {
 
 function writeJson(filePath: string, value: unknown): void {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+}
+
+function createZipArchive(root: string, entries: Record<string, string>): string {
+  const zip = new AdmZip()
+  for (const [entryName, content] of Object.entries(entries)) {
+    zip.addFile(entryName, Buffer.from(content, 'utf-8'))
+  }
+  const archivePath = path.join(root, `archive-${createHash('sha1').update(JSON.stringify(entries)).digest('hex')}.zip`)
+  zip.writeZip(archivePath)
+  return archivePath
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
 function writeOpenDesignCorepack(fakeBinDir: string, daemonUrl: string, webUrl: string): void {
