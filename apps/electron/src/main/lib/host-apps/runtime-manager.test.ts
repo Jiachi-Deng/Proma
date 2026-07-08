@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 
 let tempDir: string | null = null
+let testServer: Server | null = null
 
-afterEach(() => {
+afterEach(async () => {
+  if (testServer) {
+    await closeServer(testServer)
+    testServer = null
+  }
   if (!tempDir) return
   rmSync(tempDir, { recursive: true, force: true })
   tempDir = null
@@ -51,6 +57,55 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(stop.ok).toBe(true)
   })
 
+  test('Given OpenDesign sidecar health fails while parent process is alive When monitor runs Then state becomes error', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
+    mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
+    mkdirSync(fakeBinDir, { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(path.join(fakeBinDir, 'node'), '#!/bin/sh\necho v24.11.1\n')
+    testServer = await startOpenDesignHealthServer()
+    const address = testServer.address()
+    if (!address || typeof address === 'string') throw new Error('test server address unavailable')
+    const daemonUrl = `http://127.0.0.1:${address.port}`
+    const webUrl = `http://127.0.0.1:${address.port}`
+    writeExecutable(
+      path.join(fakeBinDir, 'corepack'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' ${shellQuote(JSON.stringify({
+          started: {
+            daemon: { status: { url: daemonUrl } },
+            web: { status: { url: webUrl } },
+          },
+        }))}`,
+        "trap 'exit 0' TERM INT",
+        'while true; do /bin/sleep 1; done',
+      ].join('\n'),
+    )
+
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createOpenDesignRuntimeManifest()],
+      runtimePathPrefixes: {
+        'open-design': [fakeBinDir],
+      },
+      healthMonitorIntervalMs: 25,
+    })
+
+    const start = await manager.start('open-design')
+    expect(start.ok).toBe(true)
+    await waitForState(manager, 'open-design', 'running')
+
+    await closeServer(testServer)
+    testServer = null
+
+    const failed = await waitForState(manager, 'open-design', 'error')
+    expect(failed.lastError?.code).toBe('OPEN_DESIGN_HEALTH_FAILED')
+  })
+
   test('Given managed process is stopped When child exits Then state remains stopped', async () => {
     const root = makeTempRoot()
     mkdirSync(path.join(root, 'vendor', 'openscience'), { recursive: true })
@@ -84,6 +139,32 @@ function makeTempRoot(): string {
   return tempDir
 }
 
+function startOpenDesignHealthServer(): Promise<Server> {
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ ok: true }))
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<html><body>ok</body></html>')
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve(server))
+  })
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
+}
+
 function writeExecutable(filePath: string, content: string): void {
   writeFileSync(filePath, `${content}\n`, 'utf-8')
   chmodSync(filePath, 0o755)
@@ -96,6 +177,21 @@ async function waitForFile(filePath: string): Promise<void> {
     await sleep(25)
   }
   throw new Error(`Timed out waiting for ${filePath}`)
+}
+
+async function waitForState(
+  manager: HostAppRuntimeManager,
+  id: 'open-design' | 'openscience',
+  status: string,
+) {
+  const deadline = Date.now() + 5000
+  let lastState = manager.get(id)
+  while (Date.now() < deadline) {
+    lastState = manager.get(id)
+    if (lastState?.status === status) return lastState
+    await sleep(25)
+  }
+  throw new Error(`Timed out waiting for ${id} status=${status}: ${JSON.stringify(lastState)}`)
 }
 
 function shellQuote(value: string): string {

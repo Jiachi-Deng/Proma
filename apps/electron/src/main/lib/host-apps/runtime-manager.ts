@@ -23,10 +23,13 @@ interface ManagedHostApp {
   process?: HostAppProcessHandle
 }
 
+type HostAppHealthMonitorTimer = ReturnType<typeof setInterval>
+
 export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   hostStateDir?: string
   promaOrigin?: string
   runtimePathPrefixes?: Partial<Record<HostAppId, string[]>>
+  healthMonitorIntervalMs?: number
 }
 
 export interface HostAppInstallOptions {
@@ -40,6 +43,8 @@ export class HostAppRuntimeManager {
   private readonly hostStateDir: string
   private readonly promaOrigin: string
   private readonly runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
+  private readonly healthMonitorIntervalMs: number
+  private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
   private readonly registryOptions: HostAppRegistryOptions
 
   constructor(options: HostAppRuntimeManagerOptions = {}) {
@@ -48,6 +53,7 @@ export class HostAppRuntimeManager {
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
+    this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
     this.registryOptions = {
       simulatorRoot: this.simulatorRoot,
       manifests: options.manifests,
@@ -141,6 +147,7 @@ export class HostAppRuntimeManager {
 
       this.apps.set(id, { state: runningState, process: processHandle })
       processHandle.child.once('exit', (code) => {
+        this.clearHealthMonitor(id)
         const existing = this.apps.get(id)
         if (!existing) return
         const expectedStop = existing.state.status === 'stopping' || existing.state.status === 'stopped'
@@ -274,6 +281,7 @@ export class HostAppRuntimeManager {
     const managed = this.apps.get(id)
     const state = managed?.state ?? this.get(id)
     if (!state) return this.errorResult(id, 'HOST_APP_UNKNOWN', `未知模块: ${id}`)
+    this.clearHealthMonitor(id)
     if (!managed?.process) {
       const stoppedState = this.updateState(id, {
         ...state,
@@ -313,6 +321,7 @@ export class HostAppRuntimeManager {
 
   async stopAll(): Promise<void> {
     await Promise.all([...this.apps.keys()].map((id) => this.stop(id).then(() => undefined)))
+    for (const id of this.healthMonitorTimers.keys()) this.clearHealthMonitor(id)
   }
 
   private async applyHealthCheck(
@@ -477,17 +486,89 @@ export class HostAppRuntimeManager {
     runtime: HostAppRuntimeInfo,
   ): Promise<void> {
     const health = await adapter.checkHealth(runtime, context)
+    if (health.ok) {
+      this.scheduleAdapterHealthMonitor(id, adapter, context)
+      return
+    }
+
+    this.failAdapterHealthCheck(id, health.error ?? {
+      code: 'HOST_APP_HEALTH_FAILED',
+      message: `模块健康检查失败: ${id}`,
+    })
+  }
+
+  private scheduleAdapterHealthMonitor(
+    id: HostAppId,
+    adapter: HostAppAdapter,
+    context: HostAppAdapterContext,
+  ): void {
+    if (this.healthMonitorIntervalMs <= 0) return
+    if (this.healthMonitorTimers.has(id)) return
+
+    const timer = setInterval(() => {
+      void this.runAdapterHealthMonitor(id, adapter, context)
+    }, this.healthMonitorIntervalMs)
+    this.healthMonitorTimers.set(id, timer)
+  }
+
+  private clearHealthMonitor(id: HostAppId): void {
+    const timer = this.healthMonitorTimers.get(id)
+    if (!timer) return
+    clearInterval(timer)
+    this.healthMonitorTimers.delete(id)
+  }
+
+  private async runAdapterHealthMonitor(
+    id: HostAppId,
+    adapter: HostAppAdapter,
+    context: HostAppAdapterContext,
+  ): Promise<void> {
+    const existing = this.apps.get(id)
+    if (!existing || existing.state.status !== 'running') return
+
+    const health = await adapter.checkHealth(existing.state.runtime ?? {}, context)
     if (health.ok) return
 
-    const existing = this.get(id)
-    if (!existing) return
+    const latest = this.apps.get(id)
+    if (!latest || latest.state.status !== 'running') return
+    this.failAdapterHealthCheck(id, health.error ?? {
+      code: 'HOST_APP_HEALTH_FAILED',
+      message: `模块健康检查失败: ${id}`,
+    })
+  }
+
+  private failAdapterHealthCheck(id: HostAppId, error: HostAppErrorInfo): void {
+    this.clearHealthMonitor(id)
+    const existing = this.apps.get(id)
+    const state = existing?.state ?? this.get(id)
+    if (!state || state.status === 'stopping' || state.status === 'stopped') return
+
     this.updateState(id, {
-      ...existing,
+      ...state,
       status: 'error',
-      lastError: health.error ?? {
-        code: 'HOST_APP_HEALTH_FAILED',
-        message: `模块健康检查失败: ${id}`,
+      runtime: {
+        ...state.runtime,
+        updatedAt: new Date().toISOString(),
       },
+      lastError: error,
+    })
+
+    const processHandle = existing?.process
+    if (!processHandle) return
+    void processHandle.stop().then((result) => {
+      const latest = this.apps.get(id)
+      if (!latest || latest.state.status !== 'error') return
+      this.apps.set(id, {
+        state: {
+          ...latest.state,
+          runtime: {
+            ...latest.state.runtime,
+            exitCode: result.exitCode,
+            exitedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      })
     })
   }
 
