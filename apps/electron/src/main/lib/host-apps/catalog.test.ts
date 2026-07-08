@@ -137,6 +137,35 @@ describe('host app module catalog', () => {
     expect(app?.manifest?.installation?.sha256).toBe(sha256File(archivePath))
   })
 
+  test('Given runtime manager cached bundled manifest When module catalog changes Then list refreshes installation metadata', () => {
+    const root = makeTempRoot()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createBaseManifest()],
+    })
+
+    const [initialApp] = manager.list()
+
+    expect(initialApp?.status).toBe('missing')
+    expect(initialApp?.installation?.state).toBe('invalid')
+    expect(initialApp?.installation?.source).toBe('bundled-source')
+    expect(initialApp?.installation?.action).toBe('repair')
+    expect(initialApp?.manifest?.installation?.downloadUrl).toBeUndefined()
+
+    const downloadUrl = 'file:///tmp/refreshed-open-design.zip'
+
+    manager.setModuleCatalog(createCatalog(downloadUrl))
+
+    const [refreshedApp] = manager.list()
+
+    expect(refreshedApp?.manifest?.installation?.downloadUrl).toBe(downloadUrl)
+    expect(refreshedApp?.installation?.state).toBe('not-installed')
+    expect(refreshedApp?.installation?.source).toBe('downloadable')
+    expect(refreshedApp?.installation?.action).toBe('download')
+  })
+
   test('Given runtime manager with catalog package metadata When install Then uses catalog download URL', async () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {

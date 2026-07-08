@@ -1,18 +1,57 @@
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { loadHostAppModuleCatalog } from '../host-apps/catalog'
+import { loadHostAppModuleCatalog, type HostAppModuleCatalogRefreshOptions } from '../host-apps/catalog'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 
 export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOptions {
+  const hostStateDir = resolveSimulatorHostStateDir()
+
   return {
     startDir: __dirname,
     manifests: DEFAULT_HOST_APP_MANIFESTS,
-    moduleCatalog: loadHostAppModuleCatalog(process.env.PROMA_HOST_APP_CATALOG_PATH, {
+    moduleCatalog: loadHostAppModuleCatalog(resolveInitialHostAppCatalogPath(hostStateDir), {
       expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
     }),
     allowedWorkspaceRoots: ['vendor'],
-    hostStateDir: process.env.PROMA_HOST_STATE_DIR ?? path.join(os.homedir(), '.proma', 'simulator-host'),
+    hostStateDir,
     promaOrigin: 'http://127.0.0.1',
   }
+}
+
+export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCatalogRefreshOptions | null {
+  const catalogUrl = process.env.PROMA_HOST_APP_CATALOG_URL
+  if (!catalogUrl) return null
+
+  const hostStateDir = resolveSimulatorHostStateDir()
+
+  return {
+    catalogUrl,
+    cachePath: resolveHostAppCatalogCachePath(hostStateDir),
+    expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
+    timeoutMs: parsePositiveInteger(process.env.PROMA_HOST_APP_CATALOG_TIMEOUT_MS),
+  }
+}
+
+export function resolveSimulatorHostStateDir(): string {
+  return process.env.PROMA_HOST_STATE_DIR ?? path.join(os.homedir(), '.proma', 'simulator-host')
+}
+
+function resolveInitialHostAppCatalogPath(hostStateDir: string): string | undefined {
+  if (process.env.PROMA_HOST_APP_CATALOG_PATH) return process.env.PROMA_HOST_APP_CATALOG_PATH
+
+  const cachePath = resolveHostAppCatalogCachePath(hostStateDir)
+  return fs.existsSync(cachePath) ? cachePath : undefined
+}
+
+function resolveHostAppCatalogCachePath(hostStateDir: string): string {
+  return process.env.PROMA_HOST_APP_CATALOG_CACHE_PATH
+    ?? path.join(hostStateDir, 'catalog', 'host-app-catalog.json')
+}
+
+function parsePositiveInteger(value?: string): number | undefined {
+  if (!value) return undefined
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }

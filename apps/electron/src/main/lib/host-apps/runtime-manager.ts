@@ -6,10 +6,11 @@ import type {
   HostAppId,
   HostAppInstallProgressPayload,
   HostAppManifest,
+  HostAppModuleCatalog,
   HostAppRuntimeInfo,
   HostAppState,
 } from '@proma/shared'
-import { getHostApp, listHostApps, resolveSimulatorRoot, type HostAppRegistryOptions } from './registry'
+import { listHostApps, resolveSimulatorRoot, type HostAppRegistryOptions } from './registry'
 import { checkHttpHealth } from './health'
 import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec } from './process'
 import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
@@ -53,24 +54,16 @@ export class HostAppRuntimeManager {
   }
 
   list(): HostAppState[] {
-    const discoveredApps = listHostApps(this.registryOptions)
-
-    for (const app of discoveredApps) {
-      if (!this.apps.has(app.id)) {
-        this.apps.set(app.id, { state: app })
-      }
-    }
-
-    return discoveredApps.map((app) => this.apps.get(app.id)?.state ?? app)
+    return this.syncDiscoveredApps()
   }
 
   get(id: HostAppId): HostAppState | null {
-    const managed = this.apps.get(id)
-    if (managed) return managed.state
+    return this.syncDiscoveredApps().find((app) => app.id === id) ?? null
+  }
 
-    const app = getHostApp(id, this.registryOptions)
-    if (app) this.apps.set(id, { state: app })
-    return app
+  setModuleCatalog(moduleCatalog: HostAppModuleCatalog | null): void {
+    this.registryOptions.moduleCatalog = moduleCatalog
+    this.syncDiscoveredApps()
   }
 
   async start(id: HostAppId, projectDir?: string): Promise<HostAppActionResult> {
@@ -365,6 +358,20 @@ export class HostAppRuntimeManager {
     return state
   }
 
+  private syncDiscoveredApps(): HostAppState[] {
+    const discoveredApps = listHostApps(this.registryOptions)
+
+    for (const app of discoveredApps) {
+      const existing = this.apps.get(app.id)
+      this.apps.set(app.id, {
+        ...existing,
+        state: existing ? mergeHostAppState(existing.state, app) : app,
+      })
+    }
+
+    return discoveredApps.map((app) => this.apps.get(app.id)?.state ?? app)
+  }
+
   private applyInstallError(
     id: HostAppId,
     current: HostAppState,
@@ -546,4 +553,30 @@ function validateRuntimeLoopbackUrls(runtime: HostAppRuntimeInfo): HostAppErrorI
   }
 
   return null
+}
+
+function mergeHostAppState(existing: HostAppState, discovered: HostAppState): HostAppState {
+  if (isRuntimeManagedStatus(existing.status)) {
+    return {
+      ...discovered,
+      status: existing.status,
+      runtime: existing.runtime ?? discovered.runtime,
+      lastError: existing.lastError,
+    }
+  }
+
+  if (existing.status === 'error' && existing.lastError?.code !== 'HOST_APP_NOT_INSTALLED') {
+    return {
+      ...discovered,
+      status: 'error',
+      runtime: existing.runtime ?? discovered.runtime,
+      lastError: existing.lastError,
+    }
+  }
+
+  return discovered
+}
+
+function isRuntimeManagedStatus(status: HostAppState['status']): boolean {
+  return status === 'starting' || status === 'running' || status === 'stopping'
 }
