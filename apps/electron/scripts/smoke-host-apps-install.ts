@@ -23,6 +23,9 @@
  * bundle only the runtime node_modules closure, --openscience-runtime-resource-pack
  * to externalize that closure as a resource pack, or --openscience-compiled-runtime
  * to package the compiled server binary.
+ *
+ * Add --exercise-update-rollback with --real-open-design-package to verify a
+ * real package can be force-updated and rolled back through the renderer UI.
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -51,6 +54,7 @@ const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-
 const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-runtime-node-modules')
 const useOpenScienceRuntimeResourcePack = process.argv.includes('--openscience-runtime-resource-pack')
 const useOpenScienceCompiledRuntime = process.argv.includes('--openscience-compiled-runtime')
+const exerciseUpdateRollback = process.argv.includes('--exercise-update-rollback')
 const openDesignRootOverride = readArgValue('--open-design-root')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = resolveSmokeLabel()
@@ -83,6 +87,9 @@ try {
   }
   if (useOpenScienceCompiledRuntime && !useRealOpenSciencePackage) {
     throw new Error('--openscience-compiled-runtime requires --real-openscience-package')
+  }
+  if (exerciseUpdateRollback && !useRealOpenDesignPackage) {
+    throw new Error('--exercise-update-rollback requires --real-open-design-package')
   }
   if ([useOpenScienceOnlineInstall, useOpenScienceRuntimeNodeModules, useOpenScienceRuntimeResourcePack, useOpenScienceCompiledRuntime].filter(Boolean).length > 1) {
     throw new Error('--openscience-online-install, --openscience-runtime-node-modules, --openscience-runtime-resource-pack, and --openscience-compiled-runtime are mutually exclusive')
@@ -438,6 +445,18 @@ function isNodeBinaryName(value: string): boolean {
 }
 
 function resolveSmokeLabel(): string {
+  if (
+    exerciseUpdateRollback &&
+    useRealOpenDesignPackage &&
+    useOpenDesignLinkRuntimeNodeModules &&
+    useRealOpenSciencePackage &&
+    useOpenScienceRuntimeResourcePack
+  ) {
+    return 'smoke:host-apps-package-start:combined:offline-resource-packs:update-rollback'
+  }
+  if (exerciseUpdateRollback && useRealOpenDesignPackage) {
+    return 'smoke:host-apps-package-start:open-design:update-rollback'
+  }
   if (
     useRealOpenDesignPackage &&
     useOpenDesignLinkRuntimeNodeModules &&
@@ -932,6 +951,11 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
       if (useOpenDesignRuntimeResourcePack) {
         await assertOpenDesignRuntimeResourcePackStatus(evaluate)
       }
+      if (exerciseUpdateRollback) {
+        await exerciseUpdateRollbackFromCard(evaluate, 'open-design')
+        assertOpenDesignRealPackageInstalled()
+        await selectHostAppCard(evaluate, 'open-design')
+      }
       await startFromCard(evaluate, 'open-design', {
         expectedProfile: 'packaged-headless',
         assertFixtureMarker: false,
@@ -1098,39 +1122,50 @@ async function installFromApi(
 async function updateFromCard(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
+  options: {
+    timeoutMs?: number
+  } = {},
 ): Promise<void> {
   await selectHostAppCard(evaluate, appId)
-  const clickResult = await evaluate(`(() => {
-    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
-    if (!card) return 'missing-card'
-    const updateButton = Array.from(card.querySelectorAll('button'))
-      .find((button) => button.getAttribute('data-host-app-action') === 'update')
-    if (!updateButton) return 'missing-update-button'
-    updateButton.click()
-    return 'clicked'
-  })()`)
+  const clickResult = await waitAndClickHostAppActionButton(
+    evaluate,
+    appId,
+    'update',
+    '重新安装',
+    options.timeoutMs ?? 30_000,
+  )
   if (clickResult !== 'clicked') throw new Error(`Could not click update for ${appId}: ${String(clickResult)}`)
-  await waitForRollbackAvailability(evaluate, appId, true)
+  await waitForRollbackAvailability(evaluate, appId, true, options.timeoutMs)
   await waitForCardAction(evaluate, appId, 'rollback', true)
 }
 
 async function rollbackFromCard(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
+  options: {
+    timeoutMs?: number
+  } = {},
 ): Promise<void> {
   await selectHostAppCard(evaluate, appId)
-  const clickResult = await evaluate(`(() => {
-    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
-    if (!card) return 'missing-card'
-    const rollbackButton = Array.from(card.querySelectorAll('button'))
-      .find((button) => button.getAttribute('data-host-app-action') === 'rollback')
-    if (!rollbackButton) return 'missing-rollback-button'
-    rollbackButton.click()
-    return 'clicked'
-  })()`)
+  const clickResult = await waitAndClickHostAppActionButton(
+    evaluate,
+    appId,
+    'rollback',
+    '回滚',
+    options.timeoutMs ?? 30_000,
+  )
   if (clickResult !== 'clicked') throw new Error(`Could not click rollback for ${appId}: ${String(clickResult)}`)
-  await waitForRollbackAvailability(evaluate, appId, false)
+  await waitForRollbackAvailability(evaluate, appId, false, options.timeoutMs)
   await waitForCardAction(evaluate, appId, 'rollback', false)
+}
+
+async function exerciseUpdateRollbackFromCard(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  console.log(`[${smokeLabel}] exercising real package update/rollback for ${appId}`)
+  await updateFromCard(evaluate, appId, { timeoutMs: 600_000 })
+  await rollbackFromCard(evaluate, appId, { timeoutMs: 600_000 })
 }
 
 async function startFromCard(
@@ -1526,18 +1561,20 @@ async function waitForRollbackAvailability(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
   expected: boolean,
+  timeoutMs = 20_000,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
+  const deadline = Date.now() + timeoutMs
+  let lastState: unknown = null
+  while (Date.now() < deadline) {
     const rollbackState = await evaluate(`window.electronAPI.listHostApps().then((result) => {
       const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
       return app ? app.status + ':' + app.installation?.state + ':' + app.installation?.source + ':' + String(app.installation?.rollbackAvailable === true) : 'missing'
     })`, true)
+    lastState = rollbackState
     if (rollbackState === `stopped:available:downloadable:${String(expected)}`) return
-    if (attempt === 79) {
-      throw new Error(`Host App rollback availability did not become ${String(expected)}: ${appId} => ${String(rollbackState)}`)
-    }
     await sleep(250)
   }
+  throw new Error(`Host App rollback availability did not become ${String(expected)}: ${appId} => ${String(lastState)}`)
 }
 
 async function waitForCardAction(

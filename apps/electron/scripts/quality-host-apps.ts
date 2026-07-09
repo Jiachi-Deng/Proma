@@ -69,9 +69,9 @@ const steps: GateStep[] = [
     args: ['run', "--filter=@proma/electron", 'smoke:host-apps-package-start:openscience:compiled-runtime'],
   },
   {
-    label: 'combined open-design and openscience offline resource-pack smoke',
+    label: 'combined open-design and openscience offline resource-pack update/rollback smoke',
     command: 'bun',
-    args: ['run', "--filter=@proma/electron", 'smoke:host-apps-package-start:combined:offline-resource-packs'],
+    args: ['run', "--filter=@proma/electron", 'smoke:host-apps-package-start:combined:offline-resource-packs:update-rollback'],
     requireNode24: true,
   },
 ]
