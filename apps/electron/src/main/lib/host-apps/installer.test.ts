@@ -11,6 +11,7 @@ import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 import { installHostAppPackage, readHostAppInstalledPackageRecord, rollbackHostAppPackage } from './installer'
 import { checkHostAppRequirements } from './requirements'
+import { installResourcePackDependency } from './resource-pack-installer'
 
 let tempDir: string | null = null
 
@@ -712,6 +713,136 @@ describe('host app installer', () => {
     expect(existsSync(path.join(linkPath, 'package.json'))).toBe(true)
   })
 
+  test('Given resource pack mount and package symlink manifest When install package Then restores symlinks through mounted resource pack', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const runtimeArchivePath = createZip(root, {
+      'openscience-runtime-deps/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'openscience-runtime-deps',
+        version: '1.0.0',
+      }),
+      'openscience-runtime-deps/node_modules/.bun/yargs@18.0.0/node_modules/yargs/package.json': '{"name":"yargs"}',
+    }, 'runtime-deps.zip')
+    await installResourcePackDependency({
+      dependency: {
+        id: 'openscience-runtime-deps',
+        delivery: 'resource-pack',
+        downloadUrl: pathToFileURL(runtimeArchivePath).toString(),
+        archiveType: 'zip',
+        resourceDirectoryName: 'openscience-runtime-deps',
+        manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+      },
+      resourcesDir: path.join(hostStateDir, 'resources'),
+      hostStateDir,
+    })
+
+    const archivePath = createZip(root, {
+      'open-design/package.json': JSON.stringify({
+        name: 'open-design',
+        private: true,
+      }),
+      'open-design/SIMULATOR_PACKAGE_SYMLINKS.json': JSON.stringify({
+        schemaVersion: 'simulator-package-symlinks-v0',
+        links: [
+          {
+            path: 'node_modules/yargs',
+            target: '.bun/yargs@18.0.0/node_modules/yargs',
+          },
+        ],
+      }),
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json', 'SIMULATOR_PACKAGE_SYMLINKS.json'],
+      resourceDependencies: [
+        {
+          id: 'openscience-runtime-deps',
+          required: true,
+          delivery: 'resource-pack',
+          mounts: [
+            {
+              source: 'node_modules/.bun',
+              target: 'node_modules/.bun',
+            },
+          ],
+        },
+      ],
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    const mountedStorePath = path.join(result.installedPath, 'node_modules/.bun')
+    const linkPath = path.join(result.installedPath, 'node_modules/yargs')
+    expect(lstatSync(mountedStorePath).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(mountedStorePath)).toBe(
+      path.join(hostStateDir, 'resources', 'resource-packs', 'openscience-runtime-deps', 'node_modules/.bun'),
+    )
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(linkPath)).toBe('.bun/yargs@18.0.0/node_modules/yargs')
+    expect(existsSync(path.join(linkPath, 'package.json'))).toBe(true)
+  })
+
+  test('Given resource pack mount target escapes package root When install package Then rejects before activation', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const runtimeArchivePath = createZip(root, {
+      'openscience-runtime-deps/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'openscience-runtime-deps',
+        version: '1.0.0',
+      }),
+      'openscience-runtime-deps/node_modules/.bun/yargs@18.0.0/node_modules/yargs/package.json': '{"name":"yargs"}',
+    }, 'runtime-deps.zip')
+    await installResourcePackDependency({
+      dependency: {
+        id: 'openscience-runtime-deps',
+        delivery: 'resource-pack',
+        downloadUrl: pathToFileURL(runtimeArchivePath).toString(),
+        archiveType: 'zip',
+        resourceDirectoryName: 'openscience-runtime-deps',
+        manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+      },
+      resourcesDir: path.join(hostStateDir, 'resources'),
+      hostStateDir,
+    })
+
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design","private":true}',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      expectedRootMarkers: ['package.json'],
+      resourceDependencies: [
+        {
+          id: 'openscience-runtime-deps',
+          required: true,
+          delivery: 'resource-pack',
+          mounts: [
+            {
+              source: 'node_modules/.bun',
+              target: '../escaped-node-modules',
+            },
+          ],
+        },
+      ],
+    })
+
+    await expect(installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+    })).rejects.toThrow('mount target 越界')
+
+    expect(existsSync(path.join(root, 'vendor', 'open-design'))).toBe(false)
+    expect(existsSync(path.join(root, 'vendor', 'escaped-node-modules'))).toBe(false)
+    expect(listHiddenInstallDirs(path.join(root, 'vendor'))).toEqual([])
+  })
+
   test('Given pnpm dependency materialization report When install package Then runs fixed pnpm prod install with runtime path prefix', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-bin')
@@ -874,12 +1005,12 @@ function makeTempRoot(): string {
   return tempDir
 }
 
-function createZip(root: string, entries: Record<string, string>): string {
+function createZip(root: string, entries: Record<string, string>, fileName = 'module.zip'): string {
   const zip = new AdmZip()
   for (const [entryName, content] of Object.entries(entries)) {
     zip.addFile(entryName, Buffer.from(content, 'utf-8'))
   }
-  const archivePath = path.join(root, 'module.zip')
+  const archivePath = path.join(root, fileName)
   zip.writeZip(archivePath)
   return archivePath
 }

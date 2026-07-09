@@ -50,6 +50,12 @@ describe('host app module catalog', () => {
           sizeBytes: 128,
           resourceDirectoryName: 'open-design-resources',
           manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+          mounts: [
+            {
+              source: 'node_modules/.bun',
+              target: 'node_modules/.bun',
+            },
+          ],
         },
       ],
     })
@@ -83,6 +89,13 @@ describe('host app module catalog', () => {
       sizeBytes: 128,
       resourceDirectoryName: 'open-design-resources',
       manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+      mounts: [
+        {
+          source: 'node_modules/.bun',
+          target: 'node_modules/.bun',
+          kind: 'symlink-directory',
+        },
+      ],
     })
   })
 
@@ -121,6 +134,59 @@ describe('host app module catalog', () => {
           delivery: 'sidecar' as NonNullable<
             NonNullable<HostAppManifest['installation']>['resourceDependencies']
           >[number]['delivery'],
+        },
+      ],
+    })
+    writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath)
+
+    expect(loaded).toBeNull()
+  })
+
+  test('Given catalog with unsupported resource mount kind When load catalog Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalog = createCatalog('file:///tmp/open-design.zip', {
+      resourceDependencies: [
+        {
+          id: 'open-design-runtime-deps',
+          delivery: 'resource-pack',
+          mounts: [
+            {
+              source: 'node_modules/.bun',
+              target: 'node_modules/.bun',
+              kind: 'copy-directory' as NonNullable<
+                NonNullable<
+                  NonNullable<HostAppManifest['installation']>['resourceDependencies']
+                >[number]['mounts']
+              >[number]['kind'],
+            },
+          ],
+        },
+      ],
+    })
+    writeFileSync(catalogPath, JSON.stringify(catalog), 'utf-8')
+
+    const loaded = loadHostAppModuleCatalog(catalogPath)
+
+    expect(loaded).toBeNull()
+  })
+
+  test('Given catalog with invalid resource mount path When load catalog Then rejects catalog', () => {
+    const root = makeTempRoot()
+    const catalogPath = path.join(root, 'host-app-catalog.json')
+    const catalog = createCatalog('file:///tmp/open-design.zip', {
+      resourceDependencies: [
+        {
+          id: 'open-design-runtime-deps',
+          delivery: 'resource-pack',
+          mounts: [
+            {
+              source: 'node_modules/.bun',
+              target: '',
+            },
+          ],
         },
       ],
     })

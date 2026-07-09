@@ -8,6 +8,8 @@ import type {
   HostAppPackageDependency,
   HostAppPackageDependencyDelivery,
   HostAppResourceDependency,
+  HostAppResourceMount,
+  HostAppResourceMountKind,
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
@@ -18,6 +20,7 @@ const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
 const INSTALL_SOURCES = new Set<HostAppInstallSource>(['bundled-source', 'downloadable', 'external'])
 const RELEASE_CHANNELS = new Set<HostAppReleaseChannel>(['stable', 'beta', 'canary'])
 const PACKAGE_DEPENDENCY_DELIVERIES = new Set<HostAppPackageDependencyDelivery>(['bundled', 'resource-pack'])
+const RESOURCE_MOUNT_KINDS = new Set<HostAppResourceMountKind>(['symlink-directory'])
 
 export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
@@ -267,7 +270,39 @@ function parseResourceDependency(value: unknown, field: string): HostAppResource
     sizeBytes: optionalPositiveNumber(value.sizeBytes, `${field}.sizeBytes`),
     resourceDirectoryName: optionalString(value.resourceDirectoryName, `${field}.resourceDirectoryName`),
     manifestFileName: optionalString(value.manifestFileName, `${field}.manifestFileName`),
+    mounts: optionalResourceMounts(value.mounts, `${field}.mounts`),
   }
+}
+
+function optionalResourceMounts(value: unknown, field: string): HostAppResourceMount[] | undefined {
+  if (value == null) return undefined
+  if (!Array.isArray(value)) throw new Error(`模块 catalog ${field} 必须是数组`)
+  return value.map((item, index) => parseResourceMount(item, `${field}[${index}]`))
+}
+
+function parseResourceMount(value: unknown, field: string): HostAppResourceMount {
+  if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
+
+  return {
+    source: requiredNonEmptyString(value.source, `${field}.source`),
+    target: requiredNonEmptyString(value.target, `${field}.target`),
+    kind: optionalResourceMountKind(value.kind, `${field}.kind`) ?? 'symlink-directory',
+  }
+}
+
+function requiredNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`模块 catalog ${field} 必须是非空字符串`)
+  }
+  return value
+}
+
+function optionalResourceMountKind(value: unknown, field: string): HostAppResourceMountKind | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'string' || !RESOURCE_MOUNT_KINDS.has(value as HostAppResourceMountKind)) {
+    throw new Error(`模块 catalog ${field} 必须是 symlink-directory`)
+  }
+  return value as HostAppResourceMountKind
 }
 
 function optionalPackageDependencyDelivery(

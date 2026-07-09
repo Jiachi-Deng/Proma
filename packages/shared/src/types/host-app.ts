@@ -137,6 +137,8 @@ export interface HostAppRequirementsManifest {
 
 export type HostAppPackageDependencyDelivery = 'bundled' | 'resource-pack'
 
+export type HostAppResourceMountKind = 'symlink-directory'
+
 export interface HostAppInstallationManifest {
   source: HostAppInstallSource
   version?: string
@@ -171,6 +173,13 @@ export interface HostAppResourceDependency extends HostAppPackageDependency {
   sizeBytes?: number
   resourceDirectoryName?: string
   manifestFileName?: string
+  mounts?: HostAppResourceMount[]
+}
+
+export interface HostAppResourceMount {
+  source: string
+  target: string
+  kind?: HostAppResourceMountKind
 }
 
 export interface HostAppModuleCatalogEntry {

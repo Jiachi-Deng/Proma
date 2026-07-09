@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
@@ -13,9 +13,12 @@ import type {
   HostAppInstallationManifest,
   HostAppInstallProgressPayload,
   HostAppManifest,
+  HostAppResourceDependency,
+  HostAppResourceMount,
   HostAppReleaseChannel,
 } from '@proma/shared'
 import { renameWithRetry, rmSyncWithRetry } from '../fs-retry'
+import { readResourcePackInstalledRecord } from './resource-pack-installer'
 
 export interface HostAppInstallPackageOptions {
   manifest: HostAppManifest
@@ -120,6 +123,7 @@ export async function installHostAppPackage(
     await mkdir(targetParent, { recursive: true })
     renameWithRetry(payloadRoot, stagePath)
 
+    mountResourcePackDependencies(stagePath, options)
     restorePackageSymlinks(stagePath)
     await materializePackageDependencies(stagePath, options)
 
@@ -688,6 +692,78 @@ function assertPackageMetadataFiles(payloadRoot: string, installation?: HostAppI
   }
 }
 
+function mountResourcePackDependencies(
+  packageRoot: string,
+  options: HostAppInstallPackageOptions,
+): void {
+  const dependencies = options.manifest.installation?.resourceDependencies ?? []
+  if (dependencies.length === 0) return
+
+  const resolvedPackageRoot = path.resolve(packageRoot)
+  for (const dependency of dependencies) {
+    const mounts = dependency.mounts ?? []
+    if (mounts.length === 0) continue
+    if ((dependency.delivery ?? 'resource-pack') !== 'resource-pack') {
+      throw new Error(`模块 resource dependency mount 只支持 resource-pack delivery: ${dependency.id}`)
+    }
+
+    const record = readResourcePackInstalledRecord(options.hostStateDir, dependency.id)
+    if (!record) {
+      throw new Error(`模块 resource dependency 未安装，无法挂载: ${dependency.id}`)
+    }
+    const resourceRoot = path.resolve(record.resourceRoot)
+    if (!pathExists(resourceRoot) || !statSync(resourceRoot).isDirectory()) {
+      throw new Error(`模块 resource dependency 根目录不可用: ${dependency.id}`)
+    }
+
+    for (const mount of mounts) {
+      mountResourcePackDependency({
+        dependency,
+        mount,
+        packageRoot: resolvedPackageRoot,
+        resourceRoot,
+      })
+    }
+  }
+}
+
+function mountResourcePackDependency(options: {
+  dependency: HostAppResourceDependency
+  mount: HostAppResourceMount
+  packageRoot: string
+  resourceRoot: string
+}): void {
+  const kind = options.mount.kind ?? 'symlink-directory'
+  if (kind !== 'symlink-directory') {
+    throw new Error(`模块 resource dependency mount 类型不支持: ${String(options.mount.kind)}`)
+  }
+  if (options.mount.source.trim().length === 0 || options.mount.target.trim().length === 0) {
+    throw new Error(`模块 resource dependency mount 路径不能为空: ${options.dependency.id}`)
+  }
+
+  const sourcePath = path.resolve(options.resourceRoot, options.mount.source)
+  if (!isPathInside(sourcePath, options.resourceRoot)) {
+    throw new Error(`模块 resource dependency mount source 越界: ${options.dependency.id}:${options.mount.source}`)
+  }
+  if (!pathExists(sourcePath) || !statSync(sourcePath).isDirectory()) {
+    throw new Error(`模块 resource dependency mount source 不存在: ${options.dependency.id}:${options.mount.source}`)
+  }
+
+  const targetPath = path.resolve(options.packageRoot, options.mount.target)
+  if (!isPathInside(targetPath, options.packageRoot)) {
+    throw new Error(`模块 resource dependency mount target 越界: ${options.dependency.id}:${options.mount.target}`)
+  }
+  if (pathExists(targetPath)) {
+    throw new Error(`模块 resource dependency mount target 已存在: ${options.dependency.id}:${options.mount.target}`)
+  }
+
+  mkdirSync(path.dirname(targetPath), { recursive: true })
+  symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir')
+  if (!existsSync(targetPath)) {
+    throw new Error(`模块 resource dependency mount 创建失败: ${options.dependency.id}:${options.mount.target}`)
+  }
+}
+
 async function materializePackageDependencies(
   packageRoot: string,
   options: HostAppInstallPackageOptions,
@@ -969,6 +1045,15 @@ function assertNotAborted(signal?: AbortSignal): void {
 function isPathInside(childPath: string, parentPath: string): boolean {
   const relativePath = path.relative(parentPath, childPath)
   return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+}
+
+function pathExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function omitUndefinedValues<T extends object>(value: T): Record<string, unknown> {
