@@ -26,10 +26,15 @@
  *
  * Add --exercise-update-rollback with --real-open-design-package to verify a
  * real package can be force-updated and rolled back through the renderer UI.
+ *
+ * Add --release-http-catalog with real packages to assemble a release directory,
+ * serve it over local HTTP, refresh the signed catalog through
+ * PROMA_HOST_APP_CATALOG_URL, and download module/resource zips through HTTP.
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -42,6 +47,7 @@ import {
   type HostAppModuleArchiveFixture,
 } from './host-app-package-fixtures'
 import { waitForWorkspaceIframeFill } from './host-app-workspace-fill-smoke'
+import { assembleHostAppRelease } from './assemble-host-app-release'
 
 const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
@@ -55,6 +61,7 @@ const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-ru
 const useOpenScienceRuntimeResourcePack = process.argv.includes('--openscience-runtime-resource-pack')
 const useOpenScienceCompiledRuntime = process.argv.includes('--openscience-compiled-runtime')
 const exerciseUpdateRollback = process.argv.includes('--exercise-update-rollback')
+const useReleaseHttpCatalog = process.argv.includes('--release-http-catalog')
 const openDesignRootOverride = readArgValue('--open-design-root')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = resolveSmokeLabel()
@@ -70,6 +77,7 @@ const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
+let releaseHttpServer: Server | undefined
 let failed = false
 
 try {
@@ -91,11 +99,14 @@ try {
   if (exerciseUpdateRollback && !useRealOpenDesignPackage) {
     throw new Error('--exercise-update-rollback requires --real-open-design-package')
   }
+  if (useReleaseHttpCatalog && (!useRealOpenDesignPackage || !useRealOpenSciencePackage)) {
+    throw new Error('--release-http-catalog requires --real-open-design-package and --real-openscience-package')
+  }
   if ([useOpenScienceOnlineInstall, useOpenScienceRuntimeNodeModules, useOpenScienceRuntimeResourcePack, useOpenScienceCompiledRuntime].filter(Boolean).length > 1) {
     throw new Error('--openscience-online-install, --openscience-runtime-node-modules, --openscience-runtime-resource-pack, and --openscience-compiled-runtime are mutually exclusive')
   }
 
-  const catalogFixture = createSignedCatalogFixture()
+  const catalogFixture = await createSignedCatalogFixture()
   vitePort = await findFreePort(5173)
   cdpPort = await findFreePort(9333)
   await assertPortFree(vitePort, 'Vite renderer')
@@ -121,8 +132,16 @@ try {
     PROMA_DEV_USER_DATA: smokeUserData,
     PROMA_SIMULATOR_ROOT: simulatorRoot,
     PROMA_HOST_STATE_DIR: hostStateDir,
-    PROMA_HOST_APP_CATALOG_PATH: catalogFixture.catalogPath,
-    PROMA_HOST_APP_CATALOG_SIGNATURE_PATH: catalogFixture.signaturePath,
+    ...(catalogFixture.catalogUrl
+      ? {
+          PROMA_HOST_APP_CATALOG_URL: catalogFixture.catalogUrl,
+          PROMA_HOST_APP_CATALOG_SIGNATURE_URL: catalogFixture.signatureUrl,
+          PROMA_HOST_APP_CATALOG_TIMEOUT_MS: '30000',
+        }
+      : {
+          PROMA_HOST_APP_CATALOG_PATH: catalogFixture.catalogPath,
+          PROMA_HOST_APP_CATALOG_SIGNATURE_PATH: catalogFixture.signaturePath,
+        }),
     PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH: catalogFixture.publicKeyPath,
   })
 
@@ -150,6 +169,7 @@ try {
   await stopProcess(electronProcess)
   killProcessListeningOnPort(cdpPort)
   await stopProcess(viteProcess)
+  await closeServer(releaseHttpServer)
   if (keepArtifacts || failed) {
     console.error(`[${smokeLabel}] keeping artifacts at ${smokeHome}`)
   } else {
@@ -157,42 +177,75 @@ try {
   }
 }
 
-function createSignedCatalogFixture(): {
+async function createSignedCatalogFixture(): Promise<{
   catalogPath: string
   signaturePath: string
   publicKeyPath: string
-} {
+  catalogUrl?: string
+  signatureUrl?: string
+}> {
   mkdirSync(path.join(simulatorRoot, 'vendor', 'Proma'), { recursive: true })
   mkdirSync(fixturesDir, { recursive: true })
   if (useRealOpenDesignPackage) createNode24RuntimePackFixture()
   if (useRealOpenSciencePackage) createSystemBunRuntimePackFixture()
 
+  const publicKeyPath = path.join(fixturesDir, 'host-app-catalog-public-key.pem')
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  writeFileSync(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }), 'utf-8')
+
   const openDesignPackage = useRealOpenDesignPackage
-    ? createOpenDesignRealCatalogPackage()
-    : createCatalogPackage('open-design', createHostAppModuleArchive({ id: 'open-design', fixturesDir }))
+    ? createOpenDesignRealCatalogPackageResult()
+    : { entry: createCatalogPackage('open-design', createHostAppModuleArchive({ id: 'open-design', fixturesDir })) }
   const openSciencePackage = useRealOpenSciencePackage
-    ? createOpenScienceRealCatalogPackage()
-    : createCatalogPackage(
-        'openscience',
-        createHostAppModuleArchive({ id: 'openscience', fixturesDir }),
-        createOpenScienceSkillsResourcePackFixture(),
-      )
+    ? createOpenScienceRealCatalogPackageResult()
+    : {
+        entry: createCatalogPackage(
+          'openscience',
+          createHostAppModuleArchive({ id: 'openscience', fixturesDir }),
+          createOpenScienceSkillsResourcePackFixture(),
+        ),
+      }
+
+  if (useReleaseHttpCatalog) {
+    if (!openDesignPackage.catalogPath || !openSciencePackage.catalogPath) {
+      throw new Error('--release-http-catalog requires package builder catalog paths')
+    }
+    const releaseDir = path.join(fixturesDir, 'release-http')
+    const server = await startStaticFileServer(releaseDir)
+    releaseHttpServer = server.server
+    const assembly = assembleHostAppRelease({
+      catalogPaths: [openDesignPackage.catalogPath, openSciencePackage.catalogPath],
+      reportPaths: [openDesignPackage.packageSizeReportPath, openSciencePackage.packageSizeReportPath]
+        .filter((item): item is string => Boolean(item)),
+      outDir: releaseDir,
+      baseUrl: `${server.baseUrl}/`,
+    })
+    const catalogContent = readFileSync(assembly.catalogPath, 'utf-8')
+    const signaturePath = `${assembly.catalogPath}.sig`
+    writeFileSync(signaturePath, sign(null, Buffer.from(catalogContent, 'utf-8'), privateKey).toString('base64'), 'utf-8')
+    console.log(`[${smokeLabel}] serving signed release catalog at ${server.baseUrl}/host-app-catalog.json`)
+    return {
+      catalogPath: assembly.catalogPath,
+      signaturePath,
+      publicKeyPath,
+      catalogUrl: `${server.baseUrl}/host-app-catalog.json`,
+      signatureUrl: `${server.baseUrl}/host-app-catalog.json.sig`,
+    }
+  }
+
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
-      openDesignPackage,
-      openSciencePackage,
+      openDesignPackage.entry,
+      openSciencePackage.entry,
     ],
   }
   const catalogContent = JSON.stringify(catalog)
   const catalogPath = path.join(fixturesDir, 'host-app-catalog.json')
   const signaturePath = path.join(fixturesDir, 'host-app-catalog.json.sig')
-  const publicKeyPath = path.join(fixturesDir, 'host-app-catalog-public-key.pem')
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 
   writeFileSync(catalogPath, catalogContent, 'utf-8')
   writeFileSync(signaturePath, sign(null, Buffer.from(catalogContent, 'utf-8'), privateKey).toString('base64'), 'utf-8')
-  writeFileSync(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }), 'utf-8')
   return { catalogPath, signaturePath, publicKeyPath }
 }
 
@@ -287,6 +340,14 @@ function packageRuntimePackFixture(options: {
 }
 
 function createOpenDesignRealCatalogPackage(): unknown {
+  return createOpenDesignRealCatalogPackageResult().entry
+}
+
+function createOpenDesignRealCatalogPackageResult(): {
+  entry: unknown
+  catalogPath: string
+  packageSizeReportPath: string
+} {
   const outDir = path.join(fixturesDir, 'open-design-real-package')
   const args = ['run', 'scripts/package-open-design-host-app.ts', '--out-dir', outDir]
   if (useOpenDesignLinkRuntimeNodeModules) args.push('--link-runtime-node-modules')
@@ -314,7 +375,11 @@ function createOpenDesignRealCatalogPackage(): unknown {
     (item as { id?: unknown }).id === 'open-design'
   ))
   if (!entry) throw new Error(`OpenDesign real package catalog entry missing: ${catalogPath}`)
-  return entry
+  return {
+    entry,
+    catalogPath,
+    packageSizeReportPath: path.join(outDir, 'open-design-package-size-report.json'),
+  }
 }
 
 function formatOpenDesignPackageMode(): string {
@@ -324,6 +389,14 @@ function formatOpenDesignPackageMode(): string {
 }
 
 function createOpenScienceRealCatalogPackage(): unknown {
+  return createOpenScienceRealCatalogPackageResult().entry
+}
+
+function createOpenScienceRealCatalogPackageResult(): {
+  entry: unknown
+  catalogPath: string
+  packageSizeReportPath: string
+} {
   const outDir = path.join(fixturesDir, 'openscience-real-package')
   const args = ['run', 'scripts/package-openscience-host-app.ts', '--out-dir', outDir]
   if (useOpenScienceCompiledRuntime) args.push('--compiled-runtime')
@@ -353,7 +426,11 @@ function createOpenScienceRealCatalogPackage(): unknown {
     (item as { id?: unknown }).id === 'openscience'
   ))
   if (!entry) throw new Error(`OpenScience real package catalog entry missing: ${catalogPath}`)
-  return entry
+  return {
+    entry,
+    catalogPath,
+    packageSizeReportPath: path.join(outDir, 'openscience-package-size-report.json'),
+  }
 }
 
 function formatOpenSciencePackageMode(): string {
@@ -511,6 +588,16 @@ function normalizeRelativePath(value: string): string {
 }
 
 function resolveSmokeLabel(): string {
+  if (
+    useReleaseHttpCatalog &&
+    useRealOpenDesignPackage &&
+    useOpenDesignLinkRuntimeNodeModules &&
+    useRealOpenSciencePackage &&
+    useOpenScienceCompiledRuntime
+  ) {
+    return 'smoke:host-apps-release-catalog:combined:compiled'
+  }
+  if (useReleaseHttpCatalog) return 'smoke:host-apps-release-catalog'
   if (
     exerciseUpdateRollback &&
     useRealOpenDesignPackage &&
@@ -1118,13 +1205,16 @@ async function dismissFirstRunOnboarding(
 async function assertInitialDownloadableState(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
 ): Promise<void> {
-  const state = await evaluate(`window.electronAPI.listHostApps().then((result) => Object.fromEntries(
-    result.apps.map((app) => [app.id, app.installation?.state + ':' + app.installation?.source])
-  ))`, true) as Record<string, string>
-
-  if (state['open-design'] !== 'not-installed:downloadable' || state.openscience !== 'not-installed:downloadable') {
-    throw new Error(`Unexpected initial downloadable state: ${JSON.stringify(state)}`)
+  let lastState: Record<string, string> | null = null
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => Object.fromEntries(
+      result.apps.map((app) => [app.id, app.installation?.state + ':' + app.installation?.source])
+    ))`, true) as Record<string, string>
+    lastState = state
+    if (state['open-design'] === 'not-installed:downloadable' && state.openscience === 'not-installed:downloadable') return
+    await sleep(250)
   }
+  throw new Error(`Unexpected initial downloadable state: ${JSON.stringify(lastState)}`)
 }
 
 async function installFromCard(
@@ -1775,6 +1865,64 @@ function canListen(port: number): Promise<boolean> {
     })
     server.listen(port, '127.0.0.1')
   })
+}
+
+async function startStaticFileServer(root: string): Promise<{ server: Server; baseUrl: string }> {
+  mkdirSync(root, { recursive: true })
+  const resolvedRoot = path.resolve(root)
+  const server = createServer((req, res) => {
+    const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const relativePath = decodeURIComponent(requestUrl.pathname.replace(/^\/+/, ''))
+    const filePath = path.resolve(resolvedRoot, relativePath)
+    if (!isPathInside(filePath, resolvedRoot)) {
+      sendHttpStatus(res, 403, 'forbidden')
+      return
+    }
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      sendHttpStatus(res, 404, 'not found')
+      return
+    }
+
+    const stats = statSync(filePath)
+    res.statusCode = 200
+    res.setHeader('content-length', String(stats.size))
+    res.setHeader('content-type', contentTypeForPath(filePath))
+    createReadStream(filePath).pipe(res)
+  })
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(0, '127.0.0.1', () => resolveListen())
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('static file server did not bind to a TCP port')
+  return {
+    server,
+    baseUrl: `http://127.0.0.1:${address.port}`,
+  }
+}
+
+function sendHttpStatus(res: ServerResponse, status: number, body: string): void {
+  res.statusCode = status
+  res.setHeader('content-type', 'text/plain; charset=utf-8')
+  res.end(body)
+}
+
+function contentTypeForPath(filePath: string): string {
+  if (filePath.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (filePath.endsWith('.sig')) return 'text/plain; charset=utf-8'
+  if (filePath.endsWith('.zip')) return 'application/zip'
+  return 'application/octet-stream'
+}
+
+function isPathInside(filePath: string, root: string): boolean {
+  const relativePath = path.relative(root, filePath)
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+}
+
+async function closeServer(server?: Server): Promise<void> {
+  if (!server || !server.listening) return
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
 }
 
 async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
