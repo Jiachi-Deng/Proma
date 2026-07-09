@@ -424,6 +424,14 @@ function isNodeBinaryName(value: string): boolean {
 }
 
 function resolveSmokeLabel(): string {
+  if (
+    useRealOpenDesignPackage &&
+    useOpenDesignLinkRuntimeNodeModules &&
+    useRealOpenSciencePackage &&
+    useOpenScienceRuntimeResourcePack
+  ) {
+    return 'smoke:host-apps-package-start:combined:offline-resource-packs'
+  }
   if (useRealOpenDesignPackage && useRealOpenSciencePackage) return 'smoke:host-apps-package-start:combined'
   if (useRealOpenDesignPackage && useOpenDesignLinkRuntimeNodeModules) return 'smoke:host-apps-package-start:open-design:offline-runtime-pack'
   if (useRealOpenDesignPackage && useOpenDesignRuntimeResourcePack) return 'smoke:host-apps-package-start:open-design:runtime-resource-pack'
