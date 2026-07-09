@@ -146,6 +146,7 @@ describe('Host app release assembler', () => {
           modelsDevSnapshot?: {
             risk: string
             generatedFileSha256?: string
+            pinnedGeneratedFileSha256?: string
             sourceOverrideSha256?: string
           }
         }>

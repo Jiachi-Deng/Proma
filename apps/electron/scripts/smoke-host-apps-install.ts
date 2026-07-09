@@ -449,11 +449,43 @@ function resolveOpenScienceSourceRoot(): string {
 }
 
 function resolveReleaseBuildInputs(): Record<string, string> {
+  const explicitModelsDevApiSha256 = process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256?.trim()
+  const modelsDevApiJsonSha256 = explicitModelsDevApiSha256 ? undefined : resolveOpenScienceModelsDevApiJsonSha256()
+  const generatedModelsSnapshotSha256 = resolveOpenScienceModelsSnapshotSha256()
   return {
-    ...(process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256
-      ? { 'openscience.modelsDevApiSha256': process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256 }
+    ...(explicitModelsDevApiSha256
+      ? { 'openscience.modelsDevApiSha256': explicitModelsDevApiSha256 }
+      : {}),
+    ...(modelsDevApiJsonSha256
+      ? { 'openscience.modelsDevApiSha256': modelsDevApiJsonSha256 }
+      : {}),
+    ...(!explicitModelsDevApiSha256 && !modelsDevApiJsonSha256 && generatedModelsSnapshotSha256
+      ? { 'openscience.modelsSnapshotSha256': generatedModelsSnapshotSha256 }
       : {}),
   }
+}
+
+function resolveOpenScienceModelsDevApiJsonSha256(): string | undefined {
+  const modelsDevApiJsonPath = resolveOpenScienceModelsDevApiJsonPath()
+  if (!modelsDevApiJsonPath) return undefined
+  return sha256File(modelsDevApiJsonPath)
+}
+
+function resolveOpenScienceModelsDevApiJsonPath(): string | undefined {
+  const override = process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_JSON?.trim()
+  const candidates = [
+    ...(override ? [override] : []),
+    path.join(resolveOpenScienceSourceRoot(), 'backend', 'cli', 'test', 'tool', 'fixtures', 'models-api.json'),
+  ]
+  return candidates
+    .map((candidate) => path.resolve(candidate))
+    .find((candidate) => existsSync(candidate) && statSync(candidate).isFile())
+}
+
+function resolveOpenScienceModelsSnapshotSha256(): string | undefined {
+  const snapshotPath = path.join(resolveOpenScienceSourceRoot(), 'backend', 'cli', 'src', 'provider', 'models-snapshot.ts')
+  if (!existsSync(snapshotPath) || !statSync(snapshotPath).isFile()) return undefined
+  return sha256File(snapshotPath)
 }
 
 function formatOpenSciencePackageMode(): string {

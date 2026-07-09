@@ -117,6 +117,7 @@ export interface HostAppReleaseModelsDevSnapshot {
   risk: 'network-fetch-if-no-override'
   generatedFilePath?: string
   generatedFileSha256?: string
+  pinnedGeneratedFileSha256?: string
   sourceOverrideSha256?: string
 }
 
@@ -275,8 +276,8 @@ function createReleaseProvenance(options: {
     }
   })
 
-  if (sources.some((source) => source.id === 'openscience') && !options.buildInputs['openscience.modelsDevApiSha256']) {
-    warnings.push('openscience.modelsDevApiSha256 build input not provided; compiled release may depend on an unpinned models.dev snapshot')
+  if (sources.some((source) => source.id === 'openscience') && !hasPinnedOpenScienceModelsInput(options.buildInputs)) {
+    warnings.push('OpenScience models snapshot build input not provided; compiled release may depend on an unpinned models.dev snapshot')
   }
 
   const promaRoot = sourceRoots.proma ?? repoRoot
@@ -416,10 +417,17 @@ function readOpenScienceModelsDevSnapshot(
           generatedFileSha256: sha256File(generatedFilePath),
         }
       : {}),
+    ...(buildInputs['openscience.modelsSnapshotSha256']
+      ? { pinnedGeneratedFileSha256: buildInputs['openscience.modelsSnapshotSha256'] }
+      : {}),
     ...(buildInputs['openscience.modelsDevApiSha256']
       ? { sourceOverrideSha256: buildInputs['openscience.modelsDevApiSha256'] }
       : {}),
   }
+}
+
+function hasPinnedOpenScienceModelsInput(buildInputs: Record<string, string>): boolean {
+  return Boolean(buildInputs['openscience.modelsDevApiSha256'] || buildInputs['openscience.modelsSnapshotSha256'])
 }
 
 function readPackageProvenanceFromArchive(
