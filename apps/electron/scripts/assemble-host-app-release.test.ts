@@ -258,6 +258,41 @@ describe('Host app release assembler', () => {
     expect(releaseManifest.provenance.sources[1]?.packageProvenance).toEqual(openSciencePackageProvenance)
   })
 
+  test('Given a build input file When CLI runs Then it writes its sha256 to release provenance', async () => {
+    const root = makeTempDir('proma-host-app-release-build-input-file-')
+    const releaseDir = path.join(root, 'release')
+    const buildInputFile = writeBinary(path.join(root, 'inputs', 'models-dev-api.json'), '{"models":[]}\n')
+    const archive = writeModulePackageArchive(path.join(root, 'open-design.zip'), 'open-design', {
+      schemaVersion: 'simulator-host-app-package-provenance-v0',
+      source: { id: 'open-design' },
+      warnings: [],
+    })
+    const catalog = writeCatalog(path.join(root, 'host-app-catalog.open-design.json'), {
+      id: 'open-design',
+      downloadUrl: pathToFileURL(archive).href,
+      sha256: sha256File(archive),
+      sizeBytes: statSync(archive).size,
+    })
+
+    const result = await runCli([
+      '--catalog',
+      catalog,
+      '--out-dir',
+      releaseDir,
+      '--build-input-file',
+      `openscience.modelsDevApiSha256=${buildInputFile}`,
+      '--json',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    const releaseManifest = JSON.parse(readFileSync(path.join(releaseDir, 'host-app-release-manifest.json'), 'utf-8')) as {
+      provenance: {
+        buildInputs: Record<string, string>
+      }
+    }
+    expect(releaseManifest.provenance.buildInputs['openscience.modelsDevApiSha256']).toBe(sha256File(buildInputFile))
+  })
+
   test('Given catalog artifact sha mismatch When CLI runs Then it fails before writing a release catalog', async () => {
     const root = makeTempDir('proma-host-app-release-mismatch-')
     const releaseDir = path.join(root, 'release')

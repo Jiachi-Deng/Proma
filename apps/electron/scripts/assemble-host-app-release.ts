@@ -793,6 +793,15 @@ function parseArgs(args: string[]): CliOptions {
       assignBuildInput(buildInputs, readEqualsArgValue(arg, '--build-input='))
       continue
     }
+    if (arg === '--build-input-file') {
+      assignBuildInputFile(buildInputs, readArgValue(args, index, '--build-input-file'))
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--build-input-file=')) {
+      assignBuildInputFile(buildInputs, readEqualsArgValue(arg, '--build-input-file='))
+      continue
+    }
     if (arg === '--json') {
       json = true
       continue
@@ -821,8 +830,22 @@ function assignSourceRoot(
 
 function assignBuildInput(buildInputs: Record<string, string>, value: string): void {
   const [key, inputValue] = splitKeyValue(value, '--build-input')
-  if (!/^[a-zA-Z0-9._:-]+$/.test(key)) throw new Error(`invalid --build-input key: ${key}`)
+  assertBuildInputKey(key, '--build-input')
   buildInputs[key] = inputValue
+}
+
+function assignBuildInputFile(buildInputs: Record<string, string>, value: string): void {
+  const [key, inputPath] = splitKeyValue(value, '--build-input-file')
+  assertBuildInputKey(key, '--build-input-file')
+  const filePath = path.resolve(inputPath)
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+    throw new Error(`--build-input-file path is not a file: ${inputPath}`)
+  }
+  buildInputs[key] = sha256File(filePath)
+}
+
+function assertBuildInputKey(key: string, flag: string): void {
+  if (!/^[a-zA-Z0-9._:-]+$/.test(key)) throw new Error(`invalid ${flag} key: ${key}`)
 }
 
 function splitKeyValue(value: string, flag: string): [string, string] {
@@ -858,7 +881,7 @@ function printHelpAndExit(): never {
     'Assembles module package catalogs into one release directory.',
     '',
     'Usage:',
-    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--base-url <url>] [--platform-arch <platform-arch>] [--source-root <id=path>] [--build-input <key=value>] [--json]',
+    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--base-url <url>] [--platform-arch <platform-arch>] [--source-root <id=path>] [--build-input <key=value>] [--build-input-file <key=path>] [--json]',
   ].join('\n'))
   process.exit(0)
 }
