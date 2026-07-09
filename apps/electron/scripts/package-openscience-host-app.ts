@@ -643,7 +643,13 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   }
   if (nodeModulesBundlePlan?.mode === 'runtime-closure') {
     for (const packageDirectory of nodeModulesBundlePlan.packageDirectories) {
-      fileCount += addDirectoryWithSymlinkManifest(zip, options.openScienceRoot, packageDirectory, packageSymlinks)
+      fileCount += addDirectoryWithSymlinkManifest(
+        zip,
+        options.openScienceRoot,
+        packageDirectory,
+        packageSymlinks,
+        shouldExcludeRuntimeNodeModulesEntry,
+      )
     }
     zip.addFile(`openscience/${PACKAGE_SYMLINKS_MANIFEST}`, createPackageSymlinksManifestBuffer(packageSymlinks))
     fileCount += 1
@@ -1407,6 +1413,48 @@ function collectDirectoryInputStatsWithExclusions(
   return { fileCount, uncompressedBytes }
 }
 
+function collectDirectoryInputStatsWithPathExclusions(
+  root: string,
+  relativeDirectory: string,
+  shouldExcludeEntry: (relativePath: string, entryName: string) => boolean,
+  includeSymlinkTargetFiles: boolean,
+): { fileCount: number; uncompressedBytes: number } {
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  if (!existsSync(absoluteDirectory)) return { fileCount: 0, uncompressedBytes: 0 }
+  if (!lstatSync(absoluteDirectory).isDirectory()) return { fileCount: 0, uncompressedBytes: 0 }
+
+  let fileCount = 0
+  let uncompressedBytes = 0
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name)
+    if (shouldExcludeEntry(relativePath, entry.name)) continue
+
+    if (entry.isSymbolicLink()) {
+      if (!includeSymlinkTargetFiles) continue
+      const stats = statRequiredFileSymlink(root, relativePath)
+      fileCount += 1
+      uncompressedBytes += stats.size
+      continue
+    }
+    if (entry.isDirectory()) {
+      const stats = collectDirectoryInputStatsWithPathExclusions(
+        root,
+        relativePath,
+        shouldExcludeEntry,
+        includeSymlinkTargetFiles,
+      )
+      fileCount += stats.fileCount
+      uncompressedBytes += stats.uncompressedBytes
+      continue
+    }
+    if (!entry.isFile()) continue
+
+    fileCount += 1
+    uncompressedBytes += lstatSync(path.join(root, relativePath)).size
+  }
+  return { fileCount, uncompressedBytes }
+}
+
 function pushPackageSizeInput(inputs: PackageSizeInput[], input: PackageSizeInput): void {
   if (input.fileCount === 0 && input.uncompressedBytes === 0) return
   inputs.push(input)
@@ -1670,10 +1718,10 @@ function collectRuntimeNodeModulesPackageStats(
   let fileCount = 0
   let uncompressedBytes = 0
   for (const packageDirectory of packageDirectories) {
-    const stats = collectDirectoryInputStatsWithExclusions(
+    const stats = collectDirectoryInputStatsWithPathExclusions(
       openScienceRoot,
       packageDirectory,
-      shouldExcludeBundledNodeModulesEntry,
+      shouldExcludeRuntimeNodeModulesEntry,
       false,
     )
     fileCount += stats.fileCount
@@ -1777,11 +1825,12 @@ function addDirectoryWithSymlinkManifest(
   root: string,
   relativeDirectory: string,
   symlinks: PackageSymlinkRecord[],
+  shouldExcludeEntry: (relativePath: string, entryName: string) => boolean = shouldExcludeBundledNodeModulesPathEntry,
 ): number {
   const absoluteDirectory = path.join(root, relativeDirectory)
   if (!existsSync(absoluteDirectory)) return 0
   if (!lstatSync(absoluteDirectory).isDirectory()) return 0
-  return addDirectoryEntriesWithSymlinkManifest(zip, root, relativeDirectory, symlinks)
+  return addDirectoryEntriesWithSymlinkManifest(zip, root, relativeDirectory, symlinks, shouldExcludeEntry)
 }
 
 function addDirectoryEntriesWithSymlinkManifest(
@@ -1789,12 +1838,13 @@ function addDirectoryEntriesWithSymlinkManifest(
   root: string,
   relativeDirectory: string,
   symlinks: PackageSymlinkRecord[],
+  shouldExcludeEntry: (relativePath: string, entryName: string) => boolean,
 ): number {
   let fileCount = 0
   const absoluteDirectory = path.join(root, relativeDirectory)
   for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
     const relativePath = path.join(relativeDirectory, entry.name)
-    if (shouldExcludeBundledNodeModulesEntry(entry.name)) continue
+    if (shouldExcludeEntry(relativePath, entry.name)) continue
 
     if (entry.isSymbolicLink()) {
       symlinks.push({
@@ -1804,7 +1854,7 @@ function addDirectoryEntriesWithSymlinkManifest(
       continue
     }
     if (entry.isDirectory()) {
-      fileCount += addDirectoryEntriesWithSymlinkManifest(zip, root, relativePath, symlinks)
+      fileCount += addDirectoryEntriesWithSymlinkManifest(zip, root, relativePath, symlinks, shouldExcludeEntry)
       continue
     }
     if (!entry.isFile()) continue
@@ -1845,7 +1895,7 @@ function addDirectoryEntriesToResourcePackZipWithSymlinkManifest(
   const absoluteDirectory = path.join(root, relativeDirectory)
   for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
     const relativePath = path.join(relativeDirectory, entry.name)
-    if (shouldExcludeBundledNodeModulesEntry(entry.name)) continue
+    if (shouldExcludeRuntimeNodeModulesEntry(relativePath, entry.name)) continue
 
     if (entry.isSymbolicLink()) {
       symlinks.push({
@@ -1931,6 +1981,36 @@ function shouldExcludeBundledNodeModulesEntry(entryName: string): boolean {
     entryName === 'coverage' ||
     entryName === 'playwright-report' ||
     entryName === 'test-results'
+}
+
+function shouldExcludeBundledNodeModulesPathEntry(_relativePath: string, entryName: string): boolean {
+  return shouldExcludeBundledNodeModulesEntry(entryName)
+}
+
+function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: string): boolean {
+  const normalized = normalizePath(relativePath)
+  return normalized.endsWith('.map') ||
+    normalized.endsWith('.d.ts') ||
+    normalized.endsWith('.d.mts') ||
+    normalized.endsWith('.d.cts') ||
+    (isMarkdownDocument(normalized) && !isLegalDocumentName(entryName)) ||
+    shouldExcludeBundledNodeModulesEntry(entryName)
+}
+
+function isMarkdownDocument(normalizedPath: string): boolean {
+  return normalizedPath.endsWith('.md') ||
+    normalizedPath.endsWith('.markdown') ||
+    normalizedPath.endsWith('.mdx')
+}
+
+function isLegalDocumentName(entryName: string): boolean {
+  const normalizedName = entryName.toLowerCase()
+  return normalizedName === 'license' ||
+    normalizedName.startsWith('license.') ||
+    normalizedName === 'licence' ||
+    normalizedName.startsWith('licence.') ||
+    normalizedName === 'notice' ||
+    normalizedName.startsWith('notice.')
 }
 
 function toZipPath(relativePath: string): string {
