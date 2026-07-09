@@ -30,6 +30,7 @@ if (!process.env.CLAUDE_CONFIG_DIR) {
   process.env.CLAUDE_CONFIG_DIR = getSdkConfigDir()
 }
 import type {
+  AgentRuntimeBinding,
   AgentSessionMeta,
   AgentMessage,
   SDKMessage,
@@ -38,7 +39,7 @@ import type {
   AgentSessionReferenceSearchInput,
   AgentSessionReferenceSearchResult,
 } from '@proma/shared'
-import { migratePermissionMode } from '@proma/shared'
+import { createDefaultClaudeRuntimeBinding, isAgentRuntimeBinding, migratePermissionMode } from '@proma/shared'
 import { getConversationMessages } from './conversation-manager'
 // 旧格式 → SDKMessage 的转换逻辑下沉到 @proma/session-core 作为唯一真源，避免主进程与渲染层各存一份。
 import { convertLegacyMessage } from '@proma/session-core'
@@ -58,6 +59,17 @@ interface AgentSessionsIndex {
 
 /** 当前索引版本 */
 const INDEX_VERSION = 1
+
+const IMMUTABLE_RUNTIME_BINDING_FIELDS = [
+  'schemaVersion',
+  'kind',
+  'profileId',
+  'adapterVersion',
+  'capabilitySetVersion',
+  'boundAt',
+  'binaryVersion',
+  'protocolVersion',
+] as const satisfies readonly (keyof AgentRuntimeBinding)[]
 
 interface JsonlParseError {
   lineNumber: number
@@ -156,6 +168,121 @@ function writeIndex(index: AgentSessionsIndex): void {
     console.error('[Agent 会话] 写入索引文件失败:', error)
     throw new Error('写入 Agent 会话索引失败')
   }
+}
+
+function immutableRuntimeBindingFieldsEqual(
+  left: AgentRuntimeBinding,
+  right: AgentRuntimeBinding,
+): boolean {
+  return IMMUTABLE_RUNTIME_BINDING_FIELDS.every((field) => left[field] === right[field])
+}
+
+function assertRuntimeBindingCanBeSet(
+  sessionId: string,
+  existing: AgentRuntimeBinding | undefined,
+  requested: unknown,
+): AgentRuntimeBinding {
+  if (existing !== undefined && !isAgentRuntimeBinding(existing)) {
+    throw new Error(`Agent 会话已持久化的 runtime binding 无效: ${sessionId}`)
+  }
+  if (!isAgentRuntimeBinding(requested)) {
+    throw new Error(`Agent 会话 runtime binding 无效: ${sessionId}`)
+  }
+
+  if (existing === undefined) return requested
+  if (!immutableRuntimeBindingFieldsEqual(existing, requested)) {
+    throw new Error(`Agent 会话 runtime binding 已锁定，不能更改: ${sessionId}`)
+  }
+  if (existing.providerSessionId === requested.providerSessionId) return existing
+  if (existing.providerSessionId === undefined && requested.providerSessionId !== undefined) {
+    return requested
+  }
+
+  throw new Error(`Agent 会话 runtime binding providerSessionId 已锁定，不能更改: ${sessionId}`)
+}
+
+/**
+ * 解析会话的有效 runtime binding。
+ *
+ * 旧会话只在内存中补全默认 Claude binding，不触发索引迁移或写盘。
+ */
+export function resolveAgentSessionRuntimeBinding(meta: AgentSessionMeta): AgentRuntimeBinding {
+  if (meta.runtimeBinding !== undefined) {
+    if (!isAgentRuntimeBinding(meta.runtimeBinding)) {
+      throw new Error(`Agent 会话已持久化的 runtime binding 无效: ${meta.id}`)
+    }
+    return meta.runtimeBinding
+  }
+
+  return createDefaultClaudeRuntimeBinding({
+    boundAt: meta.createdAt,
+    ...(meta.sdkSessionId ? { providerSessionId: meta.sdkSessionId } : {}),
+  })
+}
+
+/**
+ * 首次绑定会话 runtime，并通过同步 read-modify-write 保证主进程内无交错写入。
+ * 已存在 binding 仅允许 providerSessionId 首次附着；相同值幂等返回。
+ */
+export function bindAgentSessionRuntimeBinding(
+  id: string,
+  binding: AgentRuntimeBinding,
+): AgentRuntimeBinding {
+  const index = readIndex()
+  const idx = index.sessions.findIndex((session) => session.id === id)
+  if (idx === -1) {
+    throw new Error(`Agent 会话不存在: ${id}`)
+  }
+
+  const existing = index.sessions[idx]!
+  const resolvedBinding = assertRuntimeBindingCanBeSet(id, existing.runtimeBinding, binding)
+  if (existing.runtimeBinding === resolvedBinding) return resolvedBinding
+
+  index.sessions[idx] = {
+    ...existing,
+    runtimeBinding: resolvedBinding,
+    updatedAt: Date.now(),
+  }
+  writeIndex(index)
+  return resolvedBinding
+}
+
+/**
+ * 为已绑定 runtime 一次性附着 provider session ID。
+ *
+ * providerSessionId 从未设置时可写入一次；相同值幂等，清空或替换均被拒绝。
+ */
+export function attachAgentSessionProviderSessionId(
+  id: string,
+  providerSessionId: string,
+): AgentRuntimeBinding {
+  const index = readIndex()
+  const idx = index.sessions.findIndex((session) => session.id === id)
+  if (idx === -1) {
+    throw new Error(`Agent 会话不存在: ${id}`)
+  }
+
+  const existing = index.sessions[idx]!
+  if (existing.runtimeBinding === undefined) {
+    throw new Error(`Agent 会话尚未绑定 runtime: ${id}`)
+  }
+  if (!isAgentRuntimeBinding(existing.runtimeBinding)) {
+    throw new Error(`Agent 会话已持久化的 runtime binding 无效: ${id}`)
+  }
+
+  const resolvedBinding = assertRuntimeBindingCanBeSet(id, existing.runtimeBinding, {
+    ...existing.runtimeBinding,
+    providerSessionId,
+  })
+  if (resolvedBinding === existing.runtimeBinding) return resolvedBinding
+
+  index.sessions[idx] = {
+    ...existing,
+    runtimeBinding: resolvedBinding,
+    updatedAt: Date.now(),
+  }
+  writeIndex(index)
+  return resolvedBinding
 }
 
 /**
@@ -395,7 +522,7 @@ export function getAgentSessionSDKMessages(id: string): SDKMessage[] {
  */
 export function updateAgentSessionMeta(
   id: string,
-  updates: Partial<Pick<AgentSessionMeta, 'title' | 'channelId' | 'modelId' | 'sdkSessionId' | 'workspaceId' | 'pinned' | 'archived' | 'attachedDirectories' | 'attachedFiles' | 'forkSourceDir' | 'forkSourceSdkSessionId' | 'resumeAtMessageUuid' | 'stoppedByUser' | 'permissionMode' | 'completedButUnconfirmed' | 'sourceAutomationId' | 'automationGraduated' | 'parentSessionId' | 'rootSessionId' | 'sourceDelegationId' | 'delegationRole' | 'delegationStatus' | 'delegationDepth' | 'delegationGoal'>>,
+  updates: Partial<Pick<AgentSessionMeta, 'title' | 'channelId' | 'modelId' | 'sdkSessionId' | 'runtimeBinding' | 'workspaceId' | 'pinned' | 'archived' | 'attachedDirectories' | 'attachedFiles' | 'forkSourceDir' | 'forkSourceSdkSessionId' | 'resumeAtMessageUuid' | 'stoppedByUser' | 'permissionMode' | 'completedButUnconfirmed' | 'sourceAutomationId' | 'automationGraduated' | 'parentSessionId' | 'rootSessionId' | 'sourceDelegationId' | 'delegationRole' | 'delegationStatus' | 'delegationDepth' | 'delegationGoal'>>,
 ): AgentSessionMeta {
   const index = readIndex()
   const idx = index.sessions.findIndex((s) => s.id === id)
@@ -405,12 +532,18 @@ export function updateAgentSessionMeta(
   }
 
   const existing = index.sessions[idx]!
+  const normalizedUpdates = 'runtimeBinding' in updates
+    ? {
+        ...updates,
+        runtimeBinding: assertRuntimeBindingCanBeSet(id, existing.runtimeBinding, updates.runtimeBinding),
+      }
+    : updates
   // 非手动归档操作时，若会话已归档则自动恢复为活跃（仅更新 stoppedByUser 不触发解归档）
-  const isStoppedByUserOnly = Object.keys(updates).every((k) => k === 'stoppedByUser')
-  const autoUnarchive = existing.archived && !('archived' in updates) && !isStoppedByUserOnly
+  const isStoppedByUserOnly = Object.keys(normalizedUpdates).every((k) => k === 'stoppedByUser')
+  const autoUnarchive = existing.archived && !('archived' in normalizedUpdates) && !isStoppedByUserOnly
   const updated: AgentSessionMeta = {
     ...existing,
-    ...updates,
+    ...normalizedUpdates,
     ...(autoUnarchive ? { archived: false } : {}),
     updatedAt: Date.now(),
   }

@@ -4,6 +4,8 @@
  * 包含 Agent SDK 集成所需的事件类型、会话管理、消息持久化和 IPC 通道常量。
  */
 
+import type { AgentRuntimeBinding } from './agent-runtime'
+
 // ===== Agent 工作区 =====
 
 /** Agent 工作区 */
@@ -567,6 +569,8 @@ export interface AgentSessionMeta {
   modelId?: string
   /** SDK 内部会话 ID（用于 resume 衔接上下文） */
   sdkSessionId?: string
+  /** 首次选择后不可变的 Agent runtime 绑定；旧会话省略时按 Claude 解析 */
+  runtimeBinding?: AgentRuntimeBinding
   /** 所属工作区 ID */
   workspaceId?: string
   /** 是否置顶 */
