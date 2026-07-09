@@ -45,6 +45,7 @@ type PackageInputCategory =
   | 'materialized-workspace-package'
   | 'bundled-node-modules'
   | 'bundled-runtime-node-modules'
+  | 'resource-pack'
   | 'generated-metadata'
 
 interface RuntimeNodeModulesResourcePackResult {
@@ -65,6 +66,7 @@ interface PackageSizeInput {
   relativePath: string
   fileCount: number
   uncompressedBytes: number
+  archiveSizeBytes?: number
 }
 
 interface PackageInputStats {
@@ -108,14 +110,27 @@ interface OpenSciencePackageSizeReport {
     sizeBytes: number
     compressionRatio: number
   }
+  resourcePacks: Array<{
+    id: string
+    name: string
+    path?: string
+    sizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    compressionRatio: number
+  }>
   totals: {
     sourceFileCount: number
     sourceUncompressedBytes: number
     generatedFileCount: number
     generatedUncompressedBytes: number
+    resourcePackFileCount: number
+    resourcePackUncompressedBytes: number
+    resourcePackArchiveSizeBytes: number
     fileCount: number
     uncompressedBytes: number
     archiveSizeBytes?: number
+    totalDownloadSizeBytes?: number
     compressionRatio?: number
   }
   inputs: PackageSizeInput[]
@@ -815,6 +830,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     generatedMetadata,
     archivePath,
     archiveSizeBytes: sizeBytes,
+    runtimeNodeModulesResourcePack,
   })
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
@@ -1726,6 +1742,7 @@ function createPackageSizeReport(options: {
   generatedMetadata: readonly GeneratedPackageMetadata[]
   archivePath?: string
   archiveSizeBytes?: number
+  runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult
 }): OpenSciencePackageSizeReport {
   const generatedUncompressedBytes = options.generatedMetadata.reduce((total, item) => total + item.bytes, 0)
   const generatedInputs = options.generatedMetadata.map((item): PackageSizeInput => ({
@@ -1734,20 +1751,52 @@ function createPackageSizeReport(options: {
     fileCount: 1,
     uncompressedBytes: item.bytes,
   }))
-  const inputs = [...options.inputStats.inputs, ...generatedInputs]
+  const resourcePacks = options.runtimeNodeModulesResourcePack
+    ? [
+        {
+          id: options.runtimeNodeModulesResourcePack.id,
+          name: options.runtimeNodeModulesResourcePack.name,
+          path: options.runtimeNodeModulesResourcePack.archivePath,
+          sizeBytes: options.runtimeNodeModulesResourcePack.sizeBytes,
+          fileCount: options.runtimeNodeModulesResourcePack.fileCount,
+          uncompressedBytes: options.runtimeNodeModulesResourcePack.uncompressedBytes,
+          compressionRatio: options.runtimeNodeModulesResourcePack.uncompressedBytes > 0
+            ? roundRatio(options.runtimeNodeModulesResourcePack.sizeBytes / options.runtimeNodeModulesResourcePack.uncompressedBytes)
+            : 0,
+        },
+      ]
+    : []
+  const resourcePackInputs = resourcePacks.map((resourcePack): PackageSizeInput => ({
+    category: 'resource-pack',
+    relativePath: resourcePack.id,
+    fileCount: resourcePack.fileCount,
+    uncompressedBytes: resourcePack.uncompressedBytes,
+    archiveSizeBytes: resourcePack.sizeBytes,
+  }))
+  const inputs = [...options.inputStats.inputs, ...generatedInputs, ...resourcePackInputs]
   const sourceFileCount = options.inputStats.fileCount
   const sourceUncompressedBytes = options.inputStats.uncompressedBytes
   const generatedFileCount = generatedInputs.length
-  const fileCount = sourceFileCount + generatedFileCount
-  const uncompressedBytes = sourceUncompressedBytes + generatedUncompressedBytes
-  const compressionRatio = options.archiveSizeBytes && uncompressedBytes > 0
-    ? roundRatio(options.archiveSizeBytes / uncompressedBytes)
+  const resourcePackFileCount = resourcePacks.reduce((total, item) => total + item.fileCount, 0)
+  const resourcePackUncompressedBytes = resourcePacks.reduce((total, item) => total + item.uncompressedBytes, 0)
+  const resourcePackArchiveSizeBytes = resourcePacks.reduce((total, item) => total + item.sizeBytes, 0)
+  const packageUncompressedBytes = sourceUncompressedBytes + generatedUncompressedBytes
+  const fileCount = sourceFileCount + generatedFileCount + resourcePackFileCount
+  const uncompressedBytes = packageUncompressedBytes + resourcePackUncompressedBytes
+  const archiveCompressionRatio = options.archiveSizeBytes && packageUncompressedBytes > 0
+    ? roundRatio(options.archiveSizeBytes / packageUncompressedBytes)
+    : undefined
+  const totalDownloadSizeBytes = options.archiveSizeBytes !== undefined || resourcePackArchiveSizeBytes > 0
+    ? (options.archiveSizeBytes ?? 0) + resourcePackArchiveSizeBytes
+    : undefined
+  const totalCompressionRatio = totalDownloadSizeBytes !== undefined && uncompressedBytes > 0
+    ? roundRatio(totalDownloadSizeBytes / uncompressedBytes)
     : undefined
   const archive = options.archiveSizeBytes
     ? {
       ...(options.archivePath ? { path: options.archivePath } : {}),
       sizeBytes: options.archiveSizeBytes,
-      compressionRatio: compressionRatio ?? 0,
+      compressionRatio: archiveCompressionRatio ?? 0,
     }
     : undefined
 
@@ -1758,15 +1807,20 @@ function createPackageSizeReport(options: {
     nodeModulesBundled: options.runtimeManifest.dependencyMaterialization.nodeModulesBundled,
     generatedAt: new Date().toISOString(),
     ...(archive ? { archive } : {}),
+    resourcePacks,
     totals: {
       sourceFileCount,
       sourceUncompressedBytes,
       generatedFileCount,
       generatedUncompressedBytes,
+      resourcePackFileCount,
+      resourcePackUncompressedBytes,
+      resourcePackArchiveSizeBytes,
       fileCount,
       uncompressedBytes,
       ...(options.archiveSizeBytes ? { archiveSizeBytes: options.archiveSizeBytes } : {}),
-      ...(compressionRatio !== undefined ? { compressionRatio } : {}),
+      ...(totalDownloadSizeBytes !== undefined ? { totalDownloadSizeBytes } : {}),
+      ...(totalCompressionRatio !== undefined ? { compressionRatio: totalCompressionRatio } : {}),
     },
     inputs: inputs.sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
     largestInputs: [...inputs]

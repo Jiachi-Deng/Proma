@@ -100,14 +100,27 @@ type PackageSizeReport = {
     sizeBytes: number
     compressionRatio: number
   }
+  resourcePacks: Array<{
+    id: string
+    name: string
+    path?: string
+    sizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    compressionRatio: number
+  }>
   totals: {
     sourceFileCount: number
     sourceUncompressedBytes: number
     generatedFileCount: number
     generatedUncompressedBytes: number
+    resourcePackFileCount: number
+    resourcePackUncompressedBytes: number
+    resourcePackArchiveSizeBytes: number
     fileCount: number
     uncompressedBytes: number
     archiveSizeBytes?: number
+    totalDownloadSizeBytes?: number
     compressionRatio?: number
   }
   inputs: Array<{
@@ -115,12 +128,14 @@ type PackageSizeReport = {
     relativePath: string
     fileCount: number
     uncompressedBytes: number
+    archiveSizeBytes?: number
   }>
   largestInputs: Array<{
     category: string
     relativePath: string
     fileCount: number
     uncompressedBytes: number
+    archiveSizeBytes?: number
   }>
   sizeBudgetWarnings: Array<{
     id: string
@@ -1021,7 +1036,21 @@ describe('OpenScience host app package builder', () => {
       dependencyMode: 'resource-pack-runtime-node-modules',
       nodeModulesBundled: true,
     })
+    expect(packageSizeReport.resourcePacks).toHaveLength(1)
+    expect(packageSizeReport.resourcePacks[0]).toMatchObject({
+      id: 'openscience-runtime-node-modules',
+      path: resourcePackPath,
+      sizeBytes: readFileSync(resourcePackPath).byteLength,
+    })
+    expect(packageSizeReport.totals.resourcePackArchiveSizeBytes).toBe(readFileSync(resourcePackPath).byteLength)
+    expect(packageSizeReport.totals.totalDownloadSizeBytes)
+      .toBe((packageSizeReport.totals.archiveSizeBytes ?? 0) + readFileSync(resourcePackPath).byteLength)
     expect(packageSizeReport.inputs.find((input) => input.relativePath === 'node_modules/.bun runtime closure')).toBeUndefined()
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'resource-pack',
+      relativePath: 'openscience-runtime-node-modules',
+      archiveSizeBytes: readFileSync(resourcePackPath).byteLength,
+    }))
     expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
       category: 'generated-metadata',
       relativePath: 'SIMULATOR_PACKAGE_SYMLINKS.json',
