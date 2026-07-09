@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { HostAppErrorInfo, HostAppId, HostAppManifest } from '@proma/shared'
@@ -35,6 +36,14 @@ const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', '
 
 const SECRET_ENV_PATTERN = /TOKEN|KEY|SECRET|PASSWORD|AUTH|COOKIE|SESSION|CREDENTIAL|OPENAI|ANTHROPIC|CLAUDE|GITHUB/i
 
+export function resolveOpenDesignNamespace(hostStateDir: string): string {
+  const digest = createHash('sha256')
+    .update(path.resolve(hostStateDir))
+    .digest('hex')
+    .slice(0, 12)
+  return `simulator-open-design-${digest}`
+}
+
 export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOptions): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
 
@@ -71,7 +80,7 @@ export function buildHostAppEnv(manifest: HostAppManifest, options: HostAppEnvOp
   if (manifest.id === 'open-design') {
     env.OD_DATA_DIR = path.join(options.hostStateDir, 'open-design', 'data')
     if (manifest.adapter.profile === 'packaged-headless') {
-      env.OD_PACKAGED_NAMESPACE = 'simulator-open-design'
+      env.OD_PACKAGED_NAMESPACE = resolveOpenDesignNamespace(options.hostStateDir)
       if (options.workspaceRoot) env.OD_RESOURCE_ROOT = realpathIfExists(options.workspaceRoot)
     }
   }

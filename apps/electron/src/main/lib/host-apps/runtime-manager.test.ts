@@ -9,6 +9,7 @@ import AdmZip from 'adm-zip'
 import type { HostAppManifest } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 import { readResourcePackInstalledRecord } from './resource-pack-installer'
+import { buildHostAppEnv, resolveOpenDesignNamespace } from './security'
 
 let tempDir: string | null = null
 const testServers: Server[] = []
@@ -24,10 +25,12 @@ afterEach(async () => {
 })
 
 describe('HostAppRuntimeManager lifecycle', () => {
-  test('Given OpenDesign runtime path prefix When starting Then preflight and process spawn share it', async () => {
+  test('Given OpenDesign runtime inputs When starting Then PATH and namespace match the packaged environment', async () => {
     const root = makeTempRoot()
     const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
     const markerPath = path.join(root, 'corepack-path.txt')
+    const argsMarkerPath = path.join(root, 'corepack-args.txt')
+    const hostStateDir = path.join(root, '.state')
     mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
     mkdirSync(fakeBinDir, { recursive: true })
     writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
@@ -37,16 +40,26 @@ describe('HostAppRuntimeManager lifecycle', () => {
       [
         '#!/bin/sh',
         `printf '%s\\n' "$PATH" > ${shellQuote(markerPath)}`,
+        `printf '%s\\n' "$@" > ${shellQuote(argsMarkerPath)}`,
         "trap 'exit 0' TERM INT",
         'while true; do /bin/sleep 1; done',
       ].join('\n'),
     )
 
+    const sourceManifest = createOpenDesignRuntimeManifest()
+    const sourceManifestWithNamespace: HostAppManifest = {
+      ...sourceManifest,
+      adapter: {
+        ...sourceManifest.adapter,
+        args: ['pnpm', 'tools-dev', 'run', 'web', '--namespace', '${openDesignNamespace}'],
+      },
+    }
+
     const manager = new HostAppRuntimeManager({
       simulatorRoot: root,
-      hostStateDir: path.join(root, '.state'),
+      hostStateDir,
       allowedWorkspaceRoots: ['vendor'],
-      manifests: [createOpenDesignRuntimeManifest()],
+      manifests: [sourceManifestWithNamespace],
       runtimePathPrefixes: {
         'open-design': [fakeBinDir],
       },
@@ -55,7 +68,23 @@ describe('HostAppRuntimeManager lifecycle', () => {
     const start = await manager.start('open-design')
     expect(start.ok).toBe(true)
     await waitForFile(markerPath)
+    await waitForFile(argsMarkerPath)
     expect(readFileSync(markerPath, 'utf-8').trim().split(path.delimiter)[0]).toBe(fakeBinDir)
+    const sourceArgs = readFileSync(argsMarkerPath, 'utf-8').trim().split('\n')
+    const namespaceIndex = sourceArgs.indexOf('--namespace')
+    const sourceNamespace = sourceArgs[namespaceIndex + 1]
+    const packagedManifest: HostAppManifest = {
+      ...sourceManifestWithNamespace,
+      adapter: {
+        ...sourceManifestWithNamespace.adapter,
+        profile: 'packaged-headless',
+      },
+    }
+    const packagedEnv = buildHostAppEnv(packagedManifest, { hostStateDir })
+
+    expect(namespaceIndex).toBeGreaterThanOrEqual(0)
+    expect(sourceNamespace).toBe(resolveOpenDesignNamespace(hostStateDir))
+    expect(sourceNamespace).toBe(packagedEnv.OD_PACKAGED_NAMESPACE)
 
     const stop = await manager.stop('open-design')
     expect(stop.ok).toBe(true)

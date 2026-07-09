@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import path from 'node:path'
 import { DEFAULT_HOST_APP_MANIFESTS } from './manifests'
-import { buildHostAppEnv } from './security'
+import { buildHostAppEnv, resolveOpenDesignNamespace } from './security'
 
 const promaManifest = DEFAULT_HOST_APP_MANIFESTS.find((manifest) => manifest.id === 'proma')
 if (!promaManifest) throw new Error('Proma manifest is missing')
@@ -23,6 +23,36 @@ afterEach(() => {
   else process.env.PATH = originalPath
   if (originalHome === undefined) delete process.env.HOME
   else process.env.HOME = originalHome
+})
+
+describe('resolveOpenDesignNamespace', () => {
+  test('Given the same absolute host state root When resolving repeatedly Then returns a stable namespace', () => {
+    const absoluteRoot = path.resolve('fixtures', 'host-state')
+    const equivalentRoot = path.join(absoluteRoot, 'nested', '..')
+
+    expect(resolveOpenDesignNamespace(absoluteRoot)).toBe(resolveOpenDesignNamespace(absoluteRoot))
+    expect(resolveOpenDesignNamespace(equivalentRoot)).toBe(resolveOpenDesignNamespace(absoluteRoot))
+  })
+
+  test('Given different host state roots When resolving Then returns isolated namespaces', () => {
+    const firstRoot = path.resolve('fixtures', 'host-state-a')
+    const secondRoot = path.resolve('fixtures', 'host-state-b')
+
+    expect(resolveOpenDesignNamespace(firstRoot)).not.toBe(resolveOpenDesignNamespace(secondRoot))
+  })
+
+  test('Given a host state root with unsafe path characters When resolving Then returns a socket-safe namespace', () => {
+    const namespace = resolveOpenDesignNamespace(path.resolve('fixtures', 'Host State @ smoke'))
+
+    expect(namespace).toMatch(/^simulator-open-design-[a-f0-9]{12}$/)
+  })
+})
+
+describe('OpenDesign manifest namespace', () => {
+  test('Given source launch profiles When reading arguments Then defers namespace selection to runtime expansion', () => {
+    expect(openDesignManifest.adapter.args).toContain('${openDesignNamespace}')
+    expect(openDesignManifest.adapter.launchProfiles?.['source-dev']?.args).toContain('${openDesignNamespace}')
+  })
 })
 
 describe('buildHostAppEnv', () => {
@@ -117,7 +147,7 @@ describe('buildHostAppEnv', () => {
     const appStateDir = path.join(hostStateDir, 'open-design')
 
     expect(env.OD_DATA_DIR).toBe(path.join(appStateDir, 'data'))
-    expect(env.OD_PACKAGED_NAMESPACE).toBe('simulator-open-design')
+    expect(env.OD_PACKAGED_NAMESPACE).toBe(resolveOpenDesignNamespace(hostStateDir))
     expect(env.OD_RESOURCE_ROOT).toBe(workspaceRoot)
     expect(isPathInside(env.OD_DATA_DIR!, workspaceRoot)).toBe(false)
     expect(isPathInside(env.OD_DATA_DIR!, hostStateDir)).toBe(true)

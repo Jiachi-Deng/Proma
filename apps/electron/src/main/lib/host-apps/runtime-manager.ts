@@ -15,7 +15,13 @@ import type {
 import { listHostApps, resolveSimulatorRoot, type HostAppRegistryOptions } from './registry'
 import { checkHttpHealth } from './health'
 import { startHostAppProcess, type HostAppProcessHandle, type HostAppProcessSpec } from './process'
-import { assertLoopbackUrl, buildHostAppEnv, resolveHostAppLogPath, validateLoopbackUrl } from './security'
+import {
+  assertLoopbackUrl,
+  buildHostAppEnv,
+  resolveHostAppLogPath,
+  resolveOpenDesignNamespace,
+  validateLoopbackUrl,
+} from './security'
 import { getHostAppAdapter, type HostAppAdapter, type HostAppAdapterContext } from './adapters'
 import { checkHostAppRequirements } from './requirements'
 import {
@@ -57,6 +63,7 @@ export class HostAppRuntimeManager {
   private readonly installControllers = new Map<HostAppId, AbortController>()
   private readonly simulatorRoot: string
   private readonly hostStateDir: string
+  private readonly openDesignNamespace: string
   private readonly promaOrigin: string
   private runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   private runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
@@ -72,6 +79,7 @@ export class HostAppRuntimeManager {
     this.simulatorRoot = options.simulatorRoot ?? resolveSimulatorRoot(options.startDir)
     this.hostStateDir =
       options.hostStateDir ?? path.join(os.homedir(), '.proma', 'simulator-host')
+    this.openDesignNamespace = resolveOpenDesignNamespace(this.hostStateDir)
     this.promaOrigin = options.promaOrigin ?? 'http://127.0.0.1'
     this.runtimePathPrefixes = options.runtimePathPrefixes ?? {}
     this.runtimeDependencyErrors = options.runtimeDependencyErrors ?? {}
@@ -988,6 +996,7 @@ export class HostAppRuntimeManager {
     return args.map((arg) =>
       arg
         .replaceAll('${hostStateDir}', this.hostStateDir)
+        .replaceAll('${openDesignNamespace}', this.openDesignNamespace)
         .replaceAll('${promaOrigin}', this.promaOrigin)
         .replaceAll('${projectDir}', projectDir ?? this.simulatorRoot),
     )
