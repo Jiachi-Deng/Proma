@@ -545,6 +545,41 @@ describe('host app installer', () => {
     })).rejects.toThrow('metadata 路径越界')
   })
 
+  test('Given runtime manifest command points to package binary When install package Then restores executable permission', async () => {
+    const root = makeTempRoot()
+    const archivePath = createZip(root, {
+      'open-design/package.json': '{"name":"open-design"}',
+      'open-design/SIMULATOR_RUNTIME_MANIFEST.json': JSON.stringify({
+        runtime: {
+          command: ['./backend/cli/bin/openscience', '--version'],
+        },
+      }),
+      'open-design/backend/cli/bin/openscience': '#!/bin/sh\necho openscience\n',
+    })
+    const manifest = createManifest(pathToFileURL(archivePath).toString(), {
+      sha256: sha256File(archivePath),
+      expectedRootMarkers: [
+        'package.json',
+        'SIMULATOR_RUNTIME_MANIFEST.json',
+        'backend/cli/bin/openscience',
+      ],
+      runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+    })
+
+    const result = await installHostAppPackage({
+      manifest,
+      simulatorRoot: root,
+      hostStateDir: path.join(root, '.state'),
+      allowedWorkspaceRoots: ['vendor'],
+    })
+
+    const executablePath = path.join(result.installedPath, 'backend/cli/bin/openscience')
+    expect(existsSync(executablePath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(lstatSync(executablePath).mode & 0o111).not.toBe(0)
+    }
+  })
+
   test('Given dependency materialization report When install package Then runs allowed offline install before activation', async () => {
     const root = makeTempRoot()
     const archivePath = createZip(root, {

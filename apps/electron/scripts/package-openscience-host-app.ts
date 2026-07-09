@@ -17,6 +17,8 @@ interface CliOptions {
   bundleNodeModules: boolean
   bundleRuntimeNodeModules: boolean
   externalizeRuntimeNodeModules: boolean
+  compiledRuntime: boolean
+  compiledBinaryPath?: string
 }
 
 interface PackageResult {
@@ -38,6 +40,7 @@ interface PackageResult {
 type PackageInputCategory =
   | 'source-file'
   | 'source-directory'
+  | 'compiled-binary'
   | 'install-support-directory'
   | 'materialized-workspace-package'
   | 'bundled-node-modules'
@@ -75,6 +78,7 @@ interface GeneratedPackageMetadata {
   bytes: number
 }
 
+type OpenScienceRuntimeMode = 'source-ts-bun' | 'compiled-binary'
 type NodeModulesBundleMode = 'none' | 'full' | 'runtime-closure' | 'runtime-closure-resource-pack'
 
 interface NodeModulesBundlePlan {
@@ -150,7 +154,7 @@ interface ReportedUrlSemantics {
 interface LaunchReadyContract {
   schemaVersion: 'simulator-host-app-launch-contract-v0'
   launchReady: boolean
-  status: 'ready-after-install-materialization' | 'ready-after-resource-pack-mount'
+  status: 'ready-after-install-materialization' | 'ready-after-resource-pack-mount' | 'ready-after-unpack'
   installRoot: '.'
   cwd: '.'
   command: string[]
@@ -191,8 +195,8 @@ interface MissingWorkspacePackage {
 
 interface DependencyMaterializationReport {
   schemaVersion: 'simulator-openscience-dependency-materialization-v0'
-  strategy: 'copy-workspace-package-sources-and-record-install-inputs'
-  status: 'requires-install-materialization' | 'provided-by-resource-pack'
+  strategy: 'copy-workspace-package-sources-and-record-install-inputs' | 'compiled-binary-no-install-materialization'
+  status: 'requires-install-materialization' | 'provided-by-resource-pack' | 'not-required'
   standaloneReady: boolean
   installRoot: '.'
   workspacePackageSourcesBundled: true
@@ -227,9 +231,9 @@ interface DependencyMaterializationReport {
 interface OpenScienceRuntimeManifest {
   schemaVersion: 'simulator-openscience-runtime-manifest-v0'
   id: 'openscience'
-  mode: 'install-root-materialized'
+  mode: 'install-root-materialized' | 'compiled-binary'
   standalone: boolean
-  dependencyMode: 'install-root-bun-production-frozen-online-materialized' | 'bundled-node-modules' | 'bundled-runtime-node-modules' | 'resource-pack-runtime-node-modules'
+  dependencyMode: 'install-root-bun-production-frozen-online-materialized' | 'bundled-node-modules' | 'bundled-runtime-node-modules' | 'resource-pack-runtime-node-modules' | 'compiled-binary'
   generatedAt: string
   runtime: {
     command: string[]
@@ -307,6 +311,18 @@ const OPENSCIENCE_RUNTIME_COMMAND = [
   '${promaOrigin}',
 ] as const
 
+const OPENSCIENCE_COMPILED_RUNTIME_COMMAND = [
+  './backend/cli/bin/openscience',
+  '--print-logs',
+  '--log-level',
+  'INFO',
+  'serve',
+  '--port',
+  '0',
+  '--cors',
+  '${promaOrigin}',
+] as const
+
 const REPORTED_URL_SEMANTICS: ReportedUrlSemantics = {
   source: 'stdout',
   pattern: 'openscience server listening on <reportedUrl>',
@@ -360,6 +376,23 @@ const SOURCE_REQUIRED_ARTIFACT_GROUPS: readonly ArtifactGroup[] = [
   },
 ] as const
 
+const COMPILED_REQUIRED_ARTIFACT_GROUPS: readonly ArtifactGroup[] = [
+  {
+    role: 'server',
+    description: 'Compiled OpenScience CLI/server binary used by the Proma openscience-cli adapter profile.',
+    requiredArtifacts: [
+      'backend/cli/bin/openscience',
+    ],
+  },
+  {
+    role: 'skills',
+    description: 'Bundled scientific skills available to the compiled OpenScience CLI.',
+    requiredArtifacts: [
+      'backend/cli/skills',
+    ],
+  },
+] as const
+
 const OPENSCIENCE_PACKAGE_DIRS = [
   'backend/cli/src',
   'backend/cli/skills',
@@ -405,6 +438,13 @@ const EXPECTED_ROOT_MARKERS = uniqueSorted([
   ...flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
 ])
 
+const COMPILED_EXPECTED_ROOT_MARKERS = uniqueSorted([
+  'package.json',
+  'SIMULATOR_MODULE_PACKAGE.json',
+  'SIMULATOR_RUNTIME_MANIFEST.json',
+  ...flattenRequiredArtifacts(COMPILED_REQUIRED_ARTIFACT_GROUPS),
+])
+
 const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
 const PACKAGE_SIZE_REPORT_FILE = 'openscience-package-size-report.json'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'openscience-runtime-node-modules'
@@ -418,7 +458,7 @@ async function main(): Promise<void> {
   const result = createOpenSciencePackage(options)
 
   console.log(JSON.stringify({
-    mode: 'install-root-materialized',
+    mode: result.runtimeManifest.mode,
     dependencyMode: result.runtimeManifest.dependencyMode,
     note: formatDependencyModeNote(result.runtimeManifest),
     ...formatPackageResultForCli(result, options.dryRun),
@@ -426,6 +466,9 @@ async function main(): Promise<void> {
 }
 
 function formatDependencyModeNote(runtimeManifest: OpenScienceRuntimeManifest): string {
+  if (runtimeManifest.dependencyMode === 'compiled-binary') {
+    return 'This package is launch-ready after unzip with the compiled OpenScience binary; no install-time Bun dependency materialization is required.'
+  }
   if (runtimeManifest.dependencyMode === 'bundled-node-modules') {
     return 'This package is launch-ready with the full bundled node_modules fallback and restored symlinks after install.'
   }
@@ -445,6 +488,8 @@ function parseArgs(args: string[]): CliOptions {
   let bundleNodeModules = process.env.PROMA_OPENSCIENCE_PACKAGE_BUNDLE_NODE_MODULES === '1'
   let bundleRuntimeNodeModules = process.env.PROMA_OPENSCIENCE_PACKAGE_BUNDLE_RUNTIME_NODE_MODULES === '1'
   let externalizeRuntimeNodeModules = process.env.PROMA_OPENSCIENCE_PACKAGE_EXTERNALIZE_RUNTIME_NODE_MODULES === '1'
+  let compiledRuntime = process.env.PROMA_OPENSCIENCE_PACKAGE_COMPILED_RUNTIME === '1'
+  let compiledBinaryPath = process.env.PROMA_OPENSCIENCE_COMPILED_BINARY_PATH?.trim()
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
@@ -475,6 +520,15 @@ function parseArgs(args: string[]): CliOptions {
       externalizeRuntimeNodeModules = true
       continue
     }
+    if (arg === '--compiled-runtime') {
+      compiledRuntime = true
+      continue
+    }
+    if (arg === '--compiled-binary' && next) {
+      compiledBinaryPath = next
+      index += 1
+      continue
+    }
     if (arg === '--help' || arg === '-h') {
       printHelp()
       process.exit(0)
@@ -490,6 +544,9 @@ function parseArgs(args: string[]): CliOptions {
   if (nodeModulesModeCount > 1) {
     throw new Error('--bundle-node-modules, --bundle-runtime-node-modules, and --externalize-runtime-node-modules are mutually exclusive')
   }
+  if (compiledRuntime && nodeModulesModeCount > 0) {
+    throw new Error('--compiled-runtime cannot be combined with node_modules bundling modes')
+  }
 
   return {
     openScienceRoot: path.resolve(openScienceRoot),
@@ -498,19 +555,27 @@ function parseArgs(args: string[]): CliOptions {
     bundleNodeModules,
     bundleRuntimeNodeModules,
     externalizeRuntimeNodeModules,
+    compiledRuntime,
+    compiledBinaryPath: compiledBinaryPath ? path.resolve(compiledBinaryPath) : undefined,
   }
 }
 
 function printHelp(): void {
   console.log([
-    'Usage: bun run scripts/package-openscience-host-app.ts [--openscience-root <path>] [--out-dir <path>] [--dry-run] [--bundle-node-modules | --bundle-runtime-node-modules | --externalize-runtime-node-modules]',
+    'Usage: bun run scripts/package-openscience-host-app.ts [--openscience-root <path>] [--out-dir <path>] [--dry-run] [--bundle-node-modules | --bundle-runtime-node-modules | --externalize-runtime-node-modules | --compiled-runtime]',
     '',
     'Creates an install-root-materialized OpenScience Host App package zip, catalog JSON, and runtime manifest.',
     '--dry-run prints the runtime manifest and package input summary without writing zip/catalog files.',
     '--bundle-node-modules packages the full source node_modules tree as a smoke/recovery fallback.',
     '--bundle-runtime-node-modules packages only the runtime node_modules symlink closure to avoid install-time registry access.',
     '--externalize-runtime-node-modules writes the runtime node_modules closure to a resource pack and declares a mount in the module catalog.',
+    '--compiled-runtime packages a current-platform compiled OpenScience binary instead of the Bun source runtime.',
+    '--compiled-binary points --compiled-runtime at an explicit binary path; otherwise the current-platform backend/cli/dist binary is detected.',
   ].join('\n'))
+}
+
+function resolveRuntimeMode(options: CliOptions): OpenScienceRuntimeMode {
+  return options.compiledRuntime ? 'compiled-binary' : 'source-ts-bun'
 }
 
 function resolveNodeModulesBundleMode(options: CliOptions): NodeModulesBundleMode {
@@ -521,34 +586,95 @@ function resolveNodeModulesBundleMode(options: CliOptions): NodeModulesBundleMod
 }
 
 function resolveDependencyMode(
+  runtimeMode: OpenScienceRuntimeMode,
   nodeModulesBundleMode: NodeModulesBundleMode,
 ): OpenScienceRuntimeManifest['dependencyMode'] {
+  if (runtimeMode === 'compiled-binary') return 'compiled-binary'
   if (nodeModulesBundleMode === 'full') return 'bundled-node-modules'
   if (nodeModulesBundleMode === 'runtime-closure') return 'bundled-runtime-node-modules'
   if (nodeModulesBundleMode === 'runtime-closure-resource-pack') return 'resource-pack-runtime-node-modules'
   return 'install-root-bun-production-frozen-online-materialized'
 }
 
+function createOpenScienceRuntimeDependencies(
+  runtimeManifest: OpenScienceRuntimeManifest,
+): Array<Record<string, unknown>> {
+  if (runtimeManifest.dependencyMode === 'compiled-binary') return []
+  return [
+    {
+      id: 'bun',
+      name: 'Bun',
+      version: '>=1.3.5',
+      required: true,
+    },
+  ]
+}
+
+function shouldWriteDependencyMaterializationReport(runtimeManifest: OpenScienceRuntimeManifest): boolean {
+  return runtimeManifest.dependencyMode !== 'compiled-binary'
+}
+
+function resolveCompiledBinaryPath(openScienceRoot: string, explicitPath?: string): string {
+  if (explicitPath) {
+    assertCompiledBinaryPath(explicitPath)
+    return explicitPath
+  }
+
+  const candidate = path.join(
+    openScienceRoot,
+    'backend/cli/dist/@synsci',
+    `openscience-${runtimePlatformName()}-${runtimeArchName()}`,
+    'bin',
+    process.platform === 'win32' ? 'openscience.exe' : 'openscience',
+  )
+  assertCompiledBinaryPath(candidate)
+  return candidate
+}
+
+function assertCompiledBinaryPath(binaryPath: string): void {
+  if (!existsSync(binaryPath)) {
+    throw new Error(`OpenScience compiled binary not found: ${binaryPath}`)
+  }
+  if (!lstatSync(binaryPath).isFile()) {
+    throw new Error(`OpenScience compiled binary is not a file: ${binaryPath}`)
+  }
+}
+
+function runtimePlatformName(): string {
+  if (process.platform === 'win32') return 'windows'
+  return process.platform
+}
+
+function runtimeArchName(): string {
+  return process.arch
+}
+
 function createOpenSciencePackage(options: CliOptions): PackageResult {
   assertOpenScienceRoot(options.openScienceRoot)
-  assertRequiredArtifacts(options.openScienceRoot)
+  const runtimeMode = resolveRuntimeMode(options)
   const nodeModulesBundleMode = resolveNodeModulesBundleMode(options)
+  const compiledBinaryPath = runtimeMode === 'compiled-binary'
+    ? resolveCompiledBinaryPath(options.openScienceRoot, options.compiledBinaryPath)
+    : undefined
+  assertRequiredArtifacts(options.openScienceRoot, runtimeMode, compiledBinaryPath)
   const packageVersion = readPackageVersion(options.openScienceRoot)
   const runtimeManifest = createOpenScienceRuntimeManifest(options.openScienceRoot, {
     nodeModulesBundleMode,
+    runtimeMode,
+    compiledBinaryPath,
   })
   const materializedWorkspaceDirectories = runtimeManifest.dependencyMaterialization.materializedWorkspacePackages
     .map((workspacePackage) => workspacePackage.packageDirectory)
   const installRootPackageJsonBuffer = createInstallRootPackageJsonBuffer(
     options.openScienceRoot,
     materializedWorkspaceDirectories,
+    runtimeMode,
   )
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
   const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
-  const dependencyMaterializationBuffer = Buffer.from(
-    JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
-    'utf-8',
-  )
+  const dependencyMaterializationBuffer = shouldWriteDependencyMaterializationReport(runtimeManifest)
+    ? Buffer.from(JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2), 'utf-8')
+    : undefined
   const nodeModulesBundlePlan = createNodeModulesBundlePlan(
     options.openScienceRoot,
     materializedWorkspaceDirectories,
@@ -575,7 +701,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   const inputStats = collectPackageInputStats(
     options.openScienceRoot,
     materializedWorkspaceDirectories,
-    { nodeModulesBundlePlan },
+    { nodeModulesBundlePlan, runtimeMode, compiledBinaryPath },
   )
 
   if (options.dryRun) {
@@ -587,7 +713,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     return {
       fileCount: packageSizeReport.totals.fileCount,
       uncompressedBytes: packageSizeReport.totals.uncompressedBytes,
-      expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+      expectedRootMarkers: runtimeManifest.expectedRootMarkers,
       runtimeManifest,
       packageSizeReport,
     }
@@ -595,7 +721,10 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
 
   mkdirSync(options.outDir, { recursive: true })
 
-  const archivePath = path.join(options.outDir, 'openscience-source-layout.zip')
+  const archivePath = path.join(
+    options.outDir,
+    runtimeMode === 'compiled-binary' ? 'openscience-compiled-runtime.zip' : 'openscience-source-layout.zip',
+  )
   const catalogPath = path.join(options.outDir, 'host-app-catalog.openscience.json')
   const dependencyMaterializationReportPath = path.join(options.outDir, 'openscience-dependency-materialization-report.json')
   const packageSizeReportPath = path.join(options.outDir, PACKAGE_SIZE_REPORT_FILE)
@@ -615,17 +744,24 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   zip.addFile('openscience/package.json', installRootPackageJsonBuffer)
   fileCount += 1
 
-  for (const file of OPENSCIENCE_PACKAGE_FILES) {
-    if (addFileIfExists(zip, options.openScienceRoot, file)) fileCount += 1
-  }
-  for (const directory of OPENSCIENCE_PACKAGE_DIRS) {
-    fileCount += addDirectory(zip, options.openScienceRoot, directory)
-  }
-  for (const directory of OPENSCIENCE_INSTALL_SUPPORT_DIRS) {
-    fileCount += addDirectory(zip, options.openScienceRoot, directory)
-  }
-  for (const materializedPackage of runtimeManifest.dependencyMaterialization.materializedWorkspacePackages) {
-    fileCount += addDirectory(zip, options.openScienceRoot, materializedPackage.packageDirectory)
+  if (runtimeMode === 'source-ts-bun') {
+    for (const file of OPENSCIENCE_PACKAGE_FILES) {
+      if (addFileIfExists(zip, options.openScienceRoot, file)) fileCount += 1
+    }
+    for (const directory of OPENSCIENCE_PACKAGE_DIRS) {
+      fileCount += addDirectory(zip, options.openScienceRoot, directory)
+    }
+    for (const directory of OPENSCIENCE_INSTALL_SUPPORT_DIRS) {
+      fileCount += addDirectory(zip, options.openScienceRoot, directory)
+    }
+    for (const materializedPackage of runtimeManifest.dependencyMaterialization.materializedWorkspacePackages) {
+      fileCount += addDirectory(zip, options.openScienceRoot, materializedPackage.packageDirectory)
+    }
+  } else {
+    if (!compiledBinaryPath) throw new Error('OpenScience compiled binary path was not resolved')
+    addExternalFile(zip, compiledBinaryPath, 'backend/cli/bin/openscience')
+    fileCount += 1
+    fileCount += addDirectory(zip, options.openScienceRoot, 'backend/cli/skills')
   }
   if (nodeModulesBundlePlan?.mode === 'full') {
     fileCount += addDirectoryWithSymlinkManifest(zip, options.openScienceRoot, 'node_modules', packageSymlinks)
@@ -665,8 +801,10 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
   zip.addFile('openscience/SIMULATOR_MODULE_PACKAGE.json', modulePackageBuffer)
   fileCount += 1
 
-  zip.addFile('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
-  fileCount += 1
+  if (dependencyMaterializationBuffer) {
+    zip.addFile('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
+    fileCount += 1
+  }
 
   zip.writeZip(archivePath)
   const sha256 = sha256File(archivePath)
@@ -687,23 +825,20 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
           source: 'downloadable',
           channel: 'stable',
           version: packageVersion,
-          installHint: 'OpenScience install-root package with Bun production frozen online dependency materialization.',
+          installHint: runtimeManifest.dependencyMode === 'compiled-binary'
+            ? 'OpenScience compiled binary package; no install-time Bun dependency materialization is required.'
+            : 'OpenScience install-root package with Bun production frozen online dependency materialization.',
           downloadUrl: pathToFileURL(archivePath).toString(),
           archiveType: 'zip',
           sha256,
           sizeBytes,
-          expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+          expectedRootMarkers: runtimeManifest.expectedRootMarkers,
           packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
           runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
-          dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
-          runtimeDependencies: [
-            {
-              id: 'bun',
-              name: 'Bun',
-              version: '>=1.3.5',
-              required: true,
-            },
-          ],
+          ...(shouldWriteDependencyMaterializationReport(runtimeManifest)
+            ? { dependencyMaterializationReportPath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json' }
+            : {}),
+          runtimeDependencies: createOpenScienceRuntimeDependencies(runtimeManifest),
           resourceDependencies: [
             ...createOpenScienceResourceDependencies({
               includeRuntimeNodeModulesResourcePack: shouldExternalizeRuntimeNodeModules,
@@ -715,14 +850,18 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     ],
   }
   writeJson(catalogPath, catalog)
-  writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
+  if (shouldWriteDependencyMaterializationReport(runtimeManifest)) {
+    writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
+  }
   writeJson(packageSizeReportPath, packageSizeReport)
   writeJson(runtimeManifestPath, runtimeManifest)
 
   return {
     archivePath,
     catalogPath,
-    dependencyMaterializationReportPath,
+    dependencyMaterializationReportPath: shouldWriteDependencyMaterializationReport(runtimeManifest)
+      ? dependencyMaterializationReportPath
+      : undefined,
     packageSizeReportPath,
     runtimeNodeModulesResourcePack,
     runtimeManifestPath,
@@ -730,7 +869,7 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     sizeBytes,
     fileCount: packageSizeReport.totals.fileCount,
     uncompressedBytes: packageSizeReport.totals.uncompressedBytes,
-    expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+    expectedRootMarkers: runtimeManifest.expectedRootMarkers,
     runtimeManifest,
     packageSizeReport,
   }
@@ -772,24 +911,19 @@ function createModulePackageManifestBuffer(
     id: 'openscience',
     channel: 'stable',
     version,
-    mode: 'install-root-materialized',
+    mode: runtimeManifest.mode,
     dependencyMode: runtimeManifest.dependencyMode,
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
-    dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    dependencyMaterializationReport: shouldWriteDependencyMaterializationReport(runtimeManifest)
+      ? 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json'
+      : undefined,
     dependencyMaterialization: runtimeManifest.dependencyMaterialization,
     launchReadyContract: runtimeManifest.launchReadyContract,
     standaloneBlockers: runtimeManifest.standaloneBlockers,
-    requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
-    requiredArtifactGroups: SOURCE_REQUIRED_ARTIFACT_GROUPS,
-    runtimeDependencies: [
-      {
-        id: 'bun',
-        name: 'Bun',
-        version: '>=1.3.5',
-        required: true,
-      },
-    ],
+    requiredArtifacts: runtimeManifest.requiredArtifacts,
+    requiredArtifactGroups: runtimeManifest.requiredArtifactGroups,
+    runtimeDependencies: createOpenScienceRuntimeDependencies(runtimeManifest),
     resourceDependencies: createOpenScienceResourceDependencies({
       includeRuntimeNodeModulesResourcePack: runtimeManifest.dependencyMode === 'resource-pack-runtime-node-modules',
     }),
@@ -900,34 +1034,48 @@ function createRuntimeNodeModulesResourcePack(options: {
 
 function createOpenScienceRuntimeManifest(
   openScienceRoot: string,
-  options: { nodeModulesBundleMode?: NodeModulesBundleMode } = {},
+  options: {
+    nodeModulesBundleMode?: NodeModulesBundleMode
+    runtimeMode?: OpenScienceRuntimeMode
+    compiledBinaryPath?: string
+  } = {},
 ): OpenScienceRuntimeManifest {
   const nodeModulesBundleMode = options.nodeModulesBundleMode ?? 'none'
+  const runtimeMode = options.runtimeMode ?? 'source-ts-bun'
   const rootPackageJson = readJsonFile(path.join(openScienceRoot, 'package.json')) as {
     packageManager?: unknown
   }
-  const packageManifests = OPENSCIENCE_RUNTIME_PACKAGE_MANIFESTS
+  const sourcePackageManifests = OPENSCIENCE_RUNTIME_PACKAGE_MANIFESTS
     .map((relativePath) => readPackageJsonSummary(openScienceRoot, relativePath))
     .filter((summary): summary is PackageJsonSummary => Boolean(summary))
+  const packageManifests = runtimeMode === 'compiled-binary' ? [] : sourcePackageManifests
   const workspaceDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.workspaceDependencies))
   const externalDependencies = uniqueSorted(packageManifests.flatMap((summary) => summary.externalDependencies))
   const dependencyMaterialization = createDependencyMaterializationReport(
     openScienceRoot,
     packageManifests,
     externalDependencies,
-    { nodeModulesBundleMode },
+    { nodeModulesBundleMode, runtimeMode },
   )
-  const launchReadyContract = createLaunchReadyContract(nodeModulesBundleMode)
+  const launchReadyContract = createLaunchReadyContract(nodeModulesBundleMode, runtimeMode)
+  const requiredArtifactGroups = runtimeMode === 'compiled-binary'
+    ? COMPILED_REQUIRED_ARTIFACT_GROUPS
+    : SOURCE_REQUIRED_ARTIFACT_GROUPS
+  const expectedRootMarkers = runtimeMode === 'compiled-binary'
+    ? COMPILED_EXPECTED_ROOT_MARKERS
+    : EXPECTED_ROOT_MARKERS
 
   return {
     schemaVersion: 'simulator-openscience-runtime-manifest-v0',
     id: 'openscience',
-    mode: 'install-root-materialized',
+    mode: runtimeMode === 'compiled-binary' ? 'compiled-binary' : 'install-root-materialized',
     standalone: true,
-    dependencyMode: resolveDependencyMode(nodeModulesBundleMode),
+    dependencyMode: resolveDependencyMode(runtimeMode, nodeModulesBundleMode),
     generatedAt: new Date().toISOString(),
     runtime: {
-      command: [...OPENSCIENCE_RUNTIME_COMMAND],
+      command: runtimeMode === 'compiled-binary'
+        ? [...OPENSCIENCE_COMPILED_RUNTIME_COMMAND]
+        : [...OPENSCIENCE_RUNTIME_COMMAND],
       packageManager: typeof rootPackageJson.packageManager === 'string' ? rootPackageJson.packageManager : null,
       bun: typeof rootPackageJson.packageManager === 'string' && rootPackageJson.packageManager.startsWith('bun@')
         ? rootPackageJson.packageManager.slice('bun@'.length)
@@ -952,26 +1100,34 @@ function createOpenScienceRuntimeManifest(
       usesReportedUrl: true,
     },
     requirements: {
-      runtimes: [
-        {
-          name: 'Bun',
-          command: 'bun',
-          versionArgs: ['--version'],
-          minVersion: '1.3.5',
-          installHint: 'OpenScience downloadable packages require Bun because install-root dependency materialization uses bun install --production --frozen-lockfile.',
-        },
-      ],
+      runtimes: runtimeMode === 'compiled-binary'
+        ? []
+        : [
+            {
+              name: 'Bun',
+              command: 'bun',
+              versionArgs: ['--version'],
+              minVersion: '1.3.5',
+              installHint: 'OpenScience downloadable packages require Bun because install-root dependency materialization uses bun install --production --frozen-lockfile.',
+            },
+          ],
     },
-    requiredArtifacts: flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS),
-    requiredArtifactGroups: SOURCE_REQUIRED_ARTIFACT_GROUPS.map((group) => ({
+    requiredArtifacts: flattenRequiredArtifacts(requiredArtifactGroups),
+    requiredArtifactGroups: requiredArtifactGroups.map((group) => ({
       ...group,
       requiredArtifacts: [...group.requiredArtifacts],
     })),
-    expectedRootMarkers: EXPECTED_ROOT_MARKERS,
+    expectedRootMarkers,
     packageInputs: {
-      files: ['package.json', ...OPENSCIENCE_PACKAGE_FILES],
-      directories: [...OPENSCIENCE_PACKAGE_DIRS],
-      installSupportDirectories: [...OPENSCIENCE_INSTALL_SUPPORT_DIRS],
+      files: runtimeMode === 'compiled-binary'
+        ? ['package.json', options.compiledBinaryPath ? path.relative(openScienceRoot, options.compiledBinaryPath) : 'backend/cli/bin/openscience']
+        : ['package.json', ...OPENSCIENCE_PACKAGE_FILES],
+      directories: runtimeMode === 'compiled-binary'
+        ? ['backend/cli/skills']
+        : [...OPENSCIENCE_PACKAGE_DIRS],
+      installSupportDirectories: runtimeMode === 'compiled-binary'
+        ? []
+        : [...OPENSCIENCE_INSTALL_SUPPORT_DIRS],
       materializedWorkspaceDirectories: dependencyMaterialization.materializedWorkspacePackages
         .map((workspacePackage) => workspacePackage.packageDirectory),
       excludedDirectoryNames: [...EXCLUDED_DIR_NAMES].sort(),
@@ -982,14 +1138,41 @@ function createOpenScienceRuntimeManifest(
     standaloneBlockers: createStandaloneBlockers(),
     unresolvedDependencies: {
       externalBunWorkspaceRequired: false,
-      reason: 'Proma Host installer materializes the packaged Bun workspace with bun install --production --frozen-lockfile before activating the installed root.',
+      reason: runtimeMode === 'compiled-binary'
+        ? 'OpenScience compiled binary packages do not require Bun workspace dependency materialization at install time.'
+        : 'Proma Host installer materializes the packaged Bun workspace with bun install --production --frozen-lockfile before activating the installed root.',
       workspaceDependencies,
       externalDependencies,
     },
   }
 }
 
-function createLaunchReadyContract(nodeModulesBundleMode: NodeModulesBundleMode): LaunchReadyContract {
+function createLaunchReadyContract(
+  nodeModulesBundleMode: NodeModulesBundleMode,
+  runtimeMode: OpenScienceRuntimeMode,
+): LaunchReadyContract {
+  if (runtimeMode === 'compiled-binary') {
+    return {
+      schemaVersion: 'simulator-host-app-launch-contract-v0',
+      launchReady: true,
+      status: 'ready-after-unpack',
+      installRoot: '.',
+      cwd: '.',
+      command: [...OPENSCIENCE_COMPILED_RUNTIME_COMMAND],
+      adapterType: 'openscience-cli',
+      profile: 'cli-serve',
+      readiness: REPORTED_URL_SEMANTICS,
+      uiUrlTemplate: '${reportedUrl}',
+      healthUrlTemplate: '${reportedUrl}/global/health',
+      requiredBeforeStart: [
+        'Unzip package into an isolated install root.',
+        'Ensure backend/cli/bin/openscience is executable.',
+        'Run the compiled serve command and require a localhost reportedUrl plus /global/health success.',
+      ],
+      blockedBy: [],
+    }
+  }
+
   const usesRuntimeResourcePack = nodeModulesBundleMode === 'runtime-closure-resource-pack'
   return {
     schemaVersion: 'simulator-host-app-launch-contract-v0',
@@ -1025,9 +1208,43 @@ function createDependencyMaterializationReport(
   openScienceRoot: string,
   packageManifests: readonly PackageJsonSummary[],
   entryExternalDependencies: readonly string[],
-  options: { nodeModulesBundleMode?: NodeModulesBundleMode } = {},
+  options: {
+    nodeModulesBundleMode?: NodeModulesBundleMode
+    runtimeMode?: OpenScienceRuntimeMode
+  } = {},
 ): DependencyMaterializationReport {
   const nodeModulesBundleMode = options.nodeModulesBundleMode ?? 'none'
+  const runtimeMode = options.runtimeMode ?? 'source-ts-bun'
+  if (runtimeMode === 'compiled-binary') {
+    return {
+      schemaVersion: 'simulator-openscience-dependency-materialization-v0',
+      strategy: 'compiled-binary-no-install-materialization',
+      status: 'not-required',
+      standaloneReady: true,
+      installRoot: '.',
+      workspacePackageSourcesBundled: true,
+      nodeModulesBundled: true,
+      nodeModulesBundleMode: 'none',
+      nodeModulesProvidedByResourcePack: false,
+      materializedWorkspacePackages: [],
+      missingWorkspacePackages: [],
+      unresolvedExternalDependencies: [],
+      lockfiles: [],
+      bunfigFiles: [],
+      installSupportDirectories: [],
+      resolvedSymlinkFiles: [],
+      detectedNodeModulesPaths: [],
+      isolatedInstallRootVerification: {
+        installCommand: [],
+        serveCommand: [...OPENSCIENCE_COMPILED_RUNTIME_COMMAND],
+        requiredBeforeStandalone: [
+          'Unzip package into an isolated install root.',
+          'Ensure backend/cli/bin/openscience is executable.',
+          'Run the compiled serve command and require a localhost reportedUrl plus /global/health success.',
+        ],
+      },
+    }
+  }
   const workspacePackages = readWorkspacePackageMap(openScienceRoot)
   const materializedByName = new Map<string, WorkspacePackageMaterialization>()
   const missingRequestedBy = new Map<string, Set<string>>()
@@ -1253,8 +1470,24 @@ function readPackageJsonSummary(openScienceRoot: string, relativePath: string): 
   }
 }
 
-function createInstallRootPackageJsonBuffer(openScienceRoot: string, materializedWorkspaceDirectories: readonly string[]): Buffer {
+function createInstallRootPackageJsonBuffer(
+  openScienceRoot: string,
+  materializedWorkspaceDirectories: readonly string[],
+  runtimeMode: OpenScienceRuntimeMode = 'source-ts-bun',
+): Buffer {
   const sourcePackageJson = readJsonFile(path.join(openScienceRoot, 'package.json')) as Record<string, unknown>
+  if (runtimeMode === 'compiled-binary') {
+    const installRootPackageJson: Record<string, unknown> = {
+      name: 'openscience',
+      private: true,
+      type: 'module',
+    }
+    for (const key of ['version', 'description', 'license', 'repository']) {
+      if (sourcePackageJson[key] !== undefined) installRootPackageJson[key] = sourcePackageJson[key]
+    }
+    return Buffer.from(`${JSON.stringify(installRootPackageJson, null, 2)}\n`, 'utf-8')
+  }
+
   const sourceWorkspaces = sourcePackageJson.workspaces as { catalog?: unknown } | undefined
   const installRootPackageJson: Record<string, unknown> = {}
   for (const key of [
@@ -1299,9 +1532,36 @@ function collectGeneratedPackageMetadata(
 function collectPackageInputStats(
   openScienceRoot: string,
   materializedWorkspaceDirectories: readonly string[],
-  options: { nodeModulesBundlePlan?: NodeModulesBundlePlan } = {},
+  options: {
+    nodeModulesBundlePlan?: NodeModulesBundlePlan
+    runtimeMode?: OpenScienceRuntimeMode
+    compiledBinaryPath?: string
+  } = {},
 ): PackageInputStats {
   const inputs: PackageSizeInput[] = []
+  const runtimeMode = options.runtimeMode ?? 'source-ts-bun'
+
+  if (runtimeMode === 'compiled-binary') {
+    if (options.compiledBinaryPath && existsSync(options.compiledBinaryPath)) {
+      inputs.push({
+        category: 'compiled-binary',
+        relativePath: 'backend/cli/bin/openscience',
+        fileCount: 1,
+        uncompressedBytes: lstatSync(options.compiledBinaryPath).size,
+      })
+    }
+    const skillsStats = collectDirectoryInputStats(openScienceRoot, 'backend/cli/skills')
+    pushPackageSizeInput(inputs, {
+      category: 'source-directory',
+      relativePath: 'backend/cli/skills',
+      ...skillsStats,
+    })
+    return {
+      fileCount: inputs.reduce((total, input) => total + input.fileCount, 0),
+      uncompressedBytes: inputs.reduce((total, input) => total + input.uncompressedBytes, 0),
+      inputs,
+    }
+  }
 
   for (const file of OPENSCIENCE_PACKAGE_FILES) {
     const absolutePath = path.join(openScienceRoot, file)
@@ -1574,15 +1834,26 @@ function assertOpenScienceRoot(openScienceRoot: string): void {
   }
 }
 
-function assertRequiredArtifacts(openScienceRoot: string): void {
-  const missing = flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS).filter((artifact) => (
-    !existsSync(path.join(openScienceRoot, artifact))
-  ))
+function assertRequiredArtifacts(
+  openScienceRoot: string,
+  runtimeMode: OpenScienceRuntimeMode,
+  compiledBinaryPath?: string,
+): void {
+  const artifacts = runtimeMode === 'compiled-binary'
+    ? ['backend/cli/skills']
+    : flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS)
+  const missing = artifacts.filter((artifact) => !existsSync(path.join(openScienceRoot, artifact)))
+  if (runtimeMode === 'compiled-binary') {
+    if (!compiledBinaryPath) missing.push('backend/cli/dist/<current-platform>/bin/openscience')
+    if (compiledBinaryPath && !existsSync(compiledBinaryPath)) missing.push(compiledBinaryPath)
+  }
   if (missing.length > 0) {
     throw new Error([
       'OpenScience downloadable module artifacts are missing.',
       `Missing: ${missing.join(', ')}`,
-      'Build OpenScience workspace-web and keep server/skills/adapter files present before packaging.',
+      runtimeMode === 'compiled-binary'
+        ? 'Build the current-platform OpenScience compiled binary before packaging with --compiled-runtime.'
+        : 'Build OpenScience workspace-web and keep server/skills/adapter files present before packaging.',
     ].join('\n'))
   }
 }
@@ -1786,6 +2057,12 @@ function addFileIfExists(zip: AdmZip, root: string, relativePath: string): boole
   if (!stats.isFile()) return false
   zip.addFile(toZipPath(relativePath), readFileSync(absolutePath))
   return true
+}
+
+function addExternalFile(zip: AdmZip, sourcePath: string, packageRelativePath: string): void {
+  const stats = lstatSync(sourcePath)
+  if (!stats.isFile()) throw new Error(`Expected file: ${sourcePath}`)
+  zip.addFile(toZipPath(packageRelativePath), readFileSync(sourcePath))
 }
 
 function addDirectory(zip: AdmZip, root: string, relativeDirectory: string): number {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
@@ -125,6 +125,7 @@ export async function installHostAppPackage(
 
     mountResourcePackDependencies(stagePath, options)
     restorePackageSymlinks(stagePath)
+    restoreRuntimeExecutablePermissions(stagePath, options.manifest.installation)
     await materializePackageDependencies(stagePath, options)
 
     if (existsSync(targetPath)) {
@@ -862,6 +863,49 @@ function restorePackageSymlinks(packageRoot: string): void {
       throw new Error(`模块包 symlink target 不存在: ${link.path}`)
     }
   }
+}
+
+function restoreRuntimeExecutablePermissions(
+  packageRoot: string,
+  installation?: HostAppInstallationManifest,
+): void {
+  if (process.platform === 'win32') return
+  const runtimeManifestPath = installation?.runtimeManifestPath
+  if (!runtimeManifestPath) return
+
+  const resolvedPackageRoot = path.resolve(packageRoot)
+  const resolvedRuntimeManifestPath = path.resolve(packageRoot, runtimeManifestPath)
+  if (!isPathInside(resolvedRuntimeManifestPath, resolvedPackageRoot) || !existsSync(resolvedRuntimeManifestPath)) return
+
+  let runtimeCommand: unknown
+  try {
+    const value = JSON.parse(readFileSync(resolvedRuntimeManifestPath, 'utf-8')) as {
+      runtime?: {
+        command?: unknown
+      }
+    }
+    runtimeCommand = value.runtime?.command
+  } catch (error) {
+    throw new Error(`模块包 runtime manifest 解析失败: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  if (!Array.isArray(runtimeCommand) || typeof runtimeCommand[0] !== 'string') return
+  const command = runtimeCommand[0]
+  if (!isPackageRelativeCommand(command)) return
+
+  const executablePath = path.resolve(packageRoot, command)
+  if (!isPathInside(executablePath, resolvedPackageRoot)) {
+    throw new Error(`模块包 runtime command 越界: ${command}`)
+  }
+  if (!existsSync(executablePath)) return
+  const stats = statSync(executablePath)
+  if (!stats.isFile()) return
+  chmodSync(executablePath, stats.mode | 0o755)
+}
+
+function isPackageRelativeCommand(command: string): boolean {
+  if (path.isAbsolute(command)) return false
+  return command.startsWith(`.${path.sep}`) || command.startsWith('./') || command.includes(path.sep)
 }
 
 type DependencyMaterializationCommand =

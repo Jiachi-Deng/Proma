@@ -118,11 +118,10 @@ export function inspectOpenScienceRuntimeDistribution(
     compiledArtifactReady: localArtifacts.currentPlatformBinaryCount > 0,
     promaCompiledLaunchReady:
       localArtifacts.currentPlatformBinaryCount > 0 &&
-      promaPackaging.usesCompiledBinaryRuntime &&
-      !promaPackaging.usesSourceTsRuntime,
+      promaPackaging.usesCompiledBinaryRuntime,
     sourceLayoutRuntimeStillActive: promaPackaging.usesSourceTsRuntime,
-    requiresBunAtRuntime: promaPackaging.usesSourceTsRuntime,
-    requiresSourceFilesAtRuntime: promaPackaging.usesSourceTsRuntime,
+    requiresBunAtRuntime: promaPackaging.usesSourceTsRuntime && !promaPackaging.usesCompiledBinaryRuntime,
+    requiresSourceFilesAtRuntime: promaPackaging.usesSourceTsRuntime && !promaPackaging.usesCompiledBinaryRuntime,
   }
   const { blockers, warnings } = collectIssues({
     releaseBuild,
@@ -200,13 +199,23 @@ function inspectLocalArtifacts(
 function inspectPromaPackaging(scriptPath: string): OpenScienceRuntimeDistributionInspection['promaPackaging'] {
   const content = readOptionalText(scriptPath)
   const sourceRuntimeEvidence = content ? extractLineMatches(content, ['OPENSCIENCE_RUNTIME_COMMAND', 'src/index.ts', '--cwd']) : []
-  const compiledRuntimeEvidence = content ? extractLineMatches(content, ['OPENSCIENCE_BIN_PATH', 'compiled', 'binary']) : []
+  const compiledRuntimeEvidence = content ? extractLineMatches(content, [
+    'OPENSCIENCE_COMPILED_RUNTIME_COMMAND',
+    '--compiled-runtime',
+    'compiled binary',
+    'compiled-binary',
+  ]) : []
 
   return {
     scriptPath,
     exists: content !== null,
     usesSourceTsRuntime: Boolean(content?.includes('OPENSCIENCE_RUNTIME_COMMAND') && content.includes('src/index.ts')),
-    usesCompiledBinaryRuntime: Boolean(content?.includes('OPENSCIENCE_BIN_PATH') || content?.includes('compiled binary')),
+    usesCompiledBinaryRuntime: Boolean(
+      content?.includes('OPENSCIENCE_COMPILED_RUNTIME_COMMAND') ||
+      content?.includes('--compiled-runtime') ||
+      content?.includes('compiled binary') ||
+      content?.includes('compiled-binary'),
+    ),
     sourceRuntimeEvidence,
     compiledRuntimeEvidence,
   }
@@ -239,7 +248,7 @@ function collectIssues(input: {
       nextAction: 'Run backend/cli/script/build.ts with --single and a pinned MODELS_DEV_API_JSON, then package the current-platform binary.',
     })
   }
-  if (input.promaPackaging.usesSourceTsRuntime) {
+  if (input.promaPackaging.usesSourceTsRuntime && !input.promaPackaging.usesCompiledBinaryRuntime) {
     blockers.push({
       id: 'proma-package-uses-source-ts-runtime',
       severity: 'blocking',

@@ -547,6 +547,181 @@ describe('OpenScience host app package builder', () => {
     expect(modulePackage.dependencyMaterialization).toEqual(dependencyMaterializationReport)
   })
 
+  test('Given compiled runtime flag without binary When package CLI runs Then it fails with compiled artifact details', async () => {
+    const root = makeTempDir('proma-openscience-compiled-missing-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir, ['--compiled-runtime'])
+
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain('OpenScience compiled binary not found:')
+    expect(existsSync(path.join(outDir, 'openscience-compiled-runtime.zip'))).toBe(false)
+  })
+
+  test('Given compiled OpenScience binary When package CLI runs Then it writes compiled runtime package without Bun install materialization', async () => {
+    const root = makeTempDir('proma-openscience-compiled-package-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    const compiledBinaryPath = path.join(root, 'openscience-bin')
+    createMinimalOpenScienceRoot(openScienceRoot)
+    writeText(compiledBinaryPath, '#!/bin/sh\necho openscience fixture\n')
+
+    const result = await runPackageCli(openScienceRoot, outDir, [
+      '--compiled-runtime',
+      '--compiled-binary',
+      compiledBinaryPath,
+    ])
+
+    const archivePath = path.join(outDir, 'openscience-compiled-runtime.zip')
+    const sourceArchivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const catalogPath = path.join(outDir, 'host-app-catalog.openscience.json')
+    const dependencyMaterializationReportPath = path.join(outDir, 'openscience-dependency-materialization-report.json')
+    const packageSizeReportPath = path.join(outDir, 'openscience-package-size-report.json')
+    const runtimeManifestPath = path.join(outDir, 'openscience-runtime-manifest.json')
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(existsSync(archivePath)).toBe(true)
+    expect(existsSync(sourceArchivePath)).toBe(false)
+    expect(existsSync(catalogPath)).toBe(true)
+    expect(existsSync(dependencyMaterializationReportPath)).toBe(false)
+    expect(existsSync(packageSizeReportPath)).toBe(true)
+    expect(existsSync(runtimeManifestPath)).toBe(true)
+
+    const zip = new AdmZip(archivePath)
+    const entries = zip.getEntries().map((entry) => entry.entryName).sort()
+    expect(entries).toContain('openscience/package.json')
+    expect(entries).toContain('openscience/backend/cli/bin/openscience')
+    expect(entries).toContain('openscience/backend/cli/skills/research/example/SKILL.md')
+    expect(entries).toContain('openscience/SIMULATOR_RUNTIME_MANIFEST.json')
+    expect(entries).toContain('openscience/SIMULATOR_MODULE_PACKAGE.json')
+    expect(entries).not.toContain('openscience/SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
+    expect(entries).not.toContain('openscience/backend/cli/src/index.ts')
+    expect(entries).not.toContain('openscience/frontend/workspace/dist/index.html')
+    expect(entries).not.toContain('openscience/bun.lock')
+
+    const runtimeManifest = readZipJson(zip, 'openscience/SIMULATOR_RUNTIME_MANIFEST.json') as {
+      mode: string
+      dependencyMode: string
+      runtime: { command: string[] }
+      requirements: { runtimes: unknown[] }
+      expectedRootMarkers: string[]
+      requiredArtifactGroups: Array<{ role: string; requiredArtifacts: string[] }>
+      dependencyMaterialization: {
+        strategy: string
+        status: string
+        nodeModulesBundled: boolean
+        isolatedInstallRootVerification: { installCommand: string[] }
+      }
+      launchReadyContract: {
+        status: string
+        command: string[]
+        requiredBeforeStart: string[]
+      }
+      packageManifests: unknown[]
+      unresolvedDependencies: {
+        externalBunWorkspaceRequired: boolean
+        reason: string
+        workspaceDependencies: string[]
+        externalDependencies: string[]
+      }
+    }
+    expect(runtimeManifest.mode).toBe('compiled-binary')
+    expect(runtimeManifest.dependencyMode).toBe('compiled-binary')
+    expect(runtimeManifest.runtime.command).toEqual([
+      './backend/cli/bin/openscience',
+      '--print-logs',
+      '--log-level',
+      'INFO',
+      'serve',
+      '--port',
+      '0',
+      '--cors',
+      '${promaOrigin}',
+    ])
+    expect(runtimeManifest.requirements.runtimes).toEqual([])
+    expect(runtimeManifest.expectedRootMarkers).toEqual([
+      'SIMULATOR_MODULE_PACKAGE.json',
+      'SIMULATOR_RUNTIME_MANIFEST.json',
+      'backend/cli/bin/openscience',
+      'backend/cli/skills',
+      'package.json',
+    ])
+    expect(runtimeManifest.requiredArtifactGroups.map((group) => group.role).sort()).toEqual(['server', 'skills'])
+    expect(runtimeManifest.dependencyMaterialization).toMatchObject({
+      strategy: 'compiled-binary-no-install-materialization',
+      status: 'not-required',
+      nodeModulesBundled: true,
+    })
+    expect(runtimeManifest.dependencyMaterialization.isolatedInstallRootVerification.installCommand).toEqual([])
+    expect(runtimeManifest.launchReadyContract).toMatchObject({
+      status: 'ready-after-unpack',
+      command: runtimeManifest.runtime.command,
+    })
+    expect(runtimeManifest.launchReadyContract.requiredBeforeStart.join('\n')).toContain('executable')
+    expect(runtimeManifest.packageManifests).toEqual([])
+    expect(runtimeManifest.unresolvedDependencies).toMatchObject({
+      externalBunWorkspaceRequired: false,
+      workspaceDependencies: [],
+      externalDependencies: [],
+    })
+    expect(runtimeManifest.unresolvedDependencies.reason).toContain('compiled binary')
+
+    const modulePackage = readZipJson(zip, 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
+      mode: string
+      dependencyMode: string
+      dependencyMaterializationReport?: string
+      runtimeDependencies: unknown[]
+      resourceDependencies: Array<Record<string, unknown>>
+      requiredArtifactGroups: Array<{ role: string }>
+    }
+    expect(modulePackage.mode).toBe('compiled-binary')
+    expect(modulePackage.dependencyMode).toBe('compiled-binary')
+    expect(modulePackage.dependencyMaterializationReport).toBeUndefined()
+    expect(modulePackage.runtimeDependencies).toEqual([])
+    expect(modulePackage.resourceDependencies).toEqual([
+      {
+        id: 'openscience-workspace-web',
+        name: 'OpenScience workspace web',
+        required: true,
+        delivery: 'bundled',
+      },
+      {
+        id: 'openscience-skills',
+        name: 'OpenScience skills',
+        required: true,
+        delivery: 'bundled',
+      },
+    ])
+    expect(modulePackage.requiredArtifactGroups.map((group) => group.role).sort()).toEqual(['server', 'skills'])
+
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          downloadUrl: string
+          expectedRootMarkers: string[]
+          dependencyMaterializationReportPath?: string
+          runtimeDependencies: unknown[]
+        }
+      }>
+    }
+    const installation = catalog.packages[0]!.installation
+    expect(installation.downloadUrl).toBe(pathToFileURL(archivePath).toString())
+    expect(installation.expectedRootMarkers).toEqual(runtimeManifest.expectedRootMarkers)
+    expect(installation.dependencyMaterializationReportPath).toBeUndefined()
+    expect(installation.runtimeDependencies).toEqual([])
+
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
+    expect(packageSizeReport.dependencyMode).toBe('compiled-binary')
+    expect(packageSizeReport.nodeModulesBundled).toBe(true)
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'compiled-binary',
+      relativePath: 'backend/cli/bin/openscience',
+      fileCount: 1,
+    }))
+  })
+
   test('Given bundle node modules flag When package CLI runs Then it writes symlink manifest and bundled dependency mode', async () => {
     const openScienceRoot = makeTempDir('openscience-root-')
     const outDir = makeTempDir('openscience-out-')
