@@ -15,6 +15,7 @@
     "electron:start": "bun run --filter='@proma/electron' start",
     "build": "bun run --filter='*' build",
     "typecheck": "bun run --filter='*' typecheck",
+    "quality:host-apps": "bun run --filter='@proma/electron' quality:host-apps",
     "test": "bun test"
   },
   "devDependencies": {

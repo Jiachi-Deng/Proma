@@ -37,6 +37,7 @@
     "smoke:host-apps-package-start:openscience:runtime-resource-pack": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-openscience-package --openscience-runtime-resource-pack",
     "smoke:host-apps-start": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-open-design --start-openscience",
     "smoke:host-apps-start:openscience": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-openscience",
+    "quality:host-apps": "bun run scripts/quality-host-apps.ts",
     "package:host-app:open-design": "bun run scripts/package-open-design-host-app.ts",
     "package:host-app:openscience": "bun run scripts/package-openscience-host-app.ts",
     "package:host-app:resource-pack": "bun run scripts/package-host-app-resource-pack.ts",
