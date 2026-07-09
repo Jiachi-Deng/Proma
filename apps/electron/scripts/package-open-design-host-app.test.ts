@@ -499,6 +499,7 @@ describe('OpenDesign host app package builder', () => {
         'lucide-react': '1.16.0',
         next: '16.2.6',
         openai: '6.38.0',
+        'posthog-js': '1.374.2',
         react: '18.3.1',
       },
     })
@@ -520,6 +521,14 @@ describe('OpenDesign host app package builder', () => {
     writeText(
       path.join(openDesignRoot, 'node_modules/.pnpm/openai@6.38.0/node_modules/openai/index.mjs'),
       'export default class OpenAI {}\n',
+    )
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/posthog-js@1.374.2/node_modules/posthog-js/package.json'), {
+      name: 'posthog-js',
+      version: '1.374.2',
+    })
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/posthog-js@1.374.2/node_modules/posthog-js/dist/module.js'),
+      'export default { init() {} }\n',
     )
     writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
       name: 'next',
@@ -547,6 +556,12 @@ describe('OpenDesign host app package builder', () => {
       'openai',
       '../../../node_modules/.pnpm/openai@6.38.0/node_modules/openai',
     )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'posthog-js',
+      '../../../node_modules/.pnpm/posthog-js@1.374.2/node_modules/posthog-js',
+    )
 
     const result = await runPackageCli(openDesignRoot, outDir, [
       '--externalize-runtime-node-modules',
@@ -563,6 +578,7 @@ describe('OpenDesign host app package builder', () => {
     }
     expect(packagedWebPackage.dependencies).not.toHaveProperty('lucide-react')
     expect(packagedWebPackage.dependencies).not.toHaveProperty('openai')
+    expect(packagedWebPackage.dependencies).not.toHaveProperty('posthog-js')
 
     const packageSymlinks = JSON.parse(archiveZip.readAsText('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')) as {
       links: Array<{ path: string; target: string }>
@@ -574,6 +590,10 @@ describe('OpenDesign host app package builder', () => {
     expect(packageSymlinks.links).not.toContainEqual({
       path: 'apps/web/node_modules/openai',
       target: '../../../node_modules/.pnpm/openai@6.38.0/node_modules/openai',
+    })
+    expect(packageSymlinks.links).not.toContainEqual({
+      path: 'apps/web/node_modules/posthog-js',
+      target: '../../../node_modules/.pnpm/posthog-js@1.374.2/node_modules/posthog-js',
     })
 
     const catalog = JSON.parse(readFileSync(path.join(outDir, 'host-app-catalog.open-design.json'), 'utf-8')) as {
@@ -594,6 +614,8 @@ describe('OpenDesign host app package builder', () => {
     expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/lucide-react/'))).toBe(false)
     expect(resourcePackEntries.some((entryName) => entryName.includes('/openai@'))).toBe(false)
     expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/openai/'))).toBe(false)
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/posthog-js@'))).toBe(false)
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/posthog-js/'))).toBe(false)
   })
 
   test('Given linked runtime package with pnpm symlinked transitive dependency When package CLI runs Then resource pack includes recursive store target and symlink metadata', async () => {
