@@ -24,6 +24,9 @@ export * from './chat'
 // Agent 相关类型
 export * from './agent'
 
+// Agent Runtime 公共契约
+export * from './agent-runtime'
+
 // Agent Provider 适配器接口
 export * from './agent-provider'
 
