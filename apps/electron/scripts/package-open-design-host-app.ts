@@ -24,6 +24,7 @@ interface PackageResult {
   catalogPath?: string
   runtimeManifestPath?: string
   dependencyMaterializationReportPath?: string
+  packageSizeReportPath?: string
   runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult
   sha256?: string
   sizeBytes?: number
@@ -31,6 +32,7 @@ interface PackageResult {
   uncompressedBytes: number
   expectedRootMarkers: string[]
   runtimeManifest: OpenDesignRuntimeManifest
+  packageSizeReport?: OpenDesignPackageSizeReport
 }
 
 interface RuntimeNodeModulesResourcePackResult {
@@ -54,6 +56,67 @@ interface PackageSymlinkRecord {
 interface RuntimePnpmStorePackageSources {
   packageDirectories: string[]
   symlinks: PackageSymlinkRecord[]
+}
+
+type PackageInputCategory = 'source-file' | 'source-directory' | 'generated-metadata' | 'resource-pack'
+
+interface PackageSizeInput {
+  category: PackageInputCategory
+  relativePath: string
+  fileCount: number
+  uncompressedBytes: number
+  archiveSizeBytes?: number
+}
+
+interface PackageInputStats {
+  fileCount: number
+  uncompressedBytes: number
+  inputs: PackageSizeInput[]
+}
+
+interface GeneratedPackageMetadata {
+  relativePath: string
+  bytes: number
+}
+
+interface OpenDesignPackageSizeReport {
+  schemaVersion: 'simulator-open-design-package-size-report-v0'
+  id: 'open-design'
+  dependencyMode: OpenDesignRuntimeManifest['dependencyMode']
+  nodeModulesBundled: boolean
+  pnpmVirtualStoreProvidedByResourcePack: boolean
+  packageSymlinksProvidedByPackage: boolean
+  generatedAt: string
+  archive?: {
+    path?: string
+    sizeBytes: number
+    compressionRatio: number
+  }
+  resourcePacks: Array<{
+    id: string
+    name: string
+    path?: string
+    sizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    compressionRatio: number
+  }>
+  totals: {
+    sourceFileCount: number
+    sourceUncompressedBytes: number
+    generatedFileCount: number
+    generatedUncompressedBytes: number
+    resourcePackFileCount: number
+    resourcePackUncompressedBytes: number
+    resourcePackArchiveSizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+    totalDownloadSizeBytes?: number
+    compressionRatio?: number
+  }
+  inputs: PackageSizeInput[]
+  largestInputs: PackageSizeInput[]
 }
 
 interface PackageJsonSummary {
@@ -422,6 +485,7 @@ const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'open-design-runtime-node-modules'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST.json'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
 const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
+const PACKAGE_SIZE_REPORT_FILE = 'open-design-package-size-report.json'
 const TARGET_NODE_PTY_PREBUILD = `${process.platform}-${process.arch}`
 const RUNTIME_PEER_DEPENDENCY_ALLOWLIST = new Set([
   '@opentelemetry/api',
@@ -519,13 +583,29 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
   )
+  const generatedInstallRootMetadata = collectGeneratedPackageMetadata(
+    [...installRootFiles.files.entries()].map(([relativePath, buffer]) => ({ relativePath, buffer })),
+  )
 
   if (options.dryRun) {
+    const packageSizeReport = createPackageSizeReport({
+      runtimeManifest,
+      inputStats,
+      generatedMetadata: [
+        ...generatedInstallRootMetadata,
+        ...collectGeneratedPackageMetadata([
+          { relativePath: 'SIMULATOR_RUNTIME_MANIFEST.json', buffer: runtimeManifestBuffer },
+          { relativePath: 'SIMULATOR_MODULE_PACKAGE.json', buffer: modulePackageBuffer },
+          { relativePath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json', buffer: dependencyMaterializationBuffer },
+        ]),
+      ],
+    })
     return {
-      fileCount: inputStats.fileCount + 3,
-      uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length + dependencyMaterializationBuffer.length,
+      fileCount: packageSizeReport.totals.fileCount,
+      uncompressedBytes: packageSizeReport.totals.uncompressedBytes,
       expectedRootMarkers: EXPECTED_ROOT_MARKERS,
       runtimeManifest,
+      packageSizeReport,
     }
   }
 
@@ -535,6 +615,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   const catalogPath = path.join(options.outDir, 'host-app-catalog.open-design.json')
   const runtimeManifestPath = path.join(options.outDir, 'open-design-runtime-manifest.json')
   const dependencyMaterializationReportPath = path.join(options.outDir, 'open-design-dependency-materialization-report.json')
+  const packageSizeReportPath = path.join(options.outDir, PACKAGE_SIZE_REPORT_FILE)
   const runtimeNodeModulesResourcePack = options.externalizeRuntimeNodeModules
     ? createRuntimeNodeModulesResourcePack({
         outDir: options.outDir,
@@ -548,6 +629,18 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
     packageVersion,
     runtimeNodeModulesResourcePack,
   )
+  const packageSymlinksManifestBuffer = options.linkRuntimeNodeModules
+    ? createPackageSymlinksManifestBuffer(createOpenDesignPackageSymlinkRecords(runtimeManifest))
+    : undefined
+  const generatedMetadata = [
+    ...generatedInstallRootMetadata,
+    ...collectGeneratedPackageMetadata([
+      { relativePath: 'SIMULATOR_RUNTIME_MANIFEST.json', buffer: runtimeManifestBuffer },
+      { relativePath: 'SIMULATOR_MODULE_PACKAGE.json', buffer: packagedModulePackageBuffer },
+      { relativePath: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json', buffer: dependencyMaterializationBuffer },
+      { relativePath: PACKAGE_SYMLINKS_MANIFEST, buffer: packageSymlinksManifestBuffer },
+    ]),
+  ]
   const zip = new AdmZip()
   let fileCount = 0
 
@@ -572,17 +665,22 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
 
   zip.addFile('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
   fileCount += 1
-  if (options.linkRuntimeNodeModules) {
-    zip.addFile(
-      `open-design/${PACKAGE_SYMLINKS_MANIFEST}`,
-      createPackageSymlinksManifestBuffer(createOpenDesignPackageSymlinkRecords(runtimeManifest)),
-    )
+  if (packageSymlinksManifestBuffer) {
+    zip.addFile(`open-design/${PACKAGE_SYMLINKS_MANIFEST}`, packageSymlinksManifestBuffer)
     fileCount += 1
   }
 
   zip.writeZip(archivePath)
   const sha256 = sha256File(archivePath)
   const sizeBytes = statSync(archivePath).size
+  const packageSizeReport = createPackageSizeReport({
+    runtimeManifest,
+    inputStats,
+    generatedMetadata,
+    archivePath,
+    archiveSizeBytes: sizeBytes,
+    runtimeNodeModulesResourcePack,
+  })
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
@@ -622,19 +720,22 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   writeJson(catalogPath, catalog)
   writeJson(runtimeManifestPath, runtimeManifest)
   writeJson(dependencyMaterializationReportPath, runtimeManifest.dependencyMaterialization)
+  writeJson(packageSizeReportPath, packageSizeReport)
 
   return {
     archivePath,
     catalogPath,
     runtimeManifestPath,
     dependencyMaterializationReportPath,
+    packageSizeReportPath,
     runtimeNodeModulesResourcePack,
     sha256,
     sizeBytes,
     fileCount,
-    uncompressedBytes: inputStats.uncompressedBytes + runtimeManifestBuffer.length + modulePackageBuffer.length,
+    uncompressedBytes: packageSizeReport.totals.sourceUncompressedBytes + packageSizeReport.totals.generatedUncompressedBytes,
     expectedRootMarkers: EXPECTED_ROOT_MARKERS,
     runtimeManifest,
+    packageSizeReport,
   }
 }
 
@@ -776,11 +877,10 @@ function createRuntimeNodeModulesResourcePack(options: {
     ).uncompressedBytes
   }
   if (symlinks.length > 0) {
-    zip.addFile(
-      `${resourceDirectoryName}/${RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE}`,
-      createPackageSymlinksManifestBuffer(symlinks),
-    )
+    const symlinksManifestBuffer = createPackageSymlinksManifestBuffer(symlinks)
+    zip.addFile(`${resourceDirectoryName}/${RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE}`, symlinksManifestBuffer)
     fileCount += 1
+    uncompressedBytes += symlinksManifestBuffer.length
   }
 
   zip.writeZip(archivePath)
@@ -1686,25 +1786,149 @@ function formatStandaloneBlockerReason(options: {
   ].join('\n')
 }
 
-function collectPackageInputStats(openDesignRoot: string): { fileCount: number; uncompressedBytes: number } {
-  let fileCount = 0
-  let uncompressedBytes = 0
+function collectGeneratedPackageMetadata(
+  metadata: readonly Array<{ relativePath: string; buffer: Buffer | undefined }>,
+): GeneratedPackageMetadata[] {
+  return metadata
+    .filter((item): item is { relativePath: string; buffer: Buffer } => Boolean(item.buffer))
+    .map((item) => ({
+      relativePath: normalizePath(item.relativePath),
+      bytes: item.buffer.length,
+    }))
+}
+
+function collectPackageInputStats(
+  openDesignRoot: string,
+  generatedFiles: ReadonlyMap<string, Buffer> = new Map(),
+): PackageInputStats {
+  const inputs: PackageSizeInput[] = []
 
   for (const file of OPEN_DESIGN_PACKAGE_FILES) {
+    if (generatedFiles.has(file)) continue
     const absolutePath = path.join(openDesignRoot, file)
     if (!existsSync(absolutePath)) continue
     const stats = lstatSync(absolutePath)
     if (!stats.isFile()) continue
-    fileCount += 1
-    uncompressedBytes += stats.size
+    inputs.push({
+      category: 'source-file',
+      relativePath: normalizePath(file),
+      fileCount: 1,
+      uncompressedBytes: stats.size,
+    })
   }
   for (const directory of OPEN_DESIGN_PACKAGE_DIRS) {
     const stats = collectDirectoryInputStats(openDesignRoot, directory)
-    fileCount += stats.fileCount
-    uncompressedBytes += stats.uncompressedBytes
+    pushPackageSizeInput(inputs, {
+      category: 'source-directory',
+      relativePath: normalizePath(directory),
+      ...stats,
+    })
   }
 
-  return { fileCount, uncompressedBytes }
+  return {
+    fileCount: inputs.reduce((total, input) => total + input.fileCount, 0),
+    uncompressedBytes: inputs.reduce((total, input) => total + input.uncompressedBytes, 0),
+    inputs,
+  }
+}
+
+function pushPackageSizeInput(inputs: PackageSizeInput[], input: PackageSizeInput): void {
+  if (input.fileCount === 0 && input.uncompressedBytes === 0) return
+  inputs.push(input)
+}
+
+function createPackageSizeReport(options: {
+  runtimeManifest: OpenDesignRuntimeManifest
+  inputStats: PackageInputStats
+  generatedMetadata: readonly GeneratedPackageMetadata[]
+  archivePath?: string
+  archiveSizeBytes?: number
+  runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult
+}): OpenDesignPackageSizeReport {
+  const generatedUncompressedBytes = options.generatedMetadata.reduce((total, item) => total + item.bytes, 0)
+  const generatedInputs = options.generatedMetadata.map((item): PackageSizeInput => ({
+    category: 'generated-metadata',
+    relativePath: item.relativePath,
+    fileCount: 1,
+    uncompressedBytes: item.bytes,
+  }))
+  const resourcePacks = options.runtimeNodeModulesResourcePack
+    ? [
+        {
+          id: options.runtimeNodeModulesResourcePack.id,
+          name: options.runtimeNodeModulesResourcePack.name,
+          path: options.runtimeNodeModulesResourcePack.archivePath,
+          sizeBytes: options.runtimeNodeModulesResourcePack.sizeBytes,
+          fileCount: options.runtimeNodeModulesResourcePack.fileCount,
+          uncompressedBytes: options.runtimeNodeModulesResourcePack.uncompressedBytes,
+          compressionRatio: options.runtimeNodeModulesResourcePack.uncompressedBytes > 0
+            ? roundRatio(options.runtimeNodeModulesResourcePack.sizeBytes / options.runtimeNodeModulesResourcePack.uncompressedBytes)
+            : 0,
+        },
+      ]
+    : []
+  const resourcePackInputs = resourcePacks.map((resourcePack): PackageSizeInput => ({
+    category: 'resource-pack',
+    relativePath: resourcePack.id,
+    fileCount: resourcePack.fileCount,
+    uncompressedBytes: resourcePack.uncompressedBytes,
+    archiveSizeBytes: resourcePack.sizeBytes,
+  }))
+  const inputs = [...options.inputStats.inputs, ...generatedInputs, ...resourcePackInputs]
+  const sourceFileCount = options.inputStats.fileCount
+  const sourceUncompressedBytes = options.inputStats.uncompressedBytes
+  const generatedFileCount = generatedInputs.length
+  const resourcePackFileCount = resourcePacks.reduce((total, item) => total + item.fileCount, 0)
+  const resourcePackUncompressedBytes = resourcePacks.reduce((total, item) => total + item.uncompressedBytes, 0)
+  const resourcePackArchiveSizeBytes = resourcePacks.reduce((total, item) => total + item.sizeBytes, 0)
+  const packageUncompressedBytes = sourceUncompressedBytes + generatedUncompressedBytes
+  const uncompressedBytes = packageUncompressedBytes + resourcePackUncompressedBytes
+  const archiveCompressionRatio = options.archiveSizeBytes && packageUncompressedBytes > 0
+    ? roundRatio(options.archiveSizeBytes / packageUncompressedBytes)
+    : undefined
+  const totalDownloadSizeBytes = options.archiveSizeBytes !== undefined || resourcePackArchiveSizeBytes > 0
+    ? (options.archiveSizeBytes ?? 0) + resourcePackArchiveSizeBytes
+    : undefined
+  const totalCompressionRatio = totalDownloadSizeBytes !== undefined && uncompressedBytes > 0
+    ? roundRatio(totalDownloadSizeBytes / uncompressedBytes)
+    : undefined
+  const archive = options.archiveSizeBytes
+    ? {
+        ...(options.archivePath ? { path: options.archivePath } : {}),
+        sizeBytes: options.archiveSizeBytes,
+        compressionRatio: archiveCompressionRatio ?? 0,
+      }
+    : undefined
+
+  return {
+    schemaVersion: 'simulator-open-design-package-size-report-v0',
+    id: 'open-design',
+    dependencyMode: options.runtimeManifest.dependencyMode,
+    nodeModulesBundled: options.runtimeManifest.dependencyMaterialization.nodeModulesBundled === true,
+    pnpmVirtualStoreProvidedByResourcePack: options.runtimeManifest.dependencyMaterialization.pnpmVirtualStoreProvidedByResourcePack === true,
+    packageSymlinksProvidedByPackage: options.runtimeManifest.dependencyMaterialization.packageSymlinksProvided === true,
+    generatedAt: new Date().toISOString(),
+    ...(archive ? { archive } : {}),
+    resourcePacks,
+    totals: {
+      sourceFileCount,
+      sourceUncompressedBytes,
+      generatedFileCount,
+      generatedUncompressedBytes,
+      resourcePackFileCount,
+      resourcePackUncompressedBytes,
+      resourcePackArchiveSizeBytes,
+      fileCount: sourceFileCount + generatedFileCount + resourcePackFileCount,
+      uncompressedBytes,
+      ...(options.archiveSizeBytes ? { archiveSizeBytes: options.archiveSizeBytes } : {}),
+      ...(totalDownloadSizeBytes !== undefined ? { totalDownloadSizeBytes } : {}),
+      ...(totalCompressionRatio !== undefined ? { compressionRatio: totalCompressionRatio } : {}),
+    },
+    inputs: inputs.sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
+    largestInputs: [...inputs]
+      .sort((left, right) => right.uncompressedBytes - left.uncompressedBytes || left.relativePath.localeCompare(right.relativePath))
+      .slice(0, 10),
+  }
 }
 
 function collectDirectoryInputStats(root: string, relativeDirectory: string): { fileCount: number; uncompressedBytes: number } {
@@ -1975,6 +2199,10 @@ function toResourcePackZipPath(resourceDirectoryName: string, relativePath: stri
 
 function normalizePath(value: string): string {
   return value.split(path.sep).join('/')
+}
+
+function roundRatio(value: number): number {
+  return Number(value.toFixed(4))
 }
 
 function isPathInside(childPath: string, parentPath: string): boolean {

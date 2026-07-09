@@ -173,6 +173,56 @@ type ResourceDependencyMetadata = {
   }>
 }
 
+type PackageSizeReport = {
+  schemaVersion: string
+  dependencyMode: string
+  nodeModulesBundled: boolean
+  pnpmVirtualStoreProvidedByResourcePack: boolean
+  packageSymlinksProvidedByPackage: boolean
+  archive?: {
+    path?: string
+    sizeBytes: number
+    compressionRatio: number
+  }
+  resourcePacks: Array<{
+    id: string
+    name: string
+    path?: string
+    sizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    compressionRatio: number
+  }>
+  totals: {
+    sourceFileCount: number
+    sourceUncompressedBytes: number
+    generatedFileCount: number
+    generatedUncompressedBytes: number
+    resourcePackFileCount: number
+    resourcePackUncompressedBytes: number
+    resourcePackArchiveSizeBytes: number
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+    totalDownloadSizeBytes?: number
+    compressionRatio?: number
+  }
+  inputs: Array<{
+    category: string
+    relativePath: string
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+  }>
+  largestInputs: Array<{
+    category: string
+    relativePath: string
+    fileCount: number
+    uncompressedBytes: number
+    archiveSizeBytes?: number
+  }>
+}
+
 afterEach(() => {
   for (const tempDir of tempDirs.splice(0)) {
     rmSync(tempDir, { recursive: true, force: true })
@@ -206,10 +256,12 @@ describe('OpenDesign host app package builder', () => {
 
     const archivePath = path.join(outDir, 'open-design-source-layout.zip')
     const catalogPath = path.join(outDir, 'host-app-catalog.open-design.json')
+    const packageSizeReportPath = path.join(outDir, 'open-design-package-size-report.json')
     expect(result.exitCode).toBe(0)
     expect(result.stderr).toBe('')
     expect(existsSync(archivePath)).toBe(true)
     expect(existsSync(catalogPath)).toBe(true)
+    expect(existsSync(packageSizeReportPath)).toBe(true)
 
     const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
       packages: Array<{
@@ -241,6 +293,7 @@ describe('OpenDesign host app package builder', () => {
       }>
     }
     const installation = catalog.packages[0]?.installation
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
     expect(catalog.packages[0]?.id).toBe('open-design')
     expect(installation?.channel).toBe('stable')
     expect(installation?.version).toBe('0.1.0')
@@ -301,6 +354,31 @@ describe('OpenDesign host app package builder', () => {
       id: 'open-design-resources',
       delivery: 'bundled',
     }))
+
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-open-design-package-size-report-v0',
+      dependencyMode: 'install-root-pnpm-prod-materialized',
+      nodeModulesBundled: false,
+      pnpmVirtualStoreProvidedByResourcePack: false,
+      packageSymlinksProvidedByPackage: false,
+    })
+    expect(packageSizeReport.archive?.path).toBe(archivePath)
+    expect(packageSizeReport.archive?.sizeBytes).toBe(installation?.sizeBytes)
+    expect(packageSizeReport.totals.archiveSizeBytes).toBe(installation?.sizeBytes)
+    expect(packageSizeReport.totals.totalDownloadSizeBytes).toBe(installation?.sizeBytes)
+    expect(packageSizeReport.totals.sourceUncompressedBytes).toBeGreaterThan(0)
+    expect(packageSizeReport.totals.generatedUncompressedBytes).toBeGreaterThan(0)
+    expect(packageSizeReport.totals.resourcePackArchiveSizeBytes).toBe(0)
+    expect(packageSizeReport.resourcePacks).toEqual([])
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'source-directory',
+      relativePath: 'apps/web/.next',
+    }))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'generated-metadata',
+      relativePath: 'SIMULATOR_MODULE_PACKAGE.json',
+    }))
+    expect(packageSizeReport.largestInputs.length).toBeGreaterThan(0)
   })
 
   test('Given externalized runtime node_modules When package CLI runs Then catalog and module package declare offline resource pack dependency mounts', async () => {
@@ -364,13 +442,16 @@ describe('OpenDesign host app package builder', () => {
 
     const archivePath = path.join(outDir, 'open-design-source-layout.zip')
     const catalogPath = path.join(outDir, 'host-app-catalog.open-design.json')
+    const packageSizeReportPath = path.join(outDir, 'open-design-package-size-report.json')
     const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
       packages: Array<{
         installation: {
+          sizeBytes: number
           resourceDependencies: ResourceDependencyMetadata[]
         }
       }>
     }
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
     const modulePackage = JSON.parse(new AdmZip(archivePath)
       .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
       resourceDependencies: ResourceDependencyMetadata[]
@@ -400,6 +481,28 @@ describe('OpenDesign host app package builder', () => {
     expect(existsSync(resourcePackPath)).toBe(true)
     expect(catalogDependency?.sha256).toBe(sha256File(resourcePackPath))
     expect(catalogDependency?.sizeBytes).toBe(readFileSync(resourcePackPath).byteLength)
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-open-design-package-size-report-v0',
+      dependencyMode: 'install-root-pnpm-prod-materialized',
+      nodeModulesBundled: false,
+      pnpmVirtualStoreProvidedByResourcePack: true,
+      packageSymlinksProvidedByPackage: false,
+    })
+    expect(packageSizeReport.archive?.sizeBytes).toBe(catalog.packages[0]?.installation.sizeBytes)
+    expect(packageSizeReport.resourcePacks).toHaveLength(1)
+    expect(packageSizeReport.resourcePacks[0]).toMatchObject({
+      id: 'open-design-runtime-node-modules',
+      path: resourcePackPath,
+      sizeBytes: catalogDependency?.sizeBytes,
+    })
+    expect(packageSizeReport.totals.resourcePackArchiveSizeBytes).toBe(catalogDependency?.sizeBytes)
+    expect(packageSizeReport.totals.totalDownloadSizeBytes)
+      .toBe((catalog.packages[0]?.installation.sizeBytes ?? 0) + (catalogDependency?.sizeBytes ?? 0))
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'resource-pack',
+      relativePath: 'open-design-runtime-node-modules',
+      archiveSizeBytes: catalogDependency?.sizeBytes,
+    }))
     const resourcePackEntries = new AdmZip(resourcePackPath).getEntries().map((entry) => entry.entryName)
     expect(resourcePackEntries).toContain(
       'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js',
@@ -462,9 +565,11 @@ describe('OpenDesign host app package builder', () => {
     expect(result.stderr).toBe('')
 
     const archivePath = path.join(outDir, 'open-design-source-layout.zip')
+    const packageSizeReportPath = path.join(outDir, 'open-design-package-size-report.json')
     const zip = new AdmZip(archivePath)
     const entries = zip.getEntries().map((entry) => entry.entryName)
     expect(entries).toContain('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
 
     const symlinkManifest = JSON.parse(zip.readAsText('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')) as {
       links: Array<{ path: string; target: string }>
@@ -485,6 +590,11 @@ describe('OpenDesign host app package builder', () => {
       status: 'provided-by-resource-pack',
       nodeModulesBundled: true,
       pnpmVirtualStoreProvidedByResourcePack: true,
+    })
+    expect(packageSizeReport).toMatchObject({
+      nodeModulesBundled: true,
+      pnpmVirtualStoreProvidedByResourcePack: true,
+      packageSymlinksProvidedByPackage: true,
     })
   })
 
