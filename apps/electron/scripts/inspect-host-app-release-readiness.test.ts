@@ -1,0 +1,242 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const scriptPath = path.join(import.meta.dir, 'inspect-host-app-release-readiness.ts')
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const tempDir of tempDirs.splice(0)) {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+describe('Host app release readiness inspector', () => {
+  test('Given complete release manifest When CLI runs Then it reports ready', async () => {
+    const root = makeTempDir('proma-host-app-release-ready-')
+    const releaseDir = path.join(root, 'release')
+    const manifestPath = createReleaseFixture(releaseDir)
+
+    const result = await runCli([
+      '--manifest',
+      manifestPath,
+      '--require-module',
+      'open-design',
+      '--require-module',
+      'openscience',
+      '--json',
+      '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    const report = JSON.parse(result.stdout) as {
+      ready: boolean
+      requiredModules: string[]
+      moduleIds: string[]
+      artifactCount: number
+      totalArtifactBytes: number
+      checks: Array<{ id: string; status: string }>
+    }
+    expect(report.ready).toBe(true)
+    expect(report.requiredModules).toEqual(['open-design', 'openscience'])
+    expect(report.moduleIds).toEqual(['open-design', 'openscience'])
+    expect(report.artifactCount).toBe(3)
+    expect(report.totalArtifactBytes).toBeGreaterThan(0)
+    expect(report.checks.find((check) => check.id === 'module.open-design.packageProvenance')?.status).toBe('pass')
+    expect(report.checks.find((check) => check.id === 'module.openscience.packageProvenance')?.status).toBe('pass')
+    expect(report.checks.every((check) => check.status !== 'fail')).toBe(true)
+  })
+
+  test('Given tampered artifact When fail guard is enabled Then CLI exits nonzero', async () => {
+    const root = makeTempDir('proma-host-app-release-tampered-')
+    const releaseDir = path.join(root, 'release')
+    const manifestPath = createReleaseFixture(releaseDir)
+    writeFileSync(path.join(releaseDir, 'artifacts/open-design/packages/open-design.zip'), 'tampered')
+
+    const result = await runCli([
+      '--manifest',
+      manifestPath,
+      '--require-module=open-design',
+      '--json',
+      '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(1)
+    const report = JSON.parse(result.stdout) as {
+      ready: boolean
+      checks: Array<{ id: string; status: string }>
+    }
+    expect(report.ready).toBe(false)
+    expect(report.checks).toContainEqual(expect.objectContaining({
+      id: 'artifact.open-design.module-package.sha256',
+      status: 'fail',
+    }))
+  })
+})
+
+async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([
+    process.execPath,
+    scriptPath,
+    ...args,
+  ], {
+    cwd: path.resolve(import.meta.dir, '..'),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { exitCode, stdout, stderr }
+}
+
+function createReleaseFixture(releaseDir: string): string {
+  const openDesignArchive = writeBinary(
+    path.join(releaseDir, 'artifacts/open-design/packages/open-design.zip'),
+    'open-design-package',
+  )
+  const openDesignResourcePack = writeBinary(
+    path.join(releaseDir, 'artifacts/open-design/resource-packs/open-design-runtime-node-modules/open-design-runtime-node-modules.zip'),
+    'open-design-resource-pack',
+  )
+  const openScienceArchive = writeBinary(
+    path.join(releaseDir, 'artifacts/openscience/packages/openscience.zip'),
+    'openscience-package',
+  )
+  const catalogPath = path.join(releaseDir, 'host-app-catalog.json')
+  writeJson(catalogPath, {
+    schemaVersion: 'host-app-module-catalog-v0',
+    packages: [
+      {
+        id: 'open-design',
+        installation: {
+          source: 'downloadable',
+          channel: 'stable',
+          version: '1.0.0',
+          downloadUrl: `file://${openDesignArchive}`,
+          archiveType: 'zip',
+          sha256: sha256File(openDesignArchive),
+          sizeBytes: statSync(openDesignArchive).size,
+          resourceDependencies: [
+            {
+              id: 'open-design-runtime-node-modules',
+              delivery: 'resource-pack',
+              downloadUrl: `file://${openDesignResourcePack}`,
+              sha256: sha256File(openDesignResourcePack),
+              sizeBytes: statSync(openDesignResourcePack).size,
+            },
+          ],
+        },
+      },
+      {
+        id: 'openscience',
+        installation: {
+          source: 'downloadable',
+          channel: 'stable',
+          version: '1.0.0',
+          downloadUrl: `file://${openScienceArchive}`,
+          archiveType: 'zip',
+          sha256: sha256File(openScienceArchive),
+          sizeBytes: statSync(openScienceArchive).size,
+        },
+      },
+    ],
+  })
+  const manifestPath = path.join(releaseDir, 'host-app-release-manifest.json')
+  writeJson(manifestPath, {
+    schemaVersion: 'host-app-release-assembly-v0',
+    generatedAt: new Date().toISOString(),
+    outDir: releaseDir,
+    catalogPath,
+    catalogSha256: sha256File(catalogPath),
+    platform: {
+      os: process.platform,
+      arch: process.arch,
+      platformArch: `${process.platform}-${process.arch}`,
+    },
+    provenance: {
+      schemaVersion: 'host-app-release-provenance-v0',
+      builder: {
+        name: '@proma/electron',
+        script: 'assemble-host-app-release.ts',
+      },
+      sources: [
+        {
+          id: 'open-design',
+          packageProvenance: {
+            schemaVersion: 'simulator-host-app-package-provenance-v0',
+          },
+        },
+        {
+          id: 'openscience',
+          packageProvenance: {
+            schemaVersion: 'simulator-host-app-package-provenance-v0',
+            artifacts: {
+              compiledBinarySha256: 'a'.repeat(64),
+            },
+          },
+        },
+      ],
+      buildInputs: {},
+      warnings: [],
+    },
+    packageSizeSummary: {
+      reports: [
+        { id: 'open-design', totalDownloadSizeBytes: statSync(openDesignArchive).size + statSync(openDesignResourcePack).size },
+        { id: 'openscience', totalDownloadSizeBytes: statSync(openScienceArchive).size },
+      ],
+    },
+    artifacts: [
+      describeArtifact('open-design', 'module-package', openDesignArchive),
+      describeArtifact('open-design', 'resource-pack', openDesignResourcePack, 'open-design-runtime-node-modules'),
+      describeArtifact('openscience', 'module-package', openScienceArchive),
+    ],
+  })
+  return manifestPath
+}
+
+function describeArtifact(
+  ownerId: string,
+  role: string,
+  artifactPath: string,
+  dependencyId?: string,
+): Record<string, unknown> {
+  return {
+    ownerId,
+    role,
+    ...(dependencyId ? { dependencyId } : {}),
+    sourcePath: artifactPath,
+    relativePath: path.relative(path.dirname(path.dirname(path.dirname(artifactPath))), artifactPath),
+    path: artifactPath,
+    url: `file://${artifactPath}`,
+    sha256: sha256File(artifactPath),
+    sizeBytes: statSync(artifactPath).size,
+  }
+}
+
+function makeTempDir(prefix: string): string {
+  const tempDir = mkdtempSync(path.join(tmpdir(), prefix))
+  tempDirs.push(tempDir)
+  return tempDir
+}
+
+function writeBinary(filePath: string, content: string): string {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, content)
+  return filePath
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+expect(existsSync(scriptPath)).toBe(true)

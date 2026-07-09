@@ -46,6 +46,7 @@ const steps: GateStep[] = [
       'apps/electron/scripts/analyze-openscience-host-app-package.test.ts',
       'apps/electron/scripts/analyze-openscience-workspace-assets.test.ts',
       'apps/electron/scripts/assemble-host-app-release.test.ts',
+      'apps/electron/scripts/inspect-host-app-release-readiness.test.ts',
       'apps/electron/scripts/sign-host-app-catalog.test.ts',
       'apps/electron/scripts/summarize-host-app-package-sizes.test.ts',
       'apps/electron/scripts/inspect-open-design-next-runtime.test.ts',

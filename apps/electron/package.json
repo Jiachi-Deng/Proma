@@ -50,6 +50,7 @@
     "analyze:host-app:openscience-package": "bun run scripts/analyze-openscience-host-app-package.ts",
     "analyze:host-app:openscience-assets": "bun run scripts/analyze-openscience-workspace-assets.ts",
     "summarize:host-app:sizes": "bun run scripts/summarize-host-app-package-sizes.ts",
+    "inspect:host-app:release-readiness": "bun run scripts/inspect-host-app-release-readiness.ts",
     "inspect:host-app:openscience-runtime": "bun run scripts/inspect-openscience-runtime-distribution.ts",
     "inspect:open-design-next-runtime": "bun run scripts/inspect-open-design-next-runtime.ts",
     "preview:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --keep-open",
