@@ -44,6 +44,7 @@
     "package:host-app:runtime-pack": "bun run scripts/package-host-app-runtime-pack.ts",
     "package:host-app:resource-pack": "bun run scripts/package-host-app-resource-pack.ts",
     "assemble:host-app:release": "bun run scripts/assemble-host-app-release.ts",
+    "sign:host-app:catalog": "bun run scripts/sign-host-app-catalog.ts",
     "analyze:host-app:runtime-pack": "bun run scripts/analyze-host-app-runtime-pack.ts",
     "analyze:host-app:openscience-package": "bun run scripts/analyze-openscience-host-app-package.ts",
     "analyze:host-app:openscience-assets": "bun run scripts/analyze-openscience-workspace-assets.ts",
