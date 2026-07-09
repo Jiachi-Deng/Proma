@@ -531,6 +531,55 @@ describe('OpenScience host app package builder', () => {
       }
       dependencyMaterializationReport: string
       dependencyMaterialization: DependencyMaterializationReport
+      provenance: {
+        schemaVersion: string
+        generatedAt: string
+        platform: {
+          os: string
+          arch: string
+          platformArch: string
+        }
+        builder: {
+          name: string
+          version?: string
+          script: string
+          tools: {
+            bun?: string
+            node?: string
+          }
+          git?: {
+            commit: string
+            describe?: string
+            dirty: boolean
+          }
+        }
+        source: {
+          id: string
+          package?: {
+            name?: string
+            version?: string
+            packageManager?: string
+          }
+          cliPackage?: {
+            name?: string
+            version?: string
+            packageManager?: string
+          }
+          git?: {
+            commit: string
+            describe?: string
+            dirty: boolean
+          }
+          modelsSnapshot?: {
+            relativePath: string
+            sha256?: string
+          }
+        }
+        artifacts?: {
+          compiledBinarySha256?: string
+        }
+        warnings: string[]
+      }
     }
     expect(modulePackage.channel).toBe('stable')
     expect(modulePackage.requiredArtifactGroups.find((group) => group.role === 'workspace-web')?.requiredArtifacts)
@@ -560,6 +609,38 @@ describe('OpenScience host app package builder', () => {
     expect(modulePackage.standaloneBlockers.blockers).toEqual([])
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.dependencyMaterialization).toEqual(dependencyMaterializationReport)
+    expect(modulePackage.provenance.schemaVersion).toBe('simulator-host-app-package-provenance-v0')
+    expect(modulePackage.provenance.generatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(modulePackage.provenance.platform).toEqual({
+      os: process.platform,
+      arch: process.arch,
+      platformArch: `${process.platform}-${process.arch}`,
+    })
+    expect(modulePackage.provenance.builder).toEqual(expect.objectContaining({
+      name: '@proma/electron',
+      script: 'package-openscience-host-app.ts',
+    }))
+    expect(modulePackage.provenance.builder.tools.bun).toBeTruthy()
+    expect(modulePackage.provenance.source).toEqual(expect.objectContaining({
+      id: 'openscience',
+      package: {
+        name: '@synsci/monorepo',
+        version: '0.2.0',
+        packageManager: 'bun@1.3.5',
+      },
+      cliPackage: {
+        name: '@synsci/openscience',
+        version: '1.2.3',
+      },
+      modelsSnapshot: {
+        relativePath: 'backend/cli/src/provider/models-snapshot.ts',
+        sha256: sha256File(path.join(openScienceRoot, 'backend/cli/src/provider/models-snapshot.ts')),
+      },
+    }))
+    expect(modulePackage.provenance.source.git).toBeUndefined()
+    expect(modulePackage.provenance.artifacts).toBeUndefined()
+    expect(modulePackage.provenance.warnings).toContain('openscience git provenance unavailable')
+    expect(JSON.stringify(modulePackage.provenance)).not.toContain(openScienceRoot)
   })
 
   test('Given compiled runtime flag without binary When package CLI runs Then it fails with compiled artifact details', async () => {
@@ -690,6 +771,12 @@ describe('OpenScience host app package builder', () => {
       runtimeDependencies: unknown[]
       resourceDependencies: Array<Record<string, unknown>>
       requiredArtifactGroups: Array<{ role: string }>
+      provenance: {
+        artifacts?: {
+          compiledBinarySha256?: string
+        }
+        warnings: string[]
+      }
     }
     expect(modulePackage.mode).toBe('compiled-binary')
     expect(modulePackage.dependencyMode).toBe('compiled-binary')
@@ -710,6 +797,10 @@ describe('OpenScience host app package builder', () => {
       },
     ])
     expect(modulePackage.requiredArtifactGroups.map((group) => group.role).sort()).toEqual(['server', 'skills'])
+    expect(modulePackage.provenance.artifacts?.compiledBinarySha256).toBe(sha256File(compiledBinaryPath))
+    expect(modulePackage.provenance.warnings).toContain('openscience git provenance unavailable')
+    expect(JSON.stringify(modulePackage.provenance)).not.toContain(openScienceRoot)
+    expect(JSON.stringify(modulePackage.provenance)).not.toContain(compiledBinaryPath)
 
     const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
       packages: Array<{
@@ -1282,6 +1373,7 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'node_modules/.bun/unused@1.0.0/node_modules/unused/package.json'), '{"name":"unused"}\n')
   writeJson(path.join(openScienceRoot, 'backend/cli/package.json'), {
     name: '@synsci/openscience',
+    version: '1.2.3',
     dependencies: {
       '@synsci/plugin': 'workspace:*',
       '@synsci/script': 'workspace:*',
@@ -1301,6 +1393,7 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   symlinkSync('../../../node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash', path.join(openScienceRoot, 'backend/cli/node_modules/tree-sitter-bash'))
   symlinkSync('../../../node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty', path.join(openScienceRoot, 'backend/cli/node_modules/bun-pty'))
   writeText(path.join(openScienceRoot, 'backend/cli/src/index.ts'), 'export {}\n')
+  writeText(path.join(openScienceRoot, 'backend/cli/src/provider/models-snapshot.ts'), 'export const models = []\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/server.ts'), 'export function serve() {}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/routes/global.ts'), 'export const health = true\n')
   writeText(path.join(openScienceRoot, 'backend/cli/skills/research/example/SKILL.md'), 'name: example\n')

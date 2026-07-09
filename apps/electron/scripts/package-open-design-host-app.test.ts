@@ -173,6 +173,44 @@ type ResourceDependencyMetadata = {
   }>
 }
 
+type PackageProvenance = {
+  schemaVersion: string
+  generatedAt: string
+  platform: {
+    os: string
+    arch: string
+    platformArch: string
+  }
+  builder: {
+    name: string
+    version?: string
+    script: string
+    tools: {
+      bun?: string
+      node?: string
+    }
+    git?: {
+      commit: string
+      describe?: string
+      dirty: boolean
+    }
+  }
+  source: {
+    id: string
+    package?: {
+      name?: string
+      version?: string
+      packageManager?: string
+    }
+    git?: {
+      commit: string
+      describe?: string
+      dirty: boolean
+    }
+  }
+  warnings: string[]
+}
+
 type PackageSizeReport = {
   schemaVersion: string
   dependencyMode: string
@@ -341,12 +379,15 @@ describe('OpenDesign host app package builder', () => {
     const modulePackage = JSON.parse(new AdmZip(archivePath)
       .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
       channel: string
+      version?: string
       runtimeManifest: string
       dependencyMaterializationReport: string
       runtimeDependencies: Array<{ id: string }>
       resourceDependencies: Array<{ id: string; delivery?: string }>
+      provenance: PackageProvenance
     }
     expect(modulePackage.channel).toBe('stable')
+    expect(modulePackage.version).toBe('0.1.0')
     expect(modulePackage.runtimeManifest).toBe('SIMULATOR_RUNTIME_MANIFEST.json')
     expect(modulePackage.dependencyMaterializationReport).toBe('SIMULATOR_DEPENDENCY_MATERIALIZATION.json')
     expect(modulePackage.runtimeDependencies).toContainEqual(expect.objectContaining({ id: 'node' }))
@@ -354,6 +395,39 @@ describe('OpenDesign host app package builder', () => {
       id: 'open-design-resources',
       delivery: 'bundled',
     }))
+    expect(modulePackage.provenance).toMatchObject({
+      schemaVersion: 'simulator-host-app-package-provenance-v0',
+      platform: {
+        os: process.platform,
+        arch: process.arch,
+        platformArch: `${process.platform}-${process.arch}`,
+      },
+      builder: {
+        name: '@proma/electron',
+        script: 'package-open-design-host-app.ts',
+      },
+      source: {
+        id: 'open-design',
+        package: {
+          name: 'open-design',
+          version: '0.1.0',
+          packageManager: 'pnpm@10.33.2',
+        },
+      },
+    })
+    expect(Number.isNaN(Date.parse(modulePackage.provenance.generatedAt))).toBe(false)
+    expect(modulePackage.provenance.builder.tools.bun).toEqual(expect.any(String))
+    if (modulePackage.provenance.builder.git) {
+      expect(modulePackage.provenance.builder.git).toEqual(expect.objectContaining({
+        commit: expect.stringMatching(/^[a-f0-9]{40}$/),
+        dirty: expect.any(Boolean),
+      }))
+    }
+    expect(modulePackage.provenance.source.git).toBeUndefined()
+    expect(modulePackage.provenance.warnings).toContain(
+      'open-design git provenance unavailable; git command failed or source root is not a git repository',
+    )
+    expect(JSON.stringify(modulePackage.provenance)).not.toContain(openDesignRoot)
 
     expect(packageSizeReport).toMatchObject({
       schemaVersion: 'simulator-open-design-package-size-report-v0',

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,6 +47,46 @@ interface RuntimeNodeModulesResourcePackResult {
   uncompressedBytes: number
   resourceDirectoryName: string
   manifestFileName: string
+}
+
+interface OpenDesignHostAppPackageProvenance {
+  schemaVersion: 'simulator-host-app-package-provenance-v0'
+  generatedAt: string
+  platform: {
+    os: NodeJS.Platform
+    arch: NodeJS.Architecture
+    platformArch: string
+  }
+  builder: {
+    name: '@proma/electron'
+    version?: string
+    script: 'package-open-design-host-app.ts'
+    tools: OpenDesignHostAppPackageToolVersions
+    git?: OpenDesignHostAppPackageGitInfo
+  }
+  source: {
+    id: 'open-design'
+    package?: OpenDesignHostAppPackageInfo
+    git?: OpenDesignHostAppPackageGitInfo
+  }
+  warnings: string[]
+}
+
+interface OpenDesignHostAppPackageToolVersions {
+  bun?: string
+  node?: string
+}
+
+interface OpenDesignHostAppPackageGitInfo {
+  commit: string
+  describe?: string
+  dirty: boolean
+}
+
+interface OpenDesignHostAppPackageInfo {
+  name?: string
+  version?: string
+  packageManager?: string
 }
 
 interface PackageSymlinkRecord {
@@ -578,7 +619,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   })
   const inputStats = collectPackageInputStats(options.openDesignRoot, installRootFiles.files)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
+  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion, options.openDesignRoot)
   const dependencyMaterializationBuffer = Buffer.from(
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
@@ -627,6 +668,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   const packagedModulePackageBuffer = createModulePackageManifestBuffer(
     runtimeManifest,
     packageVersion,
+    options.openDesignRoot,
     runtimeNodeModulesResourcePack,
   )
   const packageSymlinksManifestBuffer = options.linkRuntimeNodeModules
@@ -764,6 +806,7 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
 function createModulePackageManifestBuffer(
   runtimeManifest: OpenDesignRuntimeManifest,
   version: string | undefined,
+  openDesignRoot: string,
   runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult,
 ): Buffer {
   return Buffer.from(JSON.stringify(omitUndefinedValues({
@@ -774,6 +817,7 @@ function createModulePackageManifestBuffer(
     mode: 'install-root-materialized',
     dependencyMode: runtimeManifest.dependencyMode,
     createdAt: new Date().toISOString(),
+    provenance: createOpenDesignHostAppPackageProvenance(openDesignRoot),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
     dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
     dependencyMaterialization: runtimeManifest.dependencyMaterialization,
@@ -791,6 +835,44 @@ function createModulePackageManifestBuffer(
       runtimeNodeModulesResourcePack,
     }),
   }), null, 2), 'utf-8')
+}
+
+function createOpenDesignHostAppPackageProvenance(openDesignRoot: string): OpenDesignHostAppPackageProvenance {
+  const warnings: string[] = []
+  const builderGit = readGitInfo(electronDir)
+  const sourceGit = readGitInfo(openDesignRoot)
+  const builderPackage = readPackageInfo(path.join(electronDir, 'package.json'))
+  const sourcePackage = readPackageInfo(path.join(openDesignRoot, 'package.json'))
+
+  if (!builderGit) {
+    warnings.push('builder git provenance unavailable; git command failed or source root is not a git repository')
+  }
+  if (!sourceGit) {
+    warnings.push('open-design git provenance unavailable; git command failed or source root is not a git repository')
+  }
+
+  return {
+    schemaVersion: 'simulator-host-app-package-provenance-v0',
+    generatedAt: new Date().toISOString(),
+    platform: {
+      os: process.platform,
+      arch: process.arch,
+      platformArch: `${process.platform}-${process.arch}`,
+    },
+    builder: {
+      name: '@proma/electron',
+      ...(builderPackage?.version ? { version: builderPackage.version } : {}),
+      script: 'package-open-design-host-app.ts',
+      tools: readToolVersions(),
+      ...(builderGit ? { git: builderGit } : {}),
+    },
+    source: {
+      id: 'open-design',
+      ...(sourcePackage ? { package: sourcePackage } : {}),
+      ...(sourceGit ? { git: sourceGit } : {}),
+    },
+    warnings,
+  }
 }
 
 function createOpenDesignResourceDependencies(options: {
@@ -2223,6 +2305,78 @@ function readPackageVersion(root: string): string | undefined {
   return typeof packageJson.version === 'string' && packageJson.version.trim().length > 0
     ? packageJson.version.trim()
     : undefined
+}
+
+function readPackageInfo(packageJsonPath: string): OpenDesignHostAppPackageInfo | undefined {
+  try {
+    const value = readJsonFile(packageJsonPath) as {
+      name?: unknown
+      version?: unknown
+      packageManager?: unknown
+    }
+    const info: OpenDesignHostAppPackageInfo = {
+      ...(typeof value.name === 'string' ? { name: value.name } : {}),
+      ...(typeof value.version === 'string' ? { version: value.version } : {}),
+      ...(typeof value.packageManager === 'string' ? { packageManager: value.packageManager } : {}),
+    }
+    return Object.keys(info).length > 0 ? info : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readToolVersions(): OpenDesignHostAppPackageToolVersions {
+  return {
+    bun: readCommandVersion(process.execPath, ['--version']),
+    node: readCommandVersion('node', ['--version']),
+  }
+}
+
+function readCommandVersion(command: string, args: string[]): string | undefined {
+  try {
+    const output = execFileSync(command, args, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return output || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readGitInfo(sourceRoot: string): OpenDesignHostAppPackageGitInfo | null {
+  if (!existsSync(sourceRoot)) return null
+  try {
+    execGit(sourceRoot, ['rev-parse', '--show-toplevel'])
+    const commit = execGit(sourceRoot, ['rev-parse', 'HEAD'])
+    const describe = tryExecGit(sourceRoot, ['describe', '--tags', '--always', '--dirty'])
+    const statusShort = execGit(sourceRoot, ['status', '--short'])
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+    return {
+      commit,
+      ...(describe ? { describe } : {}),
+      dirty: statusShort.length > 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+function execGit(sourceRoot: string, args: string[]): string {
+  return execFileSync('git', ['-C', sourceRoot, ...args], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+}
+
+function tryExecGit(sourceRoot: string, args: string[]): string | undefined {
+  try {
+    return execGit(sourceRoot, args)
+  } catch {
+    return undefined
+  }
 }
 
 function jsonBuffer(value: unknown): Buffer {

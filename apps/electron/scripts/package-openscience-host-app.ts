@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -136,6 +137,52 @@ interface OpenSciencePackageSizeReport {
   inputs: PackageSizeInput[]
   largestInputs: PackageSizeInput[]
   sizeBudgetWarnings: PackageSizeWarning[]
+}
+
+interface OpenSciencePackageProvenance {
+  schemaVersion: 'simulator-host-app-package-provenance-v0'
+  generatedAt: string
+  platform: {
+    os: NodeJS.Platform
+    arch: NodeJS.Architecture
+    platformArch: string
+  }
+  builder: {
+    name: '@proma/electron'
+    version?: string
+    script: 'package-openscience-host-app.ts'
+    tools: {
+      bun?: string
+      node?: string
+    }
+    git?: PackageGitInfo
+  }
+  source: {
+    id: 'openscience'
+    package?: PackageInfo
+    cliPackage?: PackageInfo
+    git?: PackageGitInfo
+    modelsSnapshot?: {
+      relativePath: 'backend/cli/src/provider/models-snapshot.ts'
+      sha256?: string
+    }
+  }
+  artifacts?: {
+    compiledBinarySha256?: string
+  }
+  warnings: string[]
+}
+
+interface PackageInfo {
+  name?: string
+  version?: string
+  packageManager?: string
+}
+
+interface PackageGitInfo {
+  commit: string
+  describe?: string
+  dirty: boolean
 }
 
 interface PackageJsonSummary {
@@ -467,6 +514,7 @@ const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
 const ARCHIVE_SIZE_WARNING_BYTES = 250 * 1024 * 1024
 const UNCOMPRESSED_SIZE_WARNING_BYTES = 1024 * 1024 * 1024
+const OPENSCIENCE_MODELS_SNAPSHOT_RELATIVE_PATH = 'backend/cli/src/provider/models-snapshot.ts' as const
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
@@ -686,7 +734,10 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
     runtimeMode,
   )
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
+  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion, {
+    openScienceRoot: options.openScienceRoot,
+    compiledBinaryPath,
+  })
   const dependencyMaterializationBuffer = shouldWriteDependencyMaterializationReport(runtimeManifest)
     ? Buffer.from(JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2), 'utf-8')
     : undefined
@@ -921,6 +972,10 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
 function createModulePackageManifestBuffer(
   runtimeManifest: OpenScienceRuntimeManifest,
   version: string | undefined,
+  options: {
+    openScienceRoot: string
+    compiledBinaryPath?: string
+  },
 ): Buffer {
   return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
@@ -944,7 +999,165 @@ function createModulePackageManifestBuffer(
       includeRuntimeNodeModulesResourcePack: runtimeManifest.dependencyMode === 'resource-pack-runtime-node-modules',
     }),
     reportedUrl: REPORTED_URL_SEMANTICS,
+    provenance: createOpenSciencePackageProvenance(options.openScienceRoot, {
+      compiledBinaryPath: options.compiledBinaryPath,
+    }),
   }), null, 2), 'utf-8')
+}
+
+function createOpenSciencePackageProvenance(
+  openScienceRoot: string,
+  options: {
+    compiledBinaryPath?: string
+  } = {},
+): OpenSciencePackageProvenance {
+  const warnings: string[] = []
+  const builderGit = readOptionalGitInfo(electronDir, 'builder', warnings)
+  const sourceGit = readOptionalGitInfo(openScienceRoot, 'openscience', warnings)
+  const builderVersion = readPackageInfo(path.join(electronDir, 'package.json'))?.version
+  const sourcePackage = readPackageInfo(path.join(openScienceRoot, 'package.json'))
+  const cliPackage = readPackageInfo(path.join(openScienceRoot, 'backend', 'cli', 'package.json'))
+  const modelsSnapshot = readOpenScienceModelsSnapshot(openScienceRoot, warnings)
+  const artifacts = options.compiledBinaryPath
+    ? readCompiledBinaryArtifacts(options.compiledBinaryPath, warnings)
+    : undefined
+
+  return {
+    schemaVersion: 'simulator-host-app-package-provenance-v0',
+    generatedAt: new Date().toISOString(),
+    platform: {
+      os: process.platform,
+      arch: process.arch,
+      platformArch: `${process.platform}-${process.arch}`,
+    },
+    builder: {
+      name: '@proma/electron',
+      ...(builderVersion ? { version: builderVersion } : {}),
+      script: 'package-openscience-host-app.ts',
+      tools: readToolVersions(),
+      ...(builderGit ? { git: builderGit } : {}),
+    },
+    source: {
+      id: 'openscience',
+      ...(sourcePackage ? { package: sourcePackage } : {}),
+      ...(cliPackage ? { cliPackage } : {}),
+      ...(sourceGit ? { git: sourceGit } : {}),
+      ...(modelsSnapshot ? { modelsSnapshot } : {}),
+    },
+    ...(artifacts ? { artifacts } : {}),
+    warnings,
+  }
+}
+
+function readOptionalGitInfo(sourceRoot: string, label: string, warnings: string[]): PackageGitInfo | undefined {
+  const git = readGitInfo(sourceRoot)
+  if (!git) {
+    warnings.push(`${label} git provenance unavailable`)
+    return undefined
+  }
+  return git
+}
+
+function readGitInfo(sourceRoot: string): PackageGitInfo | null {
+  if (!existsSync(sourceRoot)) return null
+  try {
+    const commit = execGit(sourceRoot, ['rev-parse', 'HEAD'])
+    const describe = tryExecGit(sourceRoot, ['describe', '--tags', '--always', '--dirty'])
+    const statusShort = execGit(sourceRoot, ['status', '--short'])
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    return {
+      commit,
+      ...(describe ? { describe } : {}),
+      dirty: statusShort.length > 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+function execGit(sourceRoot: string, args: string[]): string {
+  return execFileSync('git', ['-C', sourceRoot, ...args], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+}
+
+function tryExecGit(sourceRoot: string, args: string[]): string | undefined {
+  try {
+    return execGit(sourceRoot, args)
+  } catch {
+    return undefined
+  }
+}
+
+function readToolVersions(): OpenSciencePackageProvenance['builder']['tools'] {
+  return {
+    bun: readCommandVersion(process.execPath, ['--version']),
+    node: readCommandVersion('node', ['--version']),
+  }
+}
+
+function readCommandVersion(command: string, args: string[]): string | undefined {
+  try {
+    const output = execFileSync(command, args, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return output || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readPackageInfo(packageJsonPath: string): PackageInfo | undefined {
+  try {
+    const value = readJsonFile(packageJsonPath) as {
+      name?: unknown
+      version?: unknown
+      packageManager?: unknown
+    }
+    const info: PackageInfo = {
+      ...(typeof value.name === 'string' ? { name: value.name } : {}),
+      ...(typeof value.version === 'string' ? { version: value.version } : {}),
+      ...(typeof value.packageManager === 'string' ? { packageManager: value.packageManager } : {}),
+    }
+    return Object.keys(info).length > 0 ? info : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readOpenScienceModelsSnapshot(
+  openScienceRoot: string,
+  warnings: string[],
+): OpenSciencePackageProvenance['source']['modelsSnapshot'] | undefined {
+  const absolutePath = path.join(openScienceRoot, OPENSCIENCE_MODELS_SNAPSHOT_RELATIVE_PATH)
+  try {
+    if (!existsSync(absolutePath) || !lstatSync(absolutePath).isFile()) throw new Error('missing models snapshot')
+    return {
+      relativePath: OPENSCIENCE_MODELS_SNAPSHOT_RELATIVE_PATH,
+      sha256: sha256File(absolutePath),
+    }
+  } catch {
+    warnings.push(`openscience models snapshot sha256 unavailable: ${OPENSCIENCE_MODELS_SNAPSHOT_RELATIVE_PATH}`)
+    return undefined
+  }
+}
+
+function readCompiledBinaryArtifacts(
+  compiledBinaryPath: string,
+  warnings: string[],
+): OpenSciencePackageProvenance['artifacts'] | undefined {
+  try {
+    return {
+      compiledBinarySha256: sha256File(compiledBinaryPath),
+    }
+  } catch {
+    warnings.push('compiled OpenScience binary sha256 unavailable')
+    return undefined
+  }
 }
 
 function createOpenScienceResourceDependencies(options: {
