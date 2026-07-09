@@ -198,54 +198,40 @@ function createSignedCatalogFixture(): {
 
 function createSystemBunRuntimePackFixture(): void {
   const binaryName = process.platform === 'win32' ? 'bun.exe' : 'bun'
-  const runtimeBinDir = path.join(
-    hostStateDir,
-    'resources',
-    'runtimes',
-    'bun',
-    `${process.platform}-${process.arch}`,
-    'bin',
-  )
-  mkdirSync(runtimeBinDir, { recursive: true })
-  const targetPath = path.join(runtimeBinDir, binaryName)
-  copyFileSync(process.execPath, targetPath)
-  chmodSync(targetPath, 0o755)
+  const runtimeSourceRoot = path.join(hostStateDir, 'runtime-pack-sources', 'bun')
+  const sourceBinaryPath = path.join(runtimeSourceRoot, binaryName)
+  rmSync(runtimeSourceRoot, { recursive: true, force: true })
+  mkdirSync(runtimeSourceRoot, { recursive: true })
+  copyFileSync(process.execPath, sourceBinaryPath)
+  chmodSync(sourceBinaryPath, 0o755)
+
+  const result = packageRuntimePackFixture({
+    id: 'bun',
+    name: 'Bun',
+    sourceRoot: runtimeSourceRoot,
+    binary: binaryName,
+    errorPrefix: 'Bun runtime pack build failed',
+  })
+  const bundledBunPath = result.binaryPath && isBunExecutable(result.binaryPath)
+    ? result.binaryPath
+    : null
+  if (!bundledBunPath) {
+    throw new Error(`Packaged Bun runtime pack is not executable as Bun: ${result.runtimeRoot ?? runtimeSourceRoot}`)
+  }
+  console.log(`[${smokeLabel}] using Bun runtime pack for OpenScience: ${process.execPath} -> ${bundledBunPath}`)
 }
 
 function createNode24RuntimePackFixture(): void {
   const source = resolveNode24RuntimeSource()
   assertSafeNode24RuntimeRoot(source)
   const binaryRelativePath = normalizeRelativePath(path.relative(source.runtimeRoot, source.nodePath))
-  const resourcesDir = path.join(hostStateDir, 'resources')
-  let result: {
-    runtimeRoot?: string
-    binaryPath?: string
-  }
-  try {
-    const output = execFileSync('bun', [
-      'run',
-      'scripts/package-host-app-runtime-pack.ts',
-      '--id',
-      'node24',
-      '--name',
-      'Node.js 24',
-      '--source-root',
-      source.runtimeRoot,
-      '--out-dir',
-      resourcesDir,
-      '--binary',
-      binaryRelativePath,
-      '--platform-arch',
-      `${process.platform}-${process.arch}`,
-    ], {
-      cwd: electronDir,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    result = JSON.parse(output) as typeof result
-  } catch (error) {
-    throw new Error(`Node 24 runtime pack build failed\n${formatExecError(error)}`)
-  }
+  const result = packageRuntimePackFixture({
+    id: 'node24',
+    name: 'Node.js 24',
+    sourceRoot: source.runtimeRoot,
+    binary: binaryRelativePath,
+    errorPrefix: 'Node 24 runtime pack build failed',
+  })
 
   const runtimeRoot = result.runtimeRoot
   if (!runtimeRoot) {
@@ -258,6 +244,46 @@ function createNode24RuntimePackFixture(): void {
     throw new Error(`Packaged Node 24 runtime pack is not executable as Node 24: ${runtimeRoot}`)
   }
   console.log(`[${smokeLabel}] using Node 24 runtime pack for OpenDesign: ${source.nodePath} -> ${copiedNodePath}`)
+}
+
+function packageRuntimePackFixture(options: {
+  id: string
+  name: string
+  sourceRoot: string
+  binary: string
+  errorPrefix: string
+}): {
+  runtimeRoot?: string
+  binaryPath?: string
+} {
+  try {
+    const output = execFileSync('bun', [
+      'run',
+      'scripts/package-host-app-runtime-pack.ts',
+      '--id',
+      options.id,
+      '--name',
+      options.name,
+      '--source-root',
+      options.sourceRoot,
+      '--out-dir',
+      path.join(hostStateDir, 'resources'),
+      '--binary',
+      options.binary,
+      '--platform-arch',
+      `${process.platform}-${process.arch}`,
+    ], {
+      cwd: electronDir,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    return JSON.parse(output) as {
+      runtimeRoot?: string
+      binaryPath?: string
+    }
+  } catch (error) {
+    throw new Error(`${options.errorPrefix}\n${formatExecError(error)}`)
+  }
 }
 
 function createOpenDesignRealCatalogPackage(): unknown {
@@ -421,6 +447,18 @@ function isNode24Executable(nodePath: string): boolean {
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
     return /^v?24\./.test(version)
+  } catch {
+    return false
+  }
+}
+
+function isBunExecutable(bunPath: string): boolean {
+  try {
+    const version = execFileSync(bunPath, ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return /^\d+\.\d+\.\d+/.test(version)
   } catch {
     return false
   }
