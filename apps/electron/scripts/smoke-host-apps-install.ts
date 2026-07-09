@@ -25,7 +25,7 @@
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -42,7 +42,8 @@ const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const useRealOpenDesignPackage = process.argv.includes('--real-open-design-package')
-const useOpenDesignRuntimeResourcePack = process.argv.includes('--open-design-runtime-resource-pack')
+const useOpenDesignLinkRuntimeNodeModules = process.argv.includes('--open-design-link-runtime-node-modules')
+const useOpenDesignRuntimeResourcePack = process.argv.includes('--open-design-runtime-resource-pack') || useOpenDesignLinkRuntimeNodeModules
 const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
 const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-install')
 const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-runtime-node-modules')
@@ -50,6 +51,7 @@ const useOpenScienceRuntimeResourcePack = process.argv.includes('--openscience-r
 const openDesignRootOverride = readArgValue('--open-design-root')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = resolveSmokeLabel()
+const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-install-smoke-'))
@@ -61,10 +63,11 @@ const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
+let failed = false
 
 try {
   if (useOpenDesignRuntimeResourcePack && !useRealOpenDesignPackage) {
-    throw new Error('--open-design-runtime-resource-pack requires --real-open-design-package')
+    throw new Error('--open-design-runtime-resource-pack and --open-design-link-runtime-node-modules require --real-open-design-package')
   }
   if (useOpenScienceOnlineInstall && !useRealOpenSciencePackage) {
     throw new Error('--openscience-online-install requires --real-openscience-package')
@@ -117,7 +120,10 @@ try {
   console.log(`[${smokeLabel}] ${result.list}`)
   console.log(`[${smokeLabel}] ok`)
 } catch (error) {
+  failed = true
   console.error(`[${smokeLabel}] failed: ${error instanceof Error ? error.message : String(error)}`)
+  printHostAppLogTail('open-design')
+  printHostAppLogTail('openscience')
   printTail('vite', viteProcess)
   printTail('electron', electronProcess)
   process.exitCode = 1
@@ -125,7 +131,11 @@ try {
   await stopProcess(electronProcess)
   killProcessListeningOnPort(cdpPort)
   await stopProcess(viteProcess)
-  rmSync(smokeHome, { recursive: true, force: true })
+  if (keepArtifacts || failed) {
+    console.error(`[${smokeLabel}] keeping artifacts at ${smokeHome}`)
+  } else {
+    rmSync(smokeHome, { recursive: true, force: true })
+  }
 }
 
 function createSignedCatalogFixture(): {
@@ -210,10 +220,11 @@ function createNode24RuntimePackFixture(): void {
 function createOpenDesignRealCatalogPackage(): unknown {
   const outDir = path.join(fixturesDir, 'open-design-real-package')
   const args = ['run', 'scripts/package-open-design-host-app.ts', '--out-dir', outDir]
-  if (useOpenDesignRuntimeResourcePack) args.push('--externalize-runtime-node-modules')
+  if (useOpenDesignLinkRuntimeNodeModules) args.push('--link-runtime-node-modules')
+  else if (useOpenDesignRuntimeResourcePack) args.push('--externalize-runtime-node-modules')
   if (openDesignRootOverride) args.push('--open-design-root', openDesignRootOverride)
 
-  console.log(`[${smokeLabel}] packaging real OpenDesign host app${useOpenDesignRuntimeResourcePack ? ' (pnpm store resource pack)' : ''}`)
+  console.log(`[${smokeLabel}] packaging real OpenDesign host app${formatOpenDesignPackageMode()}`)
   try {
     execFileSync('bun', args, {
       cwd: electronDir,
@@ -235,6 +246,12 @@ function createOpenDesignRealCatalogPackage(): unknown {
   ))
   if (!entry) throw new Error(`OpenDesign real package catalog entry missing: ${catalogPath}`)
   return entry
+}
+
+function formatOpenDesignPackageMode(): string {
+  if (useOpenDesignLinkRuntimeNodeModules) return ' (linked pnpm store resource pack)'
+  if (useOpenDesignRuntimeResourcePack) return ' (pnpm store resource pack)'
+  return ''
 }
 
 function createOpenScienceRealCatalogPackage(): unknown {
@@ -408,6 +425,7 @@ function isNodeBinaryName(value: string): boolean {
 
 function resolveSmokeLabel(): string {
   if (useRealOpenDesignPackage && useRealOpenSciencePackage) return 'smoke:host-apps-package-start:combined'
+  if (useRealOpenDesignPackage && useOpenDesignLinkRuntimeNodeModules) return 'smoke:host-apps-package-start:open-design:offline-runtime-pack'
   if (useRealOpenDesignPackage && useOpenDesignRuntimeResourcePack) return 'smoke:host-apps-package-start:open-design:runtime-resource-pack'
   if (useRealOpenDesignPackage) return 'smoke:host-apps-package-start:open-design'
   if (!useRealOpenSciencePackage) return 'smoke:host-apps-install'
@@ -546,8 +564,10 @@ function assertOpenDesignRuntimeResourcePackInstalled(installedRoot: string): vo
 
   const runtimeManifest = JSON.parse(readFileSync(path.join(installedRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), 'utf-8')) as {
     dependencyMaterialization?: {
+      nodeModulesBundled?: boolean
       pnpmVirtualStoreProvidedByResourcePack?: boolean
       pnpmVirtualStoreResourcePackId?: string
+      packageSymlinksProvided?: boolean
     }
   }
   if (
@@ -555,6 +575,12 @@ function assertOpenDesignRuntimeResourcePackInstalled(installedRoot: string): vo
     runtimeManifest.dependencyMaterialization?.pnpmVirtualStoreResourcePackId !== 'open-design-runtime-node-modules'
   ) {
     throw new Error(`OpenDesign runtime resource-pack manifest metadata is invalid: ${JSON.stringify(runtimeManifest.dependencyMaterialization)}`)
+  }
+  if (useOpenDesignLinkRuntimeNodeModules && (
+    runtimeManifest.dependencyMaterialization?.nodeModulesBundled !== true ||
+    runtimeManifest.dependencyMaterialization?.packageSymlinksProvided !== true
+  )) {
+    throw new Error(`OpenDesign offline runtime-pack manifest metadata is invalid: ${JSON.stringify(runtimeManifest.dependencyMaterialization)}`)
   }
 }
 
@@ -677,6 +703,50 @@ function printTail(label: string, child?: ChildProcessWithoutNullStreams): void 
   if (!child) return
   const tail = outputTails.get(child)?.trim()
   if (tail) console.error(`[${smokeLabel}] ${label} output tail:\n${tail}`)
+}
+
+function printHostAppLogTail(appId: 'open-design' | 'openscience'): void {
+  const logPaths = [
+    path.join(hostStateDir, 'logs', appId, 'latest.log'),
+    ...findHostAppNestedLogPaths(appId),
+  ]
+  for (const logPath of logPaths) {
+    if (!existsSync(logPath)) continue
+    const tail = readFileSync(logPath, 'utf-8').slice(-12_000).trim()
+    if (tail) console.error(`[${smokeLabel}] ${appId} log tail (${logPath}):\n${tail}`)
+  }
+}
+
+function findHostAppNestedLogPaths(appId: 'open-design' | 'openscience'): string[] {
+  const roots = [
+    path.join(hostStateDir, appId),
+    path.join(simulatorRoot, 'vendor', appId),
+  ]
+  const matches: string[] = []
+  for (const root of roots) {
+    findLogFiles(root, matches, 5)
+  }
+  return matches
+}
+
+function findLogFiles(root: string, matches: string[], maxDepth: number): void {
+  if (maxDepth < 0 || !existsSync(root)) return
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name)
+    if (entry.isFile() && entry.name.endsWith('.log')) {
+      matches.push(entryPath)
+      continue
+    }
+    if (entry.isDirectory()) {
+      findLogFiles(entryPath, matches, maxDepth - 1)
+    }
+  }
 }
 
 function readArgValue(flag: string): string | undefined {

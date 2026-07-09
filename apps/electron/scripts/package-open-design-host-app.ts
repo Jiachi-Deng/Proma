@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -16,6 +16,7 @@ interface CliOptions {
   outDir: string
   dryRun: boolean
   externalizeRuntimeNodeModules: boolean
+  linkRuntimeNodeModules: boolean
 }
 
 interface PackageResult {
@@ -48,6 +49,11 @@ interface RuntimeNodeModulesResourcePackResult {
 interface PackageSymlinkRecord {
   path: string
   target: string
+}
+
+interface RuntimePnpmStorePackageSources {
+  packageDirectories: string[]
+  symlinks: PackageSymlinkRecord[]
 }
 
 interface PackageJsonSummary {
@@ -135,7 +141,7 @@ interface DependencyMaterializationPlan {
     dependencyNameCount: number
     resolvedPackageCount: number
     unresolvedPackageCount: number
-    traversalFields: Array<'dependencies' | 'optionalDependencies'>
+    traversalFields: Array<'dependencies' | 'optionalDependencies' | 'peerDependencies'>
     queue: DependencyMaterializationQueueEntry[]
   }
   blockedNativePackages: DependencyNativePackageBlocker[]
@@ -259,12 +265,13 @@ interface OpenDesignRuntimeManifest {
 interface OpenDesignDependencyMaterializationReport {
   schemaVersion: 'simulator-open-design-dependency-materialization-v0'
   strategy: 'runtime-pruned-pnpm-prod-install'
-  status: 'requires-install-materialization'
+  status: 'requires-install-materialization' | 'provided-by-resource-pack'
   standaloneReady: true
   installRoot: '.'
-  nodeModulesBundled: false
+  nodeModulesBundled: boolean
   pnpmVirtualStoreProvidedByResourcePack: boolean
   pnpmVirtualStoreResourcePackId?: string
+  packageSymlinksProvided?: boolean
   installRootManifests: InstallRootManifestsSummary
   isolatedInstallRootVerification: {
     installCommand: string[]
@@ -410,6 +417,7 @@ const EXPECTED_ROOT_MARKERS = [
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'open-design-runtime-node-modules'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST.json'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
+const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
@@ -428,6 +436,7 @@ function parseArgs(args: string[]): CliOptions {
   let outDir = process.env.PROMA_OPEN_DESIGN_PACKAGE_OUT_DIR?.trim() || defaultOutDir
   let dryRun = process.env.PROMA_OPEN_DESIGN_PACKAGE_DRY_RUN === '1'
   let externalizeRuntimeNodeModules = process.env.PROMA_OPEN_DESIGN_PACKAGE_EXTERNALIZE_RUNTIME_NODE_MODULES === '1'
+  let linkRuntimeNodeModules = process.env.PROMA_OPEN_DESIGN_PACKAGE_LINK_RUNTIME_NODE_MODULES === '1'
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
@@ -450,28 +459,36 @@ function parseArgs(args: string[]): CliOptions {
       externalizeRuntimeNodeModules = true
       continue
     }
+    if (arg === '--link-runtime-node-modules') {
+      externalizeRuntimeNodeModules = true
+      linkRuntimeNodeModules = true
+      continue
+    }
     if (arg === '--help' || arg === '-h') {
       printHelp()
       process.exit(0)
     }
     throw new Error(`Unknown argument: ${arg}`)
   }
+  if (linkRuntimeNodeModules) externalizeRuntimeNodeModules = true
 
   return {
     openDesignRoot: path.resolve(openDesignRoot),
     outDir: path.resolve(outDir),
     dryRun,
     externalizeRuntimeNodeModules,
+    linkRuntimeNodeModules,
   }
 }
 
 function printHelp(): void {
   console.log([
-    'Usage: bun run scripts/package-open-design-host-app.ts [--open-design-root <path>] [--out-dir <path>] [--dry-run] [--externalize-runtime-node-modules]',
+    'Usage: bun run scripts/package-open-design-host-app.ts [--open-design-root <path>] [--out-dir <path>] [--dry-run] [--externalize-runtime-node-modules] [--link-runtime-node-modules]',
     '',
     'Creates a source-layout OpenDesign Host App package zip and catalog JSON.',
     '--dry-run prints the runtime manifest and package input summary without writing zip/catalog files.',
     '--externalize-runtime-node-modules writes node_modules/.pnpm to a resource pack and declares a mount for the installed module.',
+    '--link-runtime-node-modules writes package-level node_modules symlinks so install can skip pnpm materialization after mounting the resource pack.',
     'The output is useful for installer/catalog validation, but is not standalone until dependency bundling is solved.',
   ].join('\n'))
 }
@@ -483,6 +500,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   const installRootFiles = createPrunedInstallRootFiles(options.openDesignRoot)
   const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot, installRootFiles.summary, {
     externalizeRuntimeNodeModules: options.externalizeRuntimeNodeModules,
+    linkRuntimeNodeModules: options.linkRuntimeNodeModules,
   })
   const inputStats = collectPackageInputStats(options.openDesignRoot, installRootFiles.files)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
@@ -544,6 +562,13 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
 
   zip.addFile('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
   fileCount += 1
+  if (options.linkRuntimeNodeModules) {
+    zip.addFile(
+      `open-design/${PACKAGE_SYMLINKS_MANIFEST}`,
+      createPackageSymlinksManifestBuffer(createOpenDesignPackageSymlinkRecords(runtimeManifest)),
+    )
+    fileCount += 1
+  }
 
   zip.writeZip(archivePath)
   const sha256 = sha256File(archivePath)
@@ -718,14 +743,14 @@ function createRuntimeNodeModulesResourcePack(options: {
     id: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
     version,
   }, null, 2), 'utf-8')
-  const packageDirectories = collectRuntimePnpmStorePackageDirectories(options.runtimeManifest)
-  const symlinks: PackageSymlinkRecord[] = []
+  const packageSources = collectRuntimePnpmStorePackageSources(options.openDesignRoot, options.runtimeManifest)
+  const symlinks: PackageSymlinkRecord[] = [...packageSources.symlinks]
   let fileCount = 0
   let uncompressedBytes = resourceManifestBuffer.length
 
   zip.addFile(`${resourceDirectoryName}/${manifestFileName}`, resourceManifestBuffer)
   fileCount += 1
-  for (const packageDirectory of packageDirectories) {
+  for (const packageDirectory of packageSources.packageDirectories) {
     fileCount += addDirectoryToResourcePackZipWithSymlinkManifest(
       zip,
       options.openDesignRoot,
@@ -764,19 +789,96 @@ function createRuntimeNodeModulesResourcePack(options: {
   }
 }
 
-function collectRuntimePnpmStorePackageDirectories(runtimeManifest: OpenDesignRuntimeManifest): string[] {
+function collectRuntimePnpmStorePackageSources(
+  openDesignRoot: string,
+  runtimeManifest: OpenDesignRuntimeManifest,
+): RuntimePnpmStorePackageSources {
   const copyPlan = runtimeManifest.dependencyLayout.copyPlan
-  const plannedPaths = uniqueSorted([
+  const initialPaths = uniqueSorted([
     ...copyPlan.entries.map((entry) => entry.sourcePath),
     ...copyPlan.materializationPlan.transitiveClosure.queue.map((entry) => entry.resolvedPath),
   ].filter((value): value is string => Boolean(value)))
     .filter(isPnpmStorePackagePath)
 
-  return plannedPaths.length > 0 ? plannedPaths : ['node_modules/.pnpm']
+  if (initialPaths.length === 0) {
+    return {
+      packageDirectories: ['node_modules/.pnpm'],
+      symlinks: [],
+    }
+  }
+
+  const packageDirectories = new Set<string>()
+  const symlinks = new Map<string, PackageSymlinkRecord>()
+  const visited = new Set<string>()
+
+  const visit = (sourcePath: string): void => {
+    const materializedPath = materializeRuntimePnpmStoreSource(openDesignRoot, sourcePath, symlinks)
+    if (!materializedPath || visited.has(materializedPath)) return
+    visited.add(materializedPath)
+    packageDirectories.add(materializedPath)
+
+    const packageJsonPath = path.join(openDesignRoot, materializedPath, 'package.json')
+    if (!existsSync(packageJsonPath)) return
+    const packageJson = readJsonFile(packageJsonPath) as {
+      dependencies?: Record<string, unknown>
+      optionalDependencies?: Record<string, unknown>
+      peerDependencies?: Record<string, unknown>
+    }
+    const dependencyNames = uniqueSorted([
+      ...Object.keys(packageJson.dependencies ?? {}),
+      ...Object.keys(packageJson.optionalDependencies ?? {}),
+      ...Object.keys(packageJson.peerDependencies ?? {}),
+    ])
+    for (const dependencyName of dependencyNames) {
+      const resolvedPath = resolveTransitiveDependencyPath(openDesignRoot, materializedPath, dependencyName)
+      if (resolvedPath && isPnpmStorePackagePath(resolvedPath)) visit(resolvedPath)
+    }
+  }
+
+  for (const sourcePath of initialPaths) visit(sourcePath)
+
+  return {
+    packageDirectories: uniqueSorted([...packageDirectories]),
+    symlinks: uniqueSortedSymlinks([...symlinks.values()]),
+  }
+}
+
+function createOpenDesignPackageSymlinkRecords(runtimeManifest: OpenDesignRuntimeManifest): PackageSymlinkRecord[] {
+  return uniqueSortedSymlinks(runtimeManifest.dependencyLayout.copyPlan.entries
+    .filter((entry) => entry.sourcePath && entry.sourceKind !== 'missing')
+    .map((entry) => ({
+      path: entry.destinationPath,
+      target: normalizePath(path.relative(path.dirname(entry.destinationPath), entry.sourcePath as string)),
+    })))
 }
 
 function isPnpmStorePackagePath(relativePath: string): boolean {
   return normalizePath(relativePath).startsWith('node_modules/.pnpm/')
+}
+
+function materializeRuntimePnpmStoreSource(
+  openDesignRoot: string,
+  sourcePath: string,
+  symlinks: Map<string, PackageSymlinkRecord>,
+): string | null {
+  const normalizedSourcePath = normalizePath(sourcePath)
+  if (!isPnpmStorePackagePath(normalizedSourcePath)) return null
+
+  const absolutePath = path.join(openDesignRoot, normalizedSourcePath)
+  if (!existsSync(absolutePath)) return null
+  const stats = lstatSync(absolutePath)
+  if (stats.isSymbolicLink()) {
+    const target = normalizePath(readlinkSync(absolutePath))
+    symlinks.set(`${normalizedSourcePath}\0${target}`, {
+      path: normalizedSourcePath,
+      target,
+    })
+
+    const resolvedTarget = normalizePath(path.relative(openDesignRoot, realpathSync(absolutePath)))
+    return isPnpmStorePackagePath(resolvedTarget) ? resolvedTarget : null
+  }
+  if (!stats.isDirectory()) return null
+  return normalizedSourcePath
 }
 
 function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRootFiles {
@@ -945,36 +1047,54 @@ function readOnlyBuiltDependencies(rootPackageJson: Record<string, unknown>): st
 function createDependencyMaterializationReport(
   installRootManifests: InstallRootManifestsSummary,
   knownNativeDependencies: readonly string[],
-  options: { externalizeRuntimeNodeModules: boolean },
+  options: {
+    externalizeRuntimeNodeModules: boolean
+    linkRuntimeNodeModules: boolean
+  },
 ): OpenDesignDependencyMaterializationReport {
   return {
     schemaVersion: 'simulator-open-design-dependency-materialization-v0',
     strategy: 'runtime-pruned-pnpm-prod-install',
-    status: 'requires-install-materialization',
+    status: options.linkRuntimeNodeModules ? 'provided-by-resource-pack' : 'requires-install-materialization',
     standaloneReady: true,
     installRoot: '.',
-    nodeModulesBundled: false,
+    nodeModulesBundled: options.linkRuntimeNodeModules,
     pnpmVirtualStoreProvidedByResourcePack: options.externalizeRuntimeNodeModules,
     pnpmVirtualStoreResourcePackId: options.externalizeRuntimeNodeModules
       ? RUNTIME_NODE_MODULES_RESOURCE_PACK_ID
       : undefined,
+    packageSymlinksProvided: options.linkRuntimeNodeModules ? true : undefined,
     installRootManifests,
     isolatedInstallRootVerification: {
       installCommand: [...OPEN_DESIGN_INSTALL_ROOT_INSTALL_COMMAND],
       launchCommand: ['node', 'apps/packaged/dist/headless.mjs'],
-      requiredBeforeStandalone: [
-        'Unzip package into an isolated install root.',
-        'Run the fixed pnpm production install from that install root using the same Node 24 runtime that will launch OpenDesign.',
-        'Run apps/packaged/dist/headless.mjs and require a localhost reported URL plus HTTP 200 web health.',
-      ],
+      requiredBeforeStandalone: options.linkRuntimeNodeModules
+        ? [
+            'Unzip package into an isolated install root.',
+            'Mount the OpenDesign runtime node_modules resource pack.',
+            'Restore package-level and resource-pack-level symlinks from the provided manifests.',
+            'Run apps/packaged/dist/headless.mjs and require a localhost reported URL plus HTTP 200 web health.',
+          ]
+        : [
+            'Unzip package into an isolated install root.',
+            'Run the fixed pnpm production install from that install root using the same Node 24 runtime that will launch OpenDesign.',
+            'Run apps/packaged/dist/headless.mjs and require a localhost reported URL plus HTTP 200 web health.',
+          ],
     },
     knownNativeDependencies: [...knownNativeDependencies],
     notes: [
-      'This first-stage OpenDesign package materializes dependencies from npm/pnpm cache at install time; it is launch-ready after materialization, but it is not yet an offline dependency bundle.',
-      options.externalizeRuntimeNodeModules
+      options.linkRuntimeNodeModules
+        ? 'This OpenDesign package profile is launch-ready after the runtime resource pack is mounted and package-level symlinks are restored.'
+        : 'This first-stage OpenDesign package materializes dependencies from npm/pnpm cache at install time; it is launch-ready after materialization, but it is not yet an offline dependency bundle.',
+      options.externalizeRuntimeNodeModules && !options.linkRuntimeNodeModules
         ? 'The pnpm virtual store is provided as a resource pack seed, but pnpm production materialization is still required to create package-level node_modules links before launch.'
         : undefined,
-      'Future resource/runtime packs should replace this online pnpm install with a signed dependency tree or packaged pnpm store.',
+      options.linkRuntimeNodeModules
+        ? 'Package-level node_modules links are provided by SIMULATOR_PACKAGE_SYMLINKS.json, so the installer can skip pnpm materialization after mounting the resource pack.'
+        : undefined,
+      options.linkRuntimeNodeModules
+        ? 'Future resource/runtime packs should further prune or split the signed dependency tree to reduce download size.'
+        : 'Future resource/runtime packs should replace this online pnpm install with a signed dependency tree or packaged pnpm store.',
     ].filter((item): item is string => Boolean(item)),
   }
 }
@@ -982,7 +1102,10 @@ function createDependencyMaterializationReport(
 function createOpenDesignRuntimeManifest(
   openDesignRoot: string,
   installRootManifests: InstallRootManifestsSummary,
-  options: { externalizeRuntimeNodeModules?: boolean } = {},
+  options: {
+    externalizeRuntimeNodeModules?: boolean
+    linkRuntimeNodeModules?: boolean
+  } = {},
 ): OpenDesignRuntimeManifest {
   const rootPackageJson = readJsonFile(path.join(openDesignRoot, 'package.json')) as {
     engines?: { node?: unknown }
@@ -1011,7 +1134,10 @@ function createOpenDesignRuntimeManifest(
   const dependencyMaterialization = createDependencyMaterializationReport(
     installRootManifests,
     knownNativeDependencies,
-    { externalizeRuntimeNodeModules: options.externalizeRuntimeNodeModules === true },
+    {
+      externalizeRuntimeNodeModules: options.externalizeRuntimeNodeModules === true,
+      linkRuntimeNodeModules: options.linkRuntimeNodeModules === true,
+    },
   )
 
   return {
@@ -1263,7 +1389,7 @@ function createDependencyMaterializationPlan(
       dependencyNameCount: uniqueSorted(transitiveQueue.map((entry) => entry.dependencyName)).length,
       resolvedPackageCount: transitiveQueue.filter((entry) => entry.status === 'resolved').length,
       unresolvedPackageCount: transitiveQueue.filter((entry) => entry.status === 'unresolved').length,
-      traversalFields: ['dependencies', 'optionalDependencies'],
+      traversalFields: ['dependencies', 'optionalDependencies', 'peerDependencies'],
       queue: transitiveQueue,
     },
     blockedNativePackages,
@@ -1280,7 +1406,7 @@ function createDependencyMaterializationPlan(
       {
         id: 'materialize-transitive-closure',
         status: transitiveQueue.some((entry) => entry.status === 'unresolved') ? 'blocked' : 'pending',
-        description: 'Walk dependencies and optionalDependencies from every copied package until the runtime closure is present under the install-root node_modules tree.',
+        description: 'Walk dependencies, optionalDependencies, and existing peer dependency links from every copied package until the runtime closure is present under the install-root node_modules tree.',
         dependsOn: ['materialize-direct-entry-points'],
       },
       {
