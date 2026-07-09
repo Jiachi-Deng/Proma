@@ -55,8 +55,8 @@ const openDesignRootOverride = readArgValue('--open-design-root')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = resolveSmokeLabel()
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
-const vitePort = 5173
-const cdpPort = await findFreePort(9333)
+let vitePort = 0
+let cdpPort = 0
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-install-smoke-'))
 const smokeUserData = resolve(smokeHome, 'user-data')
 const simulatorRoot = path.join(smokeHome, 'simulator')
@@ -89,10 +89,15 @@ try {
   }
 
   const catalogFixture = createSignedCatalogFixture()
+  vitePort = await findFreePort(5173)
+  cdpPort = await findFreePort(9333)
   await assertPortFree(vitePort, 'Vite renderer')
 
   console.log(`[${smokeLabel}] starting Vite on ${vitePort}`)
-  viteProcess = startProcess('bun', ['run', 'dev:vite'], process.env)
+  viteProcess = startProcess('bun', ['run', 'dev:vite'], {
+    ...process.env,
+    PROMA_VITE_PORT: String(vitePort),
+  })
   await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
 
   console.log(`[${smokeLabel}] starting Electron with CDP on ${cdpPort}`)
@@ -105,6 +110,7 @@ try {
     ...process.env,
     HOME: smokeHome,
     PROMA_DEV: '1',
+    PROMA_RENDERER_DEV_URL: `http://localhost:${vitePort}`,
     PROMA_DEV_USER_DATA: smokeUserData,
     PROMA_SIMULATOR_ROOT: simulatorRoot,
     PROMA_HOST_STATE_DIR: hostStateDir,

@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 import pkg from './package.json' with { type: 'json' }
 
+const devServerPort = Number(process.env.PROMA_VITE_PORT ?? 5173)
+
 export default defineConfig({
   plugins: [react()],
   define: {
@@ -21,7 +23,7 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: Number.isInteger(devServerPort) && devServerPort > 0 ? devServerPort : 5173,
     strictPort: true, // 确保使用指定端口，如被占用则报错
     open: false,
   },

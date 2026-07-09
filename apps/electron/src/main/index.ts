@@ -377,7 +377,7 @@ function createWindow(): void {
   }
 
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173')
+    mainWindow.loadURL(process.env.PROMA_RENDERER_DEV_URL || 'http://localhost:5173')
     mainWindow.webContents.openDevTools()
   } else {
     mainWindow.loadFile(rendererEntryPath)

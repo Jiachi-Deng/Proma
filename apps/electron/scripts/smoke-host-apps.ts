@@ -30,8 +30,8 @@ const startOpenScience = process.argv.includes('--start-openscience')
 const assertWorkspaceFill = process.argv.includes('--assert-workspace-fill') || process.env.PROMA_SMOKE_ASSERT_WORKSPACE_FILL === '1'
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const openDesignProfile = process.env.PROMA_OPEN_DESIGN_PROFILE?.trim() || 'source-dev'
-const vitePort = 5173
 const loopbackHosts = ['127.0.0.1', '::1'] as const
+const vitePort = await findFreePort(5173)
 const pageFrameIsolationRetryLimit = 5
 const pageFrameIsolationRetryDelayMs = 150
 const IFRAME_ISOLATION_EXPRESSION = `(() => ({
@@ -68,7 +68,10 @@ try {
 
   setStep('start-vite')
   console.log(`[smoke:host-apps] starting Vite on ${vitePort}`)
-  viteProcess = startProcess('bun', ['run', 'dev:vite'], process.env)
+  viteProcess = startProcess('bun', ['run', 'dev:vite'], {
+    ...process.env,
+    PROMA_VITE_PORT: String(vitePort),
+  })
   setStep('wait-vite')
   await waitForHttp(`http://localhost:${vitePort}`, () => isExited(viteProcess), 'Vite renderer')
 
@@ -152,6 +155,7 @@ function createElectronEnv(): NodeJS.ProcessEnv {
     ...process.env,
     HOME: smokeHome,
     PROMA_DEV: '1',
+    PROMA_RENDERER_DEV_URL: `http://localhost:${vitePort}`,
     PROMA_DEV_USER_DATA: smokeUserData,
     PROMA_HOST_STATE_DIR: hostStateDir,
   }
