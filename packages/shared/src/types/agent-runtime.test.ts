@@ -33,7 +33,7 @@ describe('Agent runtime shared contract', () => {
     expect(createDefaultClaudeRuntimeBinding({
       profileId: 'profile-1',
       adapterVersion: 'adapter-test',
-      capabilitySetVersion: 7,
+      capabilitySetVersion: '7',
       boundAt: 123,
       providerSessionId: 'sdk-session-1',
       binaryVersion: '0.3.201',
@@ -43,7 +43,7 @@ describe('Agent runtime shared contract', () => {
       kind: 'claude-sdk',
       profileId: 'profile-1',
       adapterVersion: 'adapter-test',
-      capabilitySetVersion: 7,
+      capabilitySetVersion: '7',
       boundAt: 123,
       providerSessionId: 'sdk-session-1',
       binaryVersion: '0.3.201',
@@ -59,7 +59,7 @@ describe('Agent runtime shared contract', () => {
       kind: 'codex-app-server',
       profileId: 'chatgpt-default',
       adapterVersion: '1',
-      capabilitySetVersion: 1,
+      capabilitySetVersion: '1',
       boundAt: 123,
       providerSessionId: 'thread-1',
       binaryVersion: '0.139.0',
@@ -70,6 +70,7 @@ describe('Agent runtime shared contract', () => {
     expect(isAgentRuntimeBinding({})).toBe(false)
     expect(isAgentRuntimeBinding({ ...claudeBinding, schemaVersion: 2 })).toBe(false)
     expect(isAgentRuntimeBinding({ ...claudeBinding, kind: 'fixture-runtime' })).toBe(false)
+    expect(isAgentRuntimeBinding({ ...claudeBinding, capabilitySetVersion: 1 })).toBe(false)
     expect(isAgentRuntimeBinding({ ...claudeBinding, providerSessionId: 42 })).toBe(false)
   })
 
@@ -77,7 +78,7 @@ describe('Agent runtime shared contract', () => {
     const binding = createDefaultClaudeRuntimeBinding({
       profileId: 'fake-profile',
       adapterVersion: 'fake-adapter',
-      capabilitySetVersion: 1,
+      capabilitySetVersion: '1',
       boundAt: 123,
     })
     const controller: AgentRuntimeController = {
@@ -98,6 +99,7 @@ describe('Agent runtime shared contract', () => {
           turnId: 'turn-1',
           type: 'run.completed',
           timestamp: 1,
+          payload: {},
         }
         await eventSink(event)
         return {
@@ -109,7 +111,7 @@ describe('Agent runtime shared contract', () => {
       },
       async stop() {},
       async queue(input) {
-        return input.uuid ?? 'queued-message'
+        queuedMessageId = input.uuid
       },
       isActive() {
         return false
@@ -117,6 +119,7 @@ describe('Agent runtime shared contract', () => {
       async dispose() {},
     }
     const events: AgentRuntimeEvent[] = []
+    let queuedMessageId: string | undefined
 
     const result = await controller.run(
       { sessionId: 'session-1', userMessage: 'hello', channelId: 'channel-1' },
@@ -127,11 +130,12 @@ describe('Agent runtime shared contract', () => {
 
     expect(controller.kind).toBe('claude-sdk')
     expect(controller.capabilities(binding).queue).toBe(true)
-    expect(await controller.queue?.({
+    await controller.queue?.({
       sessionId: 'session-1',
       userMessage: 'next',
       uuid: 'queue-1',
-    })).toBe('queue-1')
+    })
+    expect(queuedMessageId).toBe('queue-1')
     expect(events.map((event) => event.type)).toEqual(['run.completed'])
     expect(result).toEqual({
       runId: 'run-1',

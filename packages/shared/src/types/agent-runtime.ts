@@ -9,7 +9,7 @@ export interface AgentRuntimeBinding {
   kind: AgentRuntimeKind
   profileId: string
   adapterVersion: string
-  capabilitySetVersion: number
+  capabilitySetVersion: string
   boundAt: number
   /** Runtime 自己的会话标识，例如线程 ID；未建立 provider 会话时可省略。 */
   providerSessionId?: string
@@ -39,7 +39,7 @@ export interface AgentRuntimeEvent<TPayload = unknown> {
   itemId?: string
   type: string
   timestamp: number
-  payload?: TPayload
+  payload: TPayload
 }
 
 /** Runtime 能力开关；不支持的能力必须在 UI 下层拒绝。 */
@@ -85,7 +85,7 @@ export interface AgentRuntimeController {
   run(input: AgentSendInput, eventSink: AgentRuntimeEventSink): Promise<AgentRunResult>
   stop(sessionId: string): Promise<void>
   /** 仅 capabilities.queue 为 true 的 runtime 需要实现。 */
-  queue?(input: AgentQueueMessageInput): Promise<string>
+  queue?(input: AgentQueueMessageInput): Promise<void>
   isActive(sessionId: string): boolean
   dispose(): Promise<void>
 }
@@ -106,9 +106,7 @@ export function isAgentRuntimeBinding(value: unknown): value is AgentRuntimeBind
     && (binding.kind === 'claude-sdk' || binding.kind === 'codex-app-server')
     && isNonEmptyString(binding.profileId)
     && isNonEmptyString(binding.adapterVersion)
-    && typeof binding.capabilitySetVersion === 'number'
-    && Number.isInteger(binding.capabilitySetVersion)
-    && binding.capabilitySetVersion > 0
+    && isNonEmptyString(binding.capabilitySetVersion)
     && typeof binding.boundAt === 'number'
     && Number.isFinite(binding.boundAt)
     && isOptionalString(binding.providerSessionId)
@@ -123,7 +121,7 @@ export function createDefaultClaudeRuntimeBinding(
   const {
     profileId = 'default',
     adapterVersion = '1',
-    capabilitySetVersion = 1,
+    capabilitySetVersion = '1',
     boundAt = Date.now(),
     ...optionalMetadata
   } = overrides
