@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import AdmZip from 'adm-zip'
 import { OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS } from './host-app-package-fixtures'
 
@@ -157,6 +158,21 @@ type DryRunPackageOutput = {
   }
 }
 
+type ResourceDependencyMetadata = {
+  id: string
+  name?: string
+  required?: boolean
+  delivery?: string
+  downloadUrl?: string
+  sha256?: string
+  sizeBytes?: number
+  mounts?: Array<{
+    source: string
+    target: string
+    kind?: string
+  }>
+}
+
 afterEach(() => {
   for (const tempDir of tempDirs.splice(0)) {
     rmSync(tempDir, { recursive: true, force: true })
@@ -285,6 +301,62 @@ describe('OpenDesign host app package builder', () => {
       id: 'open-design-resources',
       delivery: 'bundled',
     }))
+  })
+
+  test('Given externalized runtime node_modules When package CLI runs Then catalog and module package declare offline resource pack dependency mounts', async () => {
+    const root = makeTempDir('proma-open-design-resource-pack-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
+      name: 'next',
+      version: '16.2.6',
+    })
+
+    const result = await runPackageCli(openDesignRoot, outDir, ['--externalize-runtime-node-modules'])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const archivePath = path.join(outDir, 'open-design-source-layout.zip')
+    const catalogPath = path.join(outDir, 'host-app-catalog.open-design.json')
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: ResourceDependencyMetadata[]
+        }
+      }>
+    }
+    const modulePackage = JSON.parse(new AdmZip(archivePath)
+      .readAsText('open-design/SIMULATOR_MODULE_PACKAGE.json')) as {
+      resourceDependencies: ResourceDependencyMetadata[]
+    }
+    const catalogDependency = catalog.packages[0]?.installation.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+    const moduleDependency = modulePackage.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+
+    expect(catalogDependency).toMatchObject({
+      id: 'open-design-runtime-node-modules',
+      delivery: 'resource-pack',
+      required: true,
+      mounts: [
+        {
+          source: 'node_modules/.pnpm',
+          target: 'node_modules/.pnpm',
+          kind: 'symlink-directory',
+        },
+      ],
+    })
+    expect(catalogDependency?.downloadUrl).toMatch(/^file:\/\//)
+    expect(catalogDependency?.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(catalogDependency?.sizeBytes).toBeGreaterThan(0)
+
+    const resourcePackPath = fileURLToPath(catalogDependency?.downloadUrl ?? '')
+    expect(existsSync(resourcePackPath)).toBe(true)
+    expect(catalogDependency?.sha256).toBe(sha256File(resourcePackPath))
+    expect(catalogDependency?.sizeBytes).toBe(readFileSync(resourcePackPath).byteLength)
+    expect(moduleDependency).toEqual(catalogDependency)
   })
 
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
@@ -778,4 +850,8 @@ function writeJson(filePath: string, value: unknown): void {
 function writeText(filePath: string, content: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true })
   writeFileSync(filePath, content, 'utf-8')
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }

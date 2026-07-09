@@ -15,6 +15,7 @@ interface CliOptions {
   openDesignRoot: string
   outDir: string
   dryRun: boolean
+  externalizeRuntimeNodeModules: boolean
 }
 
 interface PackageResult {
@@ -22,12 +23,31 @@ interface PackageResult {
   catalogPath?: string
   runtimeManifestPath?: string
   dependencyMaterializationReportPath?: string
+  runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult
   sha256?: string
   sizeBytes?: number
   fileCount: number
   uncompressedBytes: number
   expectedRootMarkers: string[]
   runtimeManifest: OpenDesignRuntimeManifest
+}
+
+interface RuntimeNodeModulesResourcePackResult {
+  id: string
+  name: string
+  version: string
+  archivePath: string
+  sha256: string
+  sizeBytes: number
+  fileCount: number
+  uncompressedBytes: number
+  resourceDirectoryName: string
+  manifestFileName: string
+}
+
+interface PackageSymlinkRecord {
+  path: string
+  target: string
 }
 
 interface PackageJsonSummary {
@@ -243,6 +263,8 @@ interface OpenDesignDependencyMaterializationReport {
   standaloneReady: true
   installRoot: '.'
   nodeModulesBundled: false
+  pnpmVirtualStoreProvidedByResourcePack: boolean
+  pnpmVirtualStoreResourcePackId?: string
   installRootManifests: InstallRootManifestsSummary
   isolatedInstallRootVerification: {
     installCommand: string[]
@@ -385,6 +407,10 @@ const EXPECTED_ROOT_MARKERS = [
   ...OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS,
 ]
 
+const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'open-design-runtime-node-modules'
+const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST.json'
+const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   const result = createOpenDesignPackage(options)
@@ -401,6 +427,7 @@ function parseArgs(args: string[]): CliOptions {
   let openDesignRoot = process.env.PROMA_OPEN_DESIGN_ROOT?.trim() || defaultOpenDesignRoot
   let outDir = process.env.PROMA_OPEN_DESIGN_PACKAGE_OUT_DIR?.trim() || defaultOutDir
   let dryRun = process.env.PROMA_OPEN_DESIGN_PACKAGE_DRY_RUN === '1'
+  let externalizeRuntimeNodeModules = process.env.PROMA_OPEN_DESIGN_PACKAGE_EXTERNALIZE_RUNTIME_NODE_MODULES === '1'
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
@@ -419,6 +446,10 @@ function parseArgs(args: string[]): CliOptions {
       dryRun = true
       continue
     }
+    if (arg === '--externalize-runtime-node-modules') {
+      externalizeRuntimeNodeModules = true
+      continue
+    }
     if (arg === '--help' || arg === '-h') {
       printHelp()
       process.exit(0)
@@ -430,15 +461,17 @@ function parseArgs(args: string[]): CliOptions {
     openDesignRoot: path.resolve(openDesignRoot),
     outDir: path.resolve(outDir),
     dryRun,
+    externalizeRuntimeNodeModules,
   }
 }
 
 function printHelp(): void {
   console.log([
-    'Usage: bun run scripts/package-open-design-host-app.ts [--open-design-root <path>] [--out-dir <path>] [--dry-run]',
+    'Usage: bun run scripts/package-open-design-host-app.ts [--open-design-root <path>] [--out-dir <path>] [--dry-run] [--externalize-runtime-node-modules]',
     '',
     'Creates a source-layout OpenDesign Host App package zip and catalog JSON.',
     '--dry-run prints the runtime manifest and package input summary without writing zip/catalog files.',
+    '--externalize-runtime-node-modules writes node_modules/.pnpm to a resource pack and declares a mount for the installed module.',
     'The output is useful for installer/catalog validation, but is not standalone until dependency bundling is solved.',
   ].join('\n'))
 }
@@ -448,10 +481,12 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   assertRequiredArtifacts(options.openDesignRoot)
   const packageVersion = readPackageVersion(options.openDesignRoot)
   const installRootFiles = createPrunedInstallRootFiles(options.openDesignRoot)
-  const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot, installRootFiles.summary)
+  const runtimeManifest = createOpenDesignRuntimeManifest(options.openDesignRoot, installRootFiles.summary, {
+    externalizeRuntimeNodeModules: options.externalizeRuntimeNodeModules,
+  })
   const inputStats = collectPackageInputStats(options.openDesignRoot, installRootFiles.files)
   const runtimeManifestBuffer = Buffer.from(JSON.stringify(runtimeManifest, null, 2), 'utf-8')
-  const modulePackageBuffer = createModulePackageManifestBuffer(packageVersion)
+  const modulePackageBuffer = createModulePackageManifestBuffer(runtimeManifest, packageVersion)
   const dependencyMaterializationBuffer = Buffer.from(
     JSON.stringify(runtimeManifest.dependencyMaterialization, null, 2),
     'utf-8',
@@ -472,6 +507,18 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   const catalogPath = path.join(options.outDir, 'host-app-catalog.open-design.json')
   const runtimeManifestPath = path.join(options.outDir, 'open-design-runtime-manifest.json')
   const dependencyMaterializationReportPath = path.join(options.outDir, 'open-design-dependency-materialization-report.json')
+  const runtimeNodeModulesResourcePack = options.externalizeRuntimeNodeModules
+    ? createRuntimeNodeModulesResourcePack({
+        outDir: options.outDir,
+        openDesignRoot: options.openDesignRoot,
+        packageVersion,
+      })
+    : undefined
+  const packagedModulePackageBuffer = createModulePackageManifestBuffer(
+    runtimeManifest,
+    packageVersion,
+    runtimeNodeModulesResourcePack,
+  )
   const zip = new AdmZip()
   let fileCount = 0
 
@@ -491,7 +538,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
   zip.addFile('open-design/SIMULATOR_RUNTIME_MANIFEST.json', runtimeManifestBuffer)
   fileCount += 1
 
-  zip.addFile('open-design/SIMULATOR_MODULE_PACKAGE.json', modulePackageBuffer)
+  zip.addFile('open-design/SIMULATOR_MODULE_PACKAGE.json', packagedModulePackageBuffer)
   fileCount += 1
 
   zip.addFile('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json', dependencyMaterializationBuffer)
@@ -509,7 +556,9 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
           source: 'downloadable',
           channel: 'stable',
           version: packageVersion,
-          installHint: 'OpenDesign source-layout package generated from local build outputs. Dependencies are not bundled yet.',
+          installHint: runtimeNodeModulesResourcePack
+            ? 'OpenDesign package with a pnpm virtual-store resource pack seed. A pnpm production materialization step is still required before launch.'
+            : 'OpenDesign source-layout package generated from local build outputs. Dependencies are not bundled yet.',
           downloadUrl: pathToFileURL(archivePath).toString(),
           archiveType: 'zip',
           sha256,
@@ -526,14 +575,10 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
               required: true,
             },
           ],
-          resourceDependencies: [
-            {
-              id: 'open-design-resources',
-              name: 'OpenDesign resources',
-              required: true,
-              delivery: 'bundled',
-            },
-          ],
+          resourceDependencies: createOpenDesignResourceDependencies({
+            includeRuntimeNodeModulesResourcePack: options.externalizeRuntimeNodeModules,
+            runtimeNodeModulesResourcePack,
+          }),
         },
       },
     ],
@@ -547,6 +592,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
     catalogPath,
     runtimeManifestPath,
     dependencyMaterializationReportPath,
+    runtimeNodeModulesResourcePack,
     sha256,
     sizeBytes,
     fileCount,
@@ -578,17 +624,22 @@ function formatPackageResultForCli(result: PackageResult, includeRuntimeManifest
   }
 }
 
-function createModulePackageManifestBuffer(version: string | undefined): Buffer {
+function createModulePackageManifestBuffer(
+  runtimeManifest: OpenDesignRuntimeManifest,
+  version: string | undefined,
+  runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult,
+): Buffer {
   return Buffer.from(JSON.stringify(omitUndefinedValues({
     schemaVersion: 'simulator-host-app-package-v0',
     id: 'open-design',
     channel: 'stable',
     version,
     mode: 'install-root-materialized',
-    dependencyMode: 'install-root-pnpm-prod-materialized',
+    dependencyMode: runtimeManifest.dependencyMode,
     createdAt: new Date().toISOString(),
     runtimeManifest: 'SIMULATOR_RUNTIME_MANIFEST.json',
     dependencyMaterializationReport: 'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    dependencyMaterialization: runtimeManifest.dependencyMaterialization,
     requiredArtifacts: OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS,
     runtimeDependencies: [
       {
@@ -598,15 +649,112 @@ function createModulePackageManifestBuffer(version: string | undefined): Buffer 
         required: true,
       },
     ],
-    resourceDependencies: [
-      {
-        id: 'open-design-resources',
-        name: 'OpenDesign resources',
-        required: true,
-        delivery: 'bundled',
-      },
-    ],
+    resourceDependencies: createOpenDesignResourceDependencies({
+      includeRuntimeNodeModulesResourcePack: runtimeManifest.dependencyMaterialization.pnpmVirtualStoreProvidedByResourcePack,
+      runtimeNodeModulesResourcePack,
+    }),
   }), null, 2), 'utf-8')
+}
+
+function createOpenDesignResourceDependencies(options: {
+  includeRuntimeNodeModulesResourcePack?: boolean
+  runtimeNodeModulesResourcePack?: RuntimeNodeModulesResourcePackResult
+} = {}): Array<Record<string, unknown>> {
+  const dependencies: Array<Record<string, unknown>> = [
+    {
+      id: 'open-design-resources',
+      name: 'OpenDesign resources',
+      required: true,
+      delivery: 'bundled',
+    },
+  ]
+
+  if (options.includeRuntimeNodeModulesResourcePack || options.runtimeNodeModulesResourcePack) {
+    const resourcePack = options.runtimeNodeModulesResourcePack
+    dependencies.push(omitUndefinedValues({
+      id: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
+      name: 'OpenDesign runtime node_modules',
+      version: resourcePack ? `>=${resourcePack.version}` : undefined,
+      required: true,
+      delivery: 'resource-pack',
+      downloadUrl: resourcePack ? pathToFileURL(resourcePack.archivePath).toString() : undefined,
+      archiveType: resourcePack ? 'zip' : undefined,
+      sha256: resourcePack?.sha256,
+      sizeBytes: resourcePack?.sizeBytes,
+      resourceDirectoryName: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
+      manifestFileName: RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE,
+      mounts: [
+        {
+          source: 'node_modules/.pnpm',
+          target: 'node_modules/.pnpm',
+          kind: 'symlink-directory',
+        },
+      ],
+    }))
+  }
+
+  return dependencies
+}
+
+function createRuntimeNodeModulesResourcePack(options: {
+  outDir: string
+  openDesignRoot: string
+  packageVersion: string | undefined
+}): RuntimeNodeModulesResourcePackResult {
+  const resourceDirectoryName = RUNTIME_NODE_MODULES_RESOURCE_PACK_ID
+  const manifestFileName = RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE
+  const archivePath = path.join(options.outDir, `${resourceDirectoryName}.zip`)
+  const version = options.packageVersion ?? '0.0.0'
+  const pnpmStorePath = path.join(options.openDesignRoot, 'node_modules', '.pnpm')
+  if (!existsSync(pnpmStorePath) || !lstatSync(pnpmStorePath).isDirectory()) {
+    throw new Error('OpenDesign runtime node_modules resource pack requires node_modules/.pnpm to exist')
+  }
+
+  const zip = new AdmZip()
+  const resourceManifestBuffer = Buffer.from(JSON.stringify({
+    schemaVersion: 'host-app-resource-pack-v0',
+    id: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
+    version,
+  }, null, 2), 'utf-8')
+  const symlinks: PackageSymlinkRecord[] = []
+  let fileCount = 0
+
+  zip.addFile(`${resourceDirectoryName}/${manifestFileName}`, resourceManifestBuffer)
+  fileCount += 1
+  fileCount += addDirectoryToResourcePackZipWithSymlinkManifest(
+    zip,
+    options.openDesignRoot,
+    'node_modules/.pnpm',
+    resourceDirectoryName,
+    symlinks,
+  )
+  if (symlinks.length > 0) {
+    zip.addFile(
+      `${resourceDirectoryName}/${RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE}`,
+      createPackageSymlinksManifestBuffer(symlinks),
+    )
+    fileCount += 1
+  }
+
+  zip.writeZip(archivePath)
+
+  return {
+    id: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
+    name: 'OpenDesign runtime node_modules',
+    version,
+    archivePath,
+    sha256: sha256File(archivePath),
+    sizeBytes: statSync(archivePath).size,
+    fileCount,
+    uncompressedBytes: collectDirectoryInputStatsWithExclusions(
+      options.openDesignRoot,
+      'node_modules/.pnpm',
+      shouldExcludeRuntimeNodeModulesEntry,
+      false,
+    ).uncompressedBytes + resourceManifestBuffer.length,
+    resourceDirectoryName,
+    manifestFileName,
+  }
 }
 
 function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRootFiles {
@@ -775,6 +923,7 @@ function readOnlyBuiltDependencies(rootPackageJson: Record<string, unknown>): st
 function createDependencyMaterializationReport(
   installRootManifests: InstallRootManifestsSummary,
   knownNativeDependencies: readonly string[],
+  options: { externalizeRuntimeNodeModules: boolean },
 ): OpenDesignDependencyMaterializationReport {
   return {
     schemaVersion: 'simulator-open-design-dependency-materialization-v0',
@@ -783,6 +932,10 @@ function createDependencyMaterializationReport(
     standaloneReady: true,
     installRoot: '.',
     nodeModulesBundled: false,
+    pnpmVirtualStoreProvidedByResourcePack: options.externalizeRuntimeNodeModules,
+    pnpmVirtualStoreResourcePackId: options.externalizeRuntimeNodeModules
+      ? RUNTIME_NODE_MODULES_RESOURCE_PACK_ID
+      : undefined,
     installRootManifests,
     isolatedInstallRootVerification: {
       installCommand: [...OPEN_DESIGN_INSTALL_ROOT_INSTALL_COMMAND],
@@ -796,14 +949,18 @@ function createDependencyMaterializationReport(
     knownNativeDependencies: [...knownNativeDependencies],
     notes: [
       'This first-stage OpenDesign package materializes dependencies from npm/pnpm cache at install time; it is launch-ready after materialization, but it is not yet an offline dependency bundle.',
+      options.externalizeRuntimeNodeModules
+        ? 'The pnpm virtual store is provided as a resource pack seed, but pnpm production materialization is still required to create package-level node_modules links before launch.'
+        : undefined,
       'Future resource/runtime packs should replace this online pnpm install with a signed dependency tree or packaged pnpm store.',
-    ],
+    ].filter((item): item is string => Boolean(item)),
   }
 }
 
 function createOpenDesignRuntimeManifest(
   openDesignRoot: string,
   installRootManifests: InstallRootManifestsSummary,
+  options: { externalizeRuntimeNodeModules?: boolean } = {},
 ): OpenDesignRuntimeManifest {
   const rootPackageJson = readJsonFile(path.join(openDesignRoot, 'package.json')) as {
     engines?: { node?: unknown }
@@ -832,6 +989,7 @@ function createOpenDesignRuntimeManifest(
   const dependencyMaterialization = createDependencyMaterializationReport(
     installRootManifests,
     knownNativeDependencies,
+    { externalizeRuntimeNodeModules: options.externalizeRuntimeNodeModules === true },
   )
 
   return {
@@ -1413,6 +1571,50 @@ function collectDirectoryInputStats(root: string, relativeDirectory: string): { 
   return { fileCount, uncompressedBytes }
 }
 
+function collectDirectoryInputStatsWithExclusions(
+  root: string,
+  relativeDirectory: string,
+  shouldExcludeEntry: (entryName: string) => boolean,
+  countSymlinkTargets: boolean,
+): { fileCount: number; uncompressedBytes: number } {
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  if (!existsSync(absoluteDirectory)) return { fileCount: 0, uncompressedBytes: 0 }
+  if (!lstatSync(absoluteDirectory).isDirectory()) return { fileCount: 0, uncompressedBytes: 0 }
+
+  let fileCount = 0
+  let uncompressedBytes = 0
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name)
+    if (shouldExcludeEntry(entry.name)) continue
+
+    if (entry.isSymbolicLink()) {
+      if (!countSymlinkTargets) continue
+      const stats = statSync(path.join(root, relativePath))
+      if (stats.isFile()) {
+        fileCount += 1
+        uncompressedBytes += stats.size
+      }
+      continue
+    }
+    if (entry.isDirectory()) {
+      const stats = collectDirectoryInputStatsWithExclusions(
+        root,
+        relativePath,
+        shouldExcludeEntry,
+        countSymlinkTargets,
+      )
+      fileCount += stats.fileCount
+      uncompressedBytes += stats.uncompressedBytes
+      continue
+    }
+    if (!entry.isFile()) continue
+
+    fileCount += 1
+    uncompressedBytes += lstatSync(path.join(root, relativePath)).size
+  }
+  return { fileCount, uncompressedBytes }
+}
+
 function assertOpenDesignRoot(openDesignRoot: string): void {
   const packageJsonPath = path.join(openDesignRoot, 'package.json')
   if (!existsSync(packageJsonPath)) throw new Error(`OpenDesign package.json not found: ${packageJsonPath}`)
@@ -1473,6 +1675,70 @@ function addDirectoryEntries(zip: AdmZip, root: string, relativeDirectory: strin
   return fileCount
 }
 
+function addDirectoryToResourcePackZipWithSymlinkManifest(
+  zip: AdmZip,
+  root: string,
+  relativeDirectory: string,
+  resourceDirectoryName: string,
+  symlinks: PackageSymlinkRecord[],
+): number {
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  if (!existsSync(absoluteDirectory)) return 0
+  if (!lstatSync(absoluteDirectory).isDirectory()) return 0
+  return addDirectoryEntriesToResourcePackZipWithSymlinkManifest(
+    zip,
+    root,
+    relativeDirectory,
+    resourceDirectoryName,
+    symlinks,
+  )
+}
+
+function addDirectoryEntriesToResourcePackZipWithSymlinkManifest(
+  zip: AdmZip,
+  root: string,
+  relativeDirectory: string,
+  resourceDirectoryName: string,
+  symlinks: PackageSymlinkRecord[],
+): number {
+  let fileCount = 0
+  const absoluteDirectory = path.join(root, relativeDirectory)
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = path.join(relativeDirectory, entry.name)
+    if (shouldExcludeRuntimeNodeModulesEntry(entry.name)) continue
+
+    if (entry.isSymbolicLink()) {
+      symlinks.push({
+        path: normalizePath(relativePath),
+        target: normalizePath(readlinkSync(path.join(root, relativePath))),
+      })
+      continue
+    }
+    if (entry.isDirectory()) {
+      fileCount += addDirectoryEntriesToResourcePackZipWithSymlinkManifest(
+        zip,
+        root,
+        relativePath,
+        resourceDirectoryName,
+        symlinks,
+      )
+      continue
+    }
+    if (!entry.isFile()) continue
+
+    zip.addFile(toResourcePackZipPath(resourceDirectoryName, relativePath), readFileSync(path.join(root, relativePath)))
+    fileCount += 1
+  }
+  return fileCount
+}
+
+function createPackageSymlinksManifestBuffer(symlinks: readonly PackageSymlinkRecord[]): Buffer {
+  return Buffer.from(JSON.stringify({
+    schemaVersion: 'simulator-package-symlinks-v0',
+    links: uniqueSortedSymlinks(symlinks),
+  }, null, 2), 'utf-8')
+}
+
 function shouldExclude(relativePath: string, entryName: string): boolean {
   const normalized = normalizePath(relativePath)
   if (EXCLUDED_DIR_NAMES.has(entryName)) return true
@@ -1481,8 +1747,20 @@ function shouldExclude(relativePath: string, entryName: string): boolean {
   ))
 }
 
+function shouldExcludeRuntimeNodeModulesEntry(entryName: string): boolean {
+  return entryName === '.git' ||
+    entryName === '.turbo' ||
+    entryName === 'coverage' ||
+    entryName === 'playwright-report' ||
+    entryName === 'test-results'
+}
+
 function toZipPath(relativePath: string): string {
   return `open-design/${normalizePath(relativePath)}`
+}
+
+function toResourcePackZipPath(resourceDirectoryName: string, relativePath: string): string {
+  return `${resourceDirectoryName}/${normalizePath(relativePath)}`
 }
 
 function normalizePath(value: string): string {
@@ -1537,6 +1815,17 @@ function yamlString(value: string): string {
 
 function uniqueSorted(values: string[]): string[] {
   return [...new Set(values)].sort()
+}
+
+function uniqueSortedSymlinks(symlinks: readonly PackageSymlinkRecord[]): PackageSymlinkRecord[] {
+  return [...new Map(
+    symlinks
+      .map((symlink) => ({
+        path: normalizePath(symlink.path),
+        target: normalizePath(symlink.target),
+      }))
+      .map((symlink) => [`${symlink.path}\0${symlink.target}`, symlink]),
+  ).values()].sort((left, right) => `${left.path}\0${left.target}`.localeCompare(`${right.path}\0${right.target}`))
 }
 
 function writeJson(filePath: string, value: unknown): void {
