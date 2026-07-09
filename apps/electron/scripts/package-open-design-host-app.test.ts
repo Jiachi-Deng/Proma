@@ -500,6 +500,89 @@ describe('OpenDesign host app package builder', () => {
     })
   })
 
+  test('Given linked runtime package with optional test peer When package CLI runs Then resource pack keeps runtime peers and skips test peers', async () => {
+    const root = realpathSync(makeTempDir('proma-open-design-runtime-peer-pruning-'))
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
+      name: 'next',
+      version: '16.2.6',
+      peerDependencies: {
+        '@playwright/test': '^1.60.0',
+        react: '^18.3.1',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/react@18.3.1/node_modules/react/package.json'), {
+      name: 'react',
+      version: '18.3.1',
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/@playwright+test@1.60.0/node_modules/@playwright/test/package.json'), {
+      name: '@playwright/test',
+      version: '1.60.0',
+    })
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'next',
+      '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'node_modules/.pnpm/next@16.2.6',
+      'react',
+      '../../react@18.3.1/node_modules/react',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'node_modules/.pnpm/next@16.2.6',
+      '@playwright/test',
+      '../../../@playwright+test@1.60.0/node_modules/@playwright/test',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, [
+      '--externalize-runtime-node-modules',
+      '--link-runtime-node-modules',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const catalog = JSON.parse(readFileSync(path.join(outDir, 'host-app-catalog.open-design.json'), 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: ResourceDependencyMetadata[]
+        }
+      }>
+    }
+    const runtimeNodeModulesDependency = catalog.packages[0]?.installation.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+    const resourcePackPath = fileURLToPath(runtimeNodeModulesDependency?.downloadUrl ?? '')
+    const resourcePack = new AdmZip(resourcePackPath)
+    const resourcePackEntries = resourcePack.getEntries().map((entry) => entry.entryName)
+
+    expect(resourcePackEntries).toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/react@18.3.1/node_modules/react/package.json',
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/@playwright+test@1.60.0/node_modules/@playwright/test/package.json',
+    )
+
+    const resourceSymlinkManifest = JSON.parse(
+      resourcePack.readAsText('open-design-runtime-node-modules/RESOURCE_PACK_SYMLINKS.json'),
+    ) as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(resourceSymlinkManifest.links).toContainEqual({
+      path: 'node_modules/.pnpm/next@16.2.6/node_modules/react',
+      target: '../../react@18.3.1/node_modules/react',
+    })
+    expect(resourceSymlinkManifest.links).not.toContainEqual({
+      path: 'node_modules/.pnpm/next@16.2.6/node_modules/@playwright/test',
+      target: '../../../@playwright+test@1.60.0/node_modules/@playwright/test',
+    })
+  })
+
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
     const root = makeTempDir('proma-open-design-dry-run-')
     const openDesignRoot = path.join(root, 'open-design')

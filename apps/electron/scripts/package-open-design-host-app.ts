@@ -418,6 +418,11 @@ const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'open-design-runtime-node-modules'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST.json'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
 const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
+const RUNTIME_PEER_DEPENDENCY_ALLOWLIST = new Set([
+  '@opentelemetry/api',
+  'react',
+  'react-dom',
+])
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
@@ -827,7 +832,8 @@ function collectRuntimePnpmStorePackageSources(
     const dependencyNames = uniqueSorted([
       ...Object.keys(packageJson.dependencies ?? {}),
       ...Object.keys(packageJson.optionalDependencies ?? {}),
-      ...Object.keys(packageJson.peerDependencies ?? {}),
+      ...Object.keys(packageJson.peerDependencies ?? {})
+        .filter((dependencyName) => RUNTIME_PEER_DEPENDENCY_ALLOWLIST.has(dependencyName)),
     ])
     for (const dependencyName of dependencyNames) {
       const resolvedPath = resolveTransitiveDependencyPath(openDesignRoot, materializedPath, dependencyName)
