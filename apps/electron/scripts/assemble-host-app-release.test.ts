@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import AdmZip from 'adm-zip'
 
 const scriptPath = path.join(import.meta.dir, 'assemble-host-app-release.ts')
 const tempDirs: string[] = []
@@ -27,9 +28,47 @@ describe('Host app release assembler', () => {
     writeJson(path.join(openScienceSourceRoot, 'package.json'), { name: 'openscience-root', packageManager: 'bun@1.3.5' })
     writeJson(path.join(openScienceSourceRoot, 'backend/cli/package.json'), { name: '@synsci/openscience', version: '1.2.3' })
     writeBinary(path.join(openScienceSourceRoot, 'backend/cli/src/provider/models-snapshot.ts'), 'export const models = {}\\n')
-    const openDesignArchive = writeBinary(path.join(packageDir, 'open-design.zip'), 'open-design-package')
+    const openDesignPackageProvenance = {
+      schemaVersion: 'simulator-host-app-package-provenance-v0',
+      source: {
+        id: 'open-design',
+        package: {
+          name: 'open-design',
+          version: '0.12.1',
+          packageManager: 'pnpm@10.33.2',
+        },
+      },
+      warnings: [],
+    }
+    const openSciencePackageProvenance = {
+      schemaVersion: 'simulator-host-app-package-provenance-v0',
+      source: {
+        id: 'openscience',
+        package: {
+          name: 'openscience-root',
+          packageManager: 'bun@1.3.5',
+        },
+        cliPackage: {
+          name: '@synsci/openscience',
+          version: '1.2.3',
+        },
+      },
+      artifacts: {
+        compiledBinarySha256: 'b'.repeat(64),
+      },
+      warnings: [],
+    }
+    const openDesignArchive = writeModulePackageArchive(
+      path.join(packageDir, 'open-design.zip'),
+      'open-design',
+      openDesignPackageProvenance,
+    )
     const openDesignResourceArchive = writeBinary(path.join(packageDir, 'open-design-runtime-node-modules.zip'), 'open-design-resource-pack')
-    const openScienceArchive = writeBinary(path.join(packageDir, 'openscience.zip'), 'openscience-package')
+    const openScienceArchive = writeModulePackageArchive(
+      path.join(packageDir, 'openscience.zip'),
+      'openscience',
+      openSciencePackageProvenance,
+    )
     const openDesignCatalog = writeCatalog(path.join(root, 'host-app-catalog.open-design.json'), {
       id: 'open-design',
       downloadUrl: pathToFileURL(openDesignArchive).href,
@@ -101,6 +140,7 @@ describe('Host app release assembler', () => {
           channel?: string
           dependencyMode?: string
           packageSizeReportPath?: string
+          packageProvenance?: Record<string, unknown>
           package?: { name?: string; version?: string; packageManager?: string }
           openscienceCli?: { name?: string; version?: string }
           modelsDevSnapshot?: {
@@ -141,6 +181,7 @@ describe('Host app release assembler', () => {
         version: '0.12.1',
         packageManager: 'pnpm@10.33.2',
       },
+      packageProvenance: openDesignPackageProvenance,
     }))
     expect(output.provenance.sources[1]).toEqual(expect.objectContaining({
       id: 'openscience',
@@ -162,6 +203,7 @@ describe('Host app release assembler', () => {
         generatedFileSha256: sha256File(path.join(openScienceSourceRoot, 'backend/cli/src/provider/models-snapshot.ts')),
         sourceOverrideSha256: 'abc123',
       }),
+      packageProvenance: openSciencePackageProvenance,
     }))
     expect(output.provenance.buildInputs).toEqual({
       'openscience.modelsDevApiSha256': 'abc123',
@@ -204,10 +246,15 @@ describe('Host app release assembler', () => {
 
     const releaseManifest = JSON.parse(readFileSync(path.join(releaseDir, 'host-app-release-manifest.json'), 'utf-8')) as {
       platform: { platformArch: string }
-      provenance: { buildInputs: Record<string, string> }
+      provenance: {
+        buildInputs: Record<string, string>
+        sources: Array<{ packageProvenance?: Record<string, unknown> }>
+      }
     }
     expect(releaseManifest.platform.platformArch).toBe('test-os-test-arch')
     expect(releaseManifest.provenance.buildInputs['openscience.modelsDevApiSha256']).toBe('abc123')
+    expect(releaseManifest.provenance.sources[0]?.packageProvenance).toEqual(openDesignPackageProvenance)
+    expect(releaseManifest.provenance.sources[1]?.packageProvenance).toEqual(openSciencePackageProvenance)
   })
 
   test('Given catalog artifact sha mismatch When CLI runs Then it fails before writing a release catalog', async () => {
@@ -262,6 +309,23 @@ function makeTempDir(prefix: string): string {
 function writeBinary(filePath: string, content: string): string {
   mkdirSync(path.dirname(filePath), { recursive: true })
   writeFileSync(filePath, content)
+  return filePath
+}
+
+function writeModulePackageArchive(
+  filePath: string,
+  id: 'open-design' | 'openscience',
+  provenance: Record<string, unknown>,
+): string {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  const zip = new AdmZip()
+  zip.addFile(`${id}/SIMULATOR_MODULE_PACKAGE.json`, Buffer.from(JSON.stringify({
+    schemaVersion: 'simulator-host-app-package-v0',
+    id,
+    provenance,
+  }, null, 2), 'utf-8'))
+  zip.addFile(`${id}/SIMULATOR_RUNTIME_MANIFEST.json`, Buffer.from('{}\n', 'utf-8'))
+  zip.writeZip(filePath)
   return filePath
 }
 

@@ -24,6 +24,7 @@ import {
   summarizeHostAppPackageSizeReports,
   type HostAppPackageSizeSummary,
 } from './summarize-host-app-package-sizes'
+import AdmZip from 'adm-zip'
 
 interface CliOptions {
   catalogPaths: string[]
@@ -96,12 +97,15 @@ export interface HostAppReleaseSourceProvenance {
   channel?: string
   dependencyMode?: string
   packageSizeReportPath?: string
+  packageProvenance?: HostAppReleasePackageProvenance
   package?: HostAppReleasePackageInfo
   openscienceCli?: HostAppReleasePackageInfo
   modelsDevSnapshot?: HostAppReleaseModelsDevSnapshot
   sourceRoot?: string
   git?: HostAppReleaseGitInfo
 }
+
+export type HostAppReleasePackageProvenance = Record<string, unknown>
 
 export interface HostAppReleasePackageInfo {
   name?: string
@@ -255,6 +259,7 @@ function createReleaseProvenance(options: {
     const sourceRoot = sourceRoots[entry.id]
     if (!sourceRoot) warnings.push(`${entry.id} sourceRoot not provided; git provenance omitted`)
     const reportInfo = reportsById.get(entry.id)
+    const packageProvenance = readPackageProvenanceFromArchive(entry, warnings)
     return {
       id: entry.id,
       catalogPath: entry.catalogPath,
@@ -263,6 +268,7 @@ function createReleaseProvenance(options: {
       ...(entry.installation.channel ? { channel: entry.installation.channel } : {}),
       ...(reportInfo?.report.dependencyMode ? { dependencyMode: reportInfo.report.dependencyMode } : {}),
       ...(reportInfo?.path ? { packageSizeReportPath: reportInfo.path } : {}),
+      ...(packageProvenance ? { packageProvenance } : {}),
       ...readSourcePackageProvenance(entry.id, sourceRoot, options.buildInputs),
       ...(sourceRoot ? { sourceRoot } : {}),
       ...(sourceRoot ? optionalGitInfo(sourceRoot) : {}),
@@ -414,6 +420,66 @@ function readOpenScienceModelsDevSnapshot(
       ? { sourceOverrideSha256: buildInputs['openscience.modelsDevApiSha256'] }
       : {}),
   }
+}
+
+function readPackageProvenanceFromArchive(
+  entry: SourceCatalogEntry,
+  warnings: string[],
+): HostAppReleasePackageProvenance | undefined {
+  const downloadUrl = entry.installation.downloadUrl
+  if (!downloadUrl) {
+    warnings.push(`${entry.id} package downloadUrl not provided; package provenance omitted`)
+    return undefined
+  }
+
+  const manifestPath = entry.installation.packageManifestPath
+  if (!manifestPath) {
+    warnings.push(`${entry.id} packageManifestPath not provided; package provenance omitted`)
+    return undefined
+  }
+
+  const normalizedManifestPath = normalizeZipRelativePath(manifestPath)
+  if (!normalizedManifestPath) {
+    warnings.push(`${entry.id} packageManifestPath is invalid; package provenance omitted`)
+    return undefined
+  }
+
+  try {
+    const archivePath = resolveLocalArtifactPath(downloadUrl)
+    const zip = new AdmZip(archivePath)
+    const candidates = [
+      path.posix.join(sanitizePathSegment(entry.id), normalizedManifestPath),
+      normalizedManifestPath,
+    ]
+    const manifestEntry = candidates
+      .map((candidate) => zip.getEntry(candidate))
+      .find((candidate) => candidate != null)
+    if (!manifestEntry) {
+      warnings.push(`${entry.id} package manifest not found in archive; package provenance omitted`)
+      return undefined
+    }
+
+    const manifest = JSON.parse(manifestEntry.getData().toString('utf-8')) as { provenance?: unknown }
+    if (!isPlainRecord(manifest.provenance)) {
+      warnings.push(`${entry.id} package manifest has no provenance; package provenance omitted`)
+      return undefined
+    }
+    return manifest.provenance
+  } catch (error) {
+    warnings.push(`${entry.id} package provenance unavailable: ${stringifyError(error)}`)
+    return undefined
+  }
+}
+
+function normalizeZipRelativePath(value: string): string | null {
+  const parts = value.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length === 0) return null
+  if (parts.some((part) => part === '.' || part === '..')) return null
+  return parts.join('/')
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function readPackageVersion(packageJsonPath: string): string | undefined {
