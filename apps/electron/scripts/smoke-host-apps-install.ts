@@ -11,7 +11,8 @@
  * package from the isolated install root. By default this bundles node_modules
  * as a fallback; add --openscience-online-install to exercise installer-side
  * bun install materialization instead, or --openscience-runtime-node-modules
- * to bundle only the runtime node_modules closure.
+ * to bundle only the runtime node_modules closure. Add
+ * --openscience-runtime-resource-pack to externalize that closure as a resource pack.
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -34,14 +35,9 @@ const electronBinary = String(require('electron'))
 const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
 const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-install')
 const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-runtime-node-modules')
+const useOpenScienceRuntimeResourcePack = process.argv.includes('--openscience-runtime-resource-pack')
 const openScienceRootOverride = readArgValue('--openscience-root')
-const smokeLabel = useRealOpenSciencePackage
-  ? useOpenScienceOnlineInstall
-    ? 'smoke:host-apps-package-start:openscience:online-install'
-    : useOpenScienceRuntimeNodeModules
-      ? 'smoke:host-apps-package-start:openscience:runtime-node-modules'
-    : 'smoke:host-apps-package-start:openscience'
-  : 'smoke:host-apps-install'
+const smokeLabel = resolveSmokeLabel()
 const vitePort = 5173
 const cdpPort = await findFreePort(9333)
 const smokeHome = mkdtempSync(resolve(tmpdir(), 'proma-host-apps-install-smoke-'))
@@ -61,8 +57,11 @@ try {
   if (useOpenScienceRuntimeNodeModules && !useRealOpenSciencePackage) {
     throw new Error('--openscience-runtime-node-modules requires --real-openscience-package')
   }
-  if (useOpenScienceOnlineInstall && useOpenScienceRuntimeNodeModules) {
-    throw new Error('--openscience-online-install and --openscience-runtime-node-modules are mutually exclusive')
+  if (useOpenScienceRuntimeResourcePack && !useRealOpenSciencePackage) {
+    throw new Error('--openscience-runtime-resource-pack requires --real-openscience-package')
+  }
+  if ([useOpenScienceOnlineInstall, useOpenScienceRuntimeNodeModules, useOpenScienceRuntimeResourcePack].filter(Boolean).length > 1) {
+    throw new Error('--openscience-online-install, --openscience-runtime-node-modules, and --openscience-runtime-resource-pack are mutually exclusive')
   }
 
   const catalogFixture = createSignedCatalogFixture()
@@ -167,6 +166,7 @@ function createOpenScienceRealCatalogPackage(): unknown {
   const outDir = path.join(fixturesDir, 'openscience-real-package')
   const args = ['run', 'scripts/package-openscience-host-app.ts', '--out-dir', outDir]
   if (useOpenScienceRuntimeNodeModules) args.push('--bundle-runtime-node-modules')
+  else if (useOpenScienceRuntimeResourcePack) args.push('--externalize-runtime-node-modules')
   else if (!useOpenScienceOnlineInstall) args.push('--bundle-node-modules')
   if (openScienceRootOverride) args.push('--openscience-root', openScienceRootOverride)
 
@@ -197,7 +197,16 @@ function createOpenScienceRealCatalogPackage(): unknown {
 function formatOpenSciencePackageMode(): string {
   if (useOpenScienceOnlineInstall) return 'online install'
   if (useOpenScienceRuntimeNodeModules) return 'runtime node_modules closure'
+  if (useOpenScienceRuntimeResourcePack) return 'runtime node_modules resource pack'
   return 'bundled node_modules'
+}
+
+function resolveSmokeLabel(): string {
+  if (!useRealOpenSciencePackage) return 'smoke:host-apps-install'
+  if (useOpenScienceOnlineInstall) return 'smoke:host-apps-package-start:openscience:online-install'
+  if (useOpenScienceRuntimeNodeModules) return 'smoke:host-apps-package-start:openscience:runtime-node-modules'
+  if (useOpenScienceRuntimeResourcePack) return 'smoke:host-apps-package-start:openscience:runtime-resource-pack'
+  return 'smoke:host-apps-package-start:openscience'
 }
 
 interface ResourcePackArchiveFixture {
@@ -323,6 +332,45 @@ function assertOpenScienceRealPackageInstalled(): void {
   const missing = requiredPaths.filter((relativePath) => !existsSync(path.join(installedRoot, relativePath)))
   if (missing.length > 0) {
     throw new Error(`OpenScience real package install is missing expected paths: ${missing.join(', ')}`)
+  }
+  if (useOpenScienceRuntimeResourcePack) assertOpenScienceRuntimeResourcePackInstalled(installedRoot)
+}
+
+function assertOpenScienceRuntimeResourcePackInstalled(installedRoot: string): void {
+  const resourceRoot = path.join(
+    hostStateDir,
+    'resources',
+    'resource-packs',
+    'openscience-runtime-node-modules',
+  )
+  const mountedStore = path.join(installedRoot, 'node_modules', '.bun')
+  const expectedStore = path.join(resourceRoot, 'node_modules', '.bun')
+  const recordPath = path.join(hostStateDir, 'resource-pack-install-state', 'openscience-runtime-node-modules.json')
+  if (!existsSync(recordPath)) {
+    throw new Error(`OpenScience runtime resource pack installed-state is missing: ${recordPath}`)
+  }
+  if (!existsSync(expectedStore)) {
+    throw new Error(`OpenScience runtime resource pack store is missing: ${expectedStore}`)
+  }
+  if (!existsSync(mountedStore)) {
+    throw new Error(`OpenScience installed runtime mount is missing: ${mountedStore}`)
+  }
+  if (realpathSync(mountedStore) !== realpathSync(expectedStore)) {
+    throw new Error(`OpenScience installed runtime mount points to the wrong store: ${mountedStore}`)
+  }
+  const runtimeManifest = JSON.parse(readFileSync(path.join(installedRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), 'utf-8')) as {
+    dependencyMode?: string
+    dependencyMaterialization?: {
+      nodeModulesProvidedByResourcePack?: boolean
+      nodeModulesResourcePackId?: string
+    }
+  }
+  if (
+    runtimeManifest.dependencyMode !== 'resource-pack-runtime-node-modules' ||
+    runtimeManifest.dependencyMaterialization?.nodeModulesProvidedByResourcePack !== true ||
+    runtimeManifest.dependencyMaterialization?.nodeModulesResourcePackId !== 'openscience-runtime-node-modules'
+  ) {
+    throw new Error(`OpenScience runtime resource-pack manifest metadata is invalid: ${JSON.stringify(runtimeManifest.dependencyMaterialization)}`)
   }
 }
 
@@ -498,7 +546,11 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   if (useRealOpenSciencePackage) {
     await selectHostAppCard(evaluate, 'openscience')
     await installFromApi(evaluate, 'openscience', { timeoutMs: 600_000 })
-    await assertOpenScienceBundledResourceStatus(evaluate)
+    if (useOpenScienceRuntimeResourcePack) {
+      await assertOpenScienceRuntimeResourcePackStatus(evaluate)
+    } else {
+      await assertOpenScienceBundledResourceStatus(evaluate)
+    }
     await startInstalledRuntime(evaluate, 'openscience', {
       expectedProfile: 'cli-serve',
       assertFixtureMarker: false,
@@ -897,6 +949,47 @@ async function assertOpenScienceBundledResourceStatus(
     })()`)
     if (hasLabel === true) return
     if (attempt === 79) throw new Error('OpenScience bundled resource UI label did not render')
+    await sleep(250)
+  }
+}
+
+async function assertOpenScienceRuntimeResourcePackStatus(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === 'openscience')
+      const statuses = app?.installation?.resourceDependencyStatuses ?? []
+      return statuses
+        .map((status) => [
+          status.id,
+          status.delivery,
+          String(status.available),
+          status.resourceRoot?.includes('/resource-packs/openscience-runtime-node-modules') ? 'runtime-root-ok' : '',
+        ].filter(Boolean).join(':'))
+        .sort()
+        .join(',')
+    })`, true)
+
+    if (state === [
+      'openscience-runtime-node-modules:resource-pack:true:runtime-root-ok',
+      'openscience-skills:bundled:true',
+      'openscience-workspace-web:bundled:true',
+    ].sort().join(',')) break
+    if (attempt === 79) {
+      throw new Error(`OpenScience runtime resource pack status did not become available: ${String(state)}`)
+    }
+    await sleep(250)
+  }
+
+  await selectHostAppCard(evaluate, 'openscience')
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const hasLabel = await evaluate(`(() => {
+      const card = document.querySelector('[data-host-app-card="openscience"]')
+      return Boolean(card?.textContent?.includes('资源包 3/3'))
+    })()`)
+    if (hasLabel === true) return
+    if (attempt === 79) throw new Error('OpenScience runtime resource pack UI label did not render')
     await sleep(250)
   }
 }

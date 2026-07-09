@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -133,6 +134,9 @@ type DependencyMaterializationReport = {
   status: string
   workspacePackageSourcesBundled: boolean
   nodeModulesBundled: boolean
+  nodeModulesBundleMode: string
+  nodeModulesProvidedByResourcePack?: boolean
+  nodeModulesResourcePackId?: string
   materializedWorkspacePackages: Array<{
     name: string
     packageDirectory: string
@@ -661,6 +665,165 @@ describe('OpenScience host app package builder', () => {
     }))
   })
 
+  test('Given externalize runtime node modules flag When package CLI runs Then it writes runtime dependency closure as a resource pack', async () => {
+    const openScienceRoot = makeTempDir('openscience-root-')
+    const outDir = makeTempDir('openscience-out-')
+    createMinimalOpenScienceRoot(openScienceRoot)
+
+    const result = await runPackageCli(openScienceRoot, outDir, ['--externalize-runtime-node-modules'])
+    expect(result.exitCode).toBe(0)
+
+    const archivePath = path.join(outDir, 'openscience-source-layout.zip')
+    const catalogPath = path.join(outDir, 'host-app-catalog.openscience.json')
+    const resourcePackPath = path.join(outDir, 'openscience-runtime-node-modules.zip')
+    const packageSizeReportPath = path.join(outDir, 'openscience-package-size-report.json')
+    expect(existsSync(resourcePackPath)).toBe(true)
+
+    const zip = new AdmZip(archivePath)
+    const entries = zip.getEntries().map((entry) => entry.entryName)
+    expect(entries).toContain('openscience/SIMULATOR_PACKAGE_SYMLINKS.json')
+    expect(entries).not.toContain('openscience/node_modules/.bun/hono@4.10.7/node_modules/hono/package.json')
+    expect(entries).not.toContain('openscience/node_modules/.bun/zod@4.1.8/node_modules/zod/package.json')
+    expect(entries).not.toContain('openscience/node_modules/.bun/unused@1.0.0/node_modules/unused/package.json')
+
+    const resourceZip = new AdmZip(resourcePackPath)
+    const resourceEntries = resourceZip.getEntries().map((entry) => entry.entryName)
+    expect(resourceEntries).toContain('openscience-runtime-node-modules/RESOURCE_PACK_MANIFEST.json')
+    expect(resourceEntries).toContain('openscience-runtime-node-modules/RESOURCE_PACK_SYMLINKS.json')
+    expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/hono/package.json')
+    expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/zod@4.1.8/node_modules/zod/package.json')
+    expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/@actions+http-client@1.0.0/node_modules/@actions/http-client/package.json')
+    expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/@actions/http-client/package.json')
+    expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/unused@1.0.0/node_modules/unused/package.json')
+    expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/node_modules/hono/package.json')
+
+    const resourcePackManifest = readZipJson(resourceZip, 'openscience-runtime-node-modules/RESOURCE_PACK_MANIFEST.json') as {
+      schemaVersion: string
+      id: string
+      version: string
+    }
+    expect(resourcePackManifest).toEqual({
+      schemaVersion: 'host-app-resource-pack-v0',
+      id: 'openscience-runtime-node-modules',
+      version: '0.2.0',
+    })
+    const resourceSymlinkManifest = readZipJson(resourceZip, 'openscience-runtime-node-modules/RESOURCE_PACK_SYMLINKS.json') as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(resourceSymlinkManifest.links).toContainEqual({
+      path: 'node_modules/.bun/hono@4.10.7/node_modules/@actions/http-client',
+      target: '../../../@actions+http-client@1.0.0/node_modules/@actions/http-client',
+    })
+
+    const runtimeManifest = readZipJson(zip, 'openscience/SIMULATOR_RUNTIME_MANIFEST.json') as {
+      dependencyMode: string
+      launchReadyContract: {
+        status: string
+        requiredBeforeStart: string[]
+      }
+      dependencyMaterialization: DependencyMaterializationReport
+    }
+    const modulePackage = readZipJson(zip, 'openscience/SIMULATOR_MODULE_PACKAGE.json') as {
+      resourceDependencies: Array<{
+        id: string
+        delivery?: string
+        mounts?: Array<{ source: string; target: string; kind?: string }>
+      }>
+    }
+    const symlinkManifest = readZipJson(zip, 'openscience/SIMULATOR_PACKAGE_SYMLINKS.json') as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(runtimeManifest.dependencyMode).toBe('resource-pack-runtime-node-modules')
+    expect(runtimeManifest.launchReadyContract).toMatchObject({
+      status: 'ready-after-resource-pack-mount',
+    })
+    expect(runtimeManifest.launchReadyContract.requiredBeforeStart.join('\n')).toContain('openscience-runtime-node-modules')
+    expect(runtimeManifest.dependencyMaterialization).toMatchObject({
+      status: 'provided-by-resource-pack',
+      nodeModulesBundled: true,
+      nodeModulesBundleMode: 'runtime-closure-resource-pack',
+      nodeModulesProvidedByResourcePack: true,
+      nodeModulesResourcePackId: 'openscience-runtime-node-modules',
+    })
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'backend/cli/node_modules/hono',
+      target: '../../../node_modules/.bun/hono@4.10.7/node_modules/hono',
+    })
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'tooling/plugin/node_modules/zod',
+      target: '../../../node_modules/.bun/zod@4.1.8/node_modules/zod',
+    })
+    expect(symlinkManifest.links).not.toContainEqual(expect.objectContaining({
+      path: 'node_modules/.bun/hono@4.10.7/node_modules/@actions/http-client',
+    }))
+
+    const moduleRuntimeDependency = modulePackage.resourceDependencies.find((dependency) => (
+      dependency.id === 'openscience-runtime-node-modules'
+    ))
+    expect(moduleRuntimeDependency).toMatchObject({
+      id: 'openscience-runtime-node-modules',
+      delivery: 'resource-pack',
+      mounts: [
+        {
+          source: 'node_modules/.bun',
+          target: 'node_modules/.bun',
+          kind: 'symlink-directory',
+        },
+      ],
+    })
+
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: Array<{
+            id: string
+            delivery?: string
+            downloadUrl?: string
+            archiveType?: string
+            sha256?: string
+            sizeBytes?: number
+            resourceDirectoryName?: string
+            manifestFileName?: string
+            mounts?: Array<{ source: string; target: string; kind?: string }>
+          }>
+        }
+      }>
+    }
+    const catalogRuntimeDependency = catalog.packages[0]?.installation.resourceDependencies.find((dependency) => (
+      dependency.id === 'openscience-runtime-node-modules'
+    ))
+    expect(catalogRuntimeDependency).toMatchObject({
+      id: 'openscience-runtime-node-modules',
+      delivery: 'resource-pack',
+      downloadUrl: pathToFileURL(resourcePackPath).toString(),
+      archiveType: 'zip',
+      sha256: sha256File(resourcePackPath),
+      sizeBytes: readFileSync(resourcePackPath).byteLength,
+      resourceDirectoryName: 'openscience-runtime-node-modules',
+      manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+      mounts: [
+        {
+          source: 'node_modules/.bun',
+          target: 'node_modules/.bun',
+          kind: 'symlink-directory',
+        },
+      ],
+    })
+
+    const packageSizeReport = JSON.parse(readFileSync(packageSizeReportPath, 'utf-8')) as PackageSizeReport
+    expect(packageSizeReport).toMatchObject({
+      schemaVersion: 'simulator-openscience-package-size-report-v0',
+      dependencyMode: 'resource-pack-runtime-node-modules',
+      nodeModulesBundled: true,
+    })
+    expect(packageSizeReport.inputs.find((input) => input.relativePath === 'node_modules/.bun runtime closure')).toBeUndefined()
+    expect(packageSizeReport.inputs).toContainEqual(expect.objectContaining({
+      category: 'generated-metadata',
+      relativePath: 'SIMULATOR_PACKAGE_SYMLINKS.json',
+    }))
+    expect(packageSizeReport.sizeBudgetWarnings).toEqual([])
+  })
+
   test('Given minimal fake OpenScience root When dry-run CLI runs Then it reports artifact groups and reportedUrl semantics without writing artifacts', async () => {
     const root = makeTempDir('proma-openscience-dry-run-')
     const openScienceRoot = path.join(root, 'openscience')
@@ -857,6 +1020,12 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'node_modules/.bun/node_modules/zod/package.json'), '{"name":"zod"}\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/hono/package.json'), '{"name":"hono","version":"4.10.7"}\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/zod@4.1.8/node_modules/zod/package.json'), '{"name":"zod","version":"4.1.8"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/@actions+http-client@1.0.0/node_modules/@actions/http-client/package.json'), '{"name":"@actions/http-client","version":"1.0.0"}\n')
+  mkdirSync(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/@actions'), { recursive: true })
+  symlinkSync(
+    '../../../@actions+http-client@1.0.0/node_modules/@actions/http-client',
+    path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/@actions/http-client'),
+  )
   writeText(path.join(openScienceRoot, 'node_modules/.bun/unused@1.0.0/node_modules/unused/package.json'), '{"name":"unused"}\n')
   writeJson(path.join(openScienceRoot, 'backend/cli/package.json'), {
     name: '@synsci/openscience',
@@ -947,6 +1116,10 @@ function readZipJson(zip: AdmZip, entryName: string): unknown {
   const entry = zip.getEntry(entryName)
   if (!entry) throw new Error(`Missing zip entry: ${entryName}`)
   return JSON.parse(entry.getData().toString('utf-8'))
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
 function writeJson(filePath: string, value: unknown): void {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -346,6 +346,69 @@ describe('host app resource pack installer', () => {
       resourceRoot: expectedResourceRoot,
       version: '1.2.3',
     })
+  })
+
+  test('Given archive with resource pack symlink manifest When installing Then it restores symlinks inside the resource root', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const archivePath = createResourcePackArchive(root, {
+      'openscience-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'openscience-skills',
+        version: '1.2.3',
+      }),
+      'openscience-skills/RESOURCE_PACK_SYMLINKS.json': JSON.stringify({
+        schemaVersion: 'simulator-package-symlinks-v0',
+        links: [
+          {
+            path: 'skills/linked',
+            target: '../targets/linked',
+          },
+        ],
+      }),
+      'openscience-skills/targets/linked/SKILL.md': '# Linked skill',
+    })
+
+    const result = installResourcePackArchive({
+      archivePath,
+      resourcesDir,
+      definition: openscienceSkillsDefinition,
+    })
+
+    const linkPath = path.join(result.resourceRoot, 'skills', 'linked')
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(linkPath)).toBe('../targets/linked')
+    expect(readFileSync(path.join(linkPath, 'SKILL.md'), 'utf-8')).toBe('# Linked skill')
+  })
+
+  test('Given resource pack symlink target escapes root When installing Then it fails without activating the directory', () => {
+    const root = makeTempRoot()
+    const resourcesDir = path.join(root, 'resources')
+    const archivePath = createResourcePackArchive(root, {
+      'openscience-skills/RESOURCE_PACK_MANIFEST.json': JSON.stringify({
+        schemaVersion: 'host-app-resource-pack-v0',
+        id: 'openscience-skills',
+        version: '1.2.3',
+      }),
+      'openscience-skills/RESOURCE_PACK_SYMLINKS.json': JSON.stringify({
+        schemaVersion: 'simulator-package-symlinks-v0',
+        links: [
+          {
+            path: 'skills/linked',
+            target: '../../../escape',
+          },
+        ],
+      }),
+      'openscience-skills/targets/linked/SKILL.md': '# Linked skill',
+    })
+
+    expect(() => installResourcePackArchive({
+      archivePath,
+      resourcesDir,
+      definition: openscienceSkillsDefinition,
+    })).toThrow('symlink target escapes root')
+
+    expect(existsSync(path.join(resourcesDir, 'resource-packs', 'openscience-skills'))).toBe(false)
   })
 
   test('Given expected sha256 does not match When installing Then it fails without activating the directory', () => {

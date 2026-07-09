@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import AdmZip from 'adm-zip'
@@ -46,6 +46,13 @@ export interface HostAppResourcePackInstalledRecord {
   resourceDirectoryName?: string
   manifestFileName?: string
 }
+
+interface ResourcePackSymlinkRecord {
+  path: string
+  target: string
+}
+
+const RESOURCE_PACK_SYMLINKS_MANIFEST = 'RESOURCE_PACK_SYMLINKS.json'
 
 export type InstallResourcePackDependencyResult =
   | {
@@ -163,6 +170,7 @@ export function installResourcePackArchive(
     const payloadRoot = path.join(stageRoot, resourceDirectoryName)
     const manifestPath = path.join(payloadRoot, options.definition.manifestFileName ?? 'RESOURCE_PACK_MANIFEST.json')
     const manifest = readAndValidateResourcePackManifest(manifestPath, options.definition)
+    restoreResourcePackSymlinks(payloadRoot)
 
     mkdirSync(targetParent, { recursive: true })
     if (existsSync(targetRoot)) {
@@ -408,6 +416,57 @@ function readAndValidateResourcePackManifest(
     schemaVersion: 'host-app-resource-pack-v0',
     id: value.id,
     version: value.version,
+  }
+}
+
+function restoreResourcePackSymlinks(resourceRoot: string): void {
+  const manifestPath = path.join(resourceRoot, RESOURCE_PACK_SYMLINKS_MANIFEST)
+  if (!existsSync(manifestPath)) return
+
+  const value = JSON.parse(readFileSync(manifestPath, 'utf-8')) as unknown
+  if (!value || typeof value !== 'object') {
+    throw new Error('resource pack symlink manifest must be an object')
+  }
+  const manifest = value as {
+    links?: Array<{ path?: unknown; target?: unknown }>
+  }
+  if (!Array.isArray(manifest.links)) {
+    throw new Error('resource pack symlink manifest missing links')
+  }
+
+  const resolvedResourceRoot = path.resolve(resourceRoot)
+  const links = manifest.links.map((link): ResourcePackSymlinkRecord => {
+    if (typeof link.path !== 'string' || typeof link.target !== 'string') {
+      throw new Error('resource pack symlink manifest contains invalid link')
+    }
+    return { path: link.path, target: link.target }
+  })
+
+  for (const link of links) {
+    const linkPath = path.resolve(resourceRoot, link.path)
+    if (!isPathInside(linkPath, resolvedResourceRoot)) {
+      throw new Error(`resource pack symlink path escapes root: ${link.path}`)
+    }
+    const targetPath = path.resolve(path.dirname(linkPath), link.target)
+    if (!isPathInside(targetPath, resolvedResourceRoot)) {
+      throw new Error(`resource pack symlink target escapes root: ${link.path}`)
+    }
+    if (existsSync(linkPath)) {
+      throw new Error(`resource pack symlink path already exists: ${link.path}`)
+    }
+    mkdirSync(path.dirname(linkPath), { recursive: true })
+    symlinkSync(link.target, linkPath)
+  }
+
+  for (const link of links) {
+    const linkPath = path.resolve(resourceRoot, link.path)
+    const targetPath = path.resolve(path.dirname(linkPath), link.target)
+    if (!existsSync(targetPath)) {
+      throw new Error(`resource pack symlink target is missing: ${link.path}`)
+    }
+    if (!existsSync(linkPath)) {
+      throw new Error(`resource pack symlink was not created: ${link.path}`)
+    }
   }
 }
 
