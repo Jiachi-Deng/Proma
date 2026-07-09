@@ -1904,6 +1904,9 @@ function shouldExclude(relativePath: string, entryName: string): boolean {
 function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: string): boolean {
   const normalized = normalizePath(relativePath)
   return normalized.endsWith('.map') ||
+    normalized.endsWith('.d.ts') ||
+    normalized.endsWith('.d.mts') ||
+    normalized.endsWith('.d.cts') ||
     entryName === '.git' ||
     entryName === '.turbo' ||
     entryName === 'coverage' ||

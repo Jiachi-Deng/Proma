@@ -320,6 +320,18 @@ describe('OpenDesign host app package builder', () => {
       path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js.map'),
       '{}\n',
     )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.ts'),
+      'export {}\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.mts'),
+      'export {}\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.cts'),
+      'export {}\n',
+    )
 
     const result = await runPackageCli(openDesignRoot, outDir, ['--externalize-runtime-node-modules'])
 
@@ -370,6 +382,15 @@ describe('OpenDesign host app package builder', () => {
     )
     expect(resourcePackEntries).not.toContain(
       'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js.map',
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.ts',
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.mts',
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.d.cts',
     )
     expect(moduleDependency).toEqual(catalogDependency)
   })
