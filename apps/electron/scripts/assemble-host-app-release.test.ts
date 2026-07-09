@@ -1,0 +1,248 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const scriptPath = path.join(import.meta.dir, 'assemble-host-app-release.ts')
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const tempDir of tempDirs.splice(0)) {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+describe('Host app release assembler', () => {
+  test('Given module catalogs and size reports When CLI runs Then it copies artifacts and writes a unified release catalog', async () => {
+    const root = makeTempDir('proma-host-app-release-')
+    const packageDir = path.join(root, 'packages')
+    const releaseDir = path.join(root, 'release')
+    const openDesignArchive = writeBinary(path.join(packageDir, 'open-design.zip'), 'open-design-package')
+    const openDesignResourceArchive = writeBinary(path.join(packageDir, 'open-design-runtime-node-modules.zip'), 'open-design-resource-pack')
+    const openScienceArchive = writeBinary(path.join(packageDir, 'openscience.zip'), 'openscience-package')
+    const openDesignCatalog = writeCatalog(path.join(root, 'host-app-catalog.open-design.json'), {
+      id: 'open-design',
+      downloadUrl: pathToFileURL(openDesignArchive).href,
+      sha256: sha256File(openDesignArchive),
+      sizeBytes: statSync(openDesignArchive).size,
+      resourceDependencies: [
+        {
+          id: 'open-design-runtime-node-modules',
+          name: 'OpenDesign runtime node_modules',
+          required: true,
+          delivery: 'resource-pack',
+          downloadUrl: pathToFileURL(openDesignResourceArchive).href,
+          archiveType: 'zip',
+          sha256: sha256File(openDesignResourceArchive),
+          sizeBytes: statSync(openDesignResourceArchive).size,
+          resourceDirectoryName: 'open-design-runtime-node-modules',
+          manifestFileName: 'RESOURCE_PACK_MANIFEST.json',
+        },
+      ],
+    })
+    const openScienceCatalog = writeCatalog(path.join(root, 'host-app-catalog.openscience.json'), {
+      id: 'openscience',
+      downloadUrl: pathToFileURL(openScienceArchive).href,
+      sha256: sha256File(openScienceArchive),
+      sizeBytes: statSync(openScienceArchive).size,
+    })
+    const openDesignReport = writePackageSizeReport(path.join(root, 'open-design-package-size-report.json'), 'open-design', 17, 23)
+    const openScienceReport = writePackageSizeReport(path.join(root, 'openscience-package-size-report.json'), 'openscience', 19, 0)
+
+    const result = await runCli([
+      '--catalog',
+      openDesignCatalog,
+      '--catalog',
+      openScienceCatalog,
+      '--report',
+      openDesignReport,
+      '--report',
+      openScienceReport,
+      '--out-dir',
+      releaseDir,
+      '--base-url',
+      'https://cdn.example.test/simulator/host-apps/v1/',
+      '--json',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    const output = JSON.parse(result.stdout) as {
+      catalogPath: string
+      catalogSha256: string
+      sizeSummaryJsonPath: string
+      sizeSummaryMarkdownPath: string
+      artifacts: Array<{ ownerId: string; role: string; relativePath: string; url: string }>
+    }
+    expect(output.artifacts).toHaveLength(3)
+    expect(output.catalogSha256).toBe(sha256File(output.catalogPath))
+    expect(existsSync(path.join(releaseDir, 'host-app-release-manifest.json'))).toBe(true)
+    expect(existsSync(output.sizeSummaryJsonPath)).toBe(true)
+    expect(existsSync(output.sizeSummaryMarkdownPath)).toBe(true)
+    expect(existsSync(path.join(releaseDir, 'artifacts', 'open-design', 'packages', 'open-design.zip'))).toBe(true)
+    expect(existsSync(path.join(releaseDir, 'artifacts', 'open-design', 'resource-packs', 'open-design-runtime-node-modules', 'open-design-runtime-node-modules.zip'))).toBe(true)
+    expect(existsSync(path.join(releaseDir, 'artifacts', 'openscience', 'packages', 'openscience.zip'))).toBe(true)
+
+    const catalog = JSON.parse(readFileSync(output.catalogPath, 'utf-8')) as {
+      packages: Array<{
+        id: string
+        installation: {
+          downloadUrl: string
+          sha256: string
+          sizeBytes: number
+          resourceDependencies?: Array<{
+            downloadUrl: string
+            sha256: string
+            sizeBytes: number
+          }>
+        }
+      }>
+    }
+    expect(catalog.packages.map((entry) => entry.id)).toEqual(['open-design', 'openscience'])
+    expect(catalog.packages[0]?.installation.downloadUrl).toBe(
+      'https://cdn.example.test/simulator/host-apps/v1/artifacts/open-design/packages/open-design.zip',
+    )
+    expect(catalog.packages[0]?.installation.resourceDependencies?.[0]?.downloadUrl).toBe(
+      'https://cdn.example.test/simulator/host-apps/v1/artifacts/open-design/resource-packs/open-design-runtime-node-modules/open-design-runtime-node-modules.zip',
+    )
+    expect(catalog.packages[1]?.installation.downloadUrl).toBe(
+      'https://cdn.example.test/simulator/host-apps/v1/artifacts/openscience/packages/openscience.zip',
+    )
+
+    const summary = JSON.parse(readFileSync(output.sizeSummaryJsonPath, 'utf-8')) as {
+      reports: Array<{ id: string; totalDownloadSizeBytes: number }>
+    }
+    expect(summary.reports).toEqual([
+      expect.objectContaining({ id: 'open-design', totalDownloadSizeBytes: 40 }),
+      expect.objectContaining({ id: 'openscience', totalDownloadSizeBytes: 19 }),
+    ])
+  })
+
+  test('Given catalog artifact sha mismatch When CLI runs Then it fails before writing a release catalog', async () => {
+    const root = makeTempDir('proma-host-app-release-mismatch-')
+    const releaseDir = path.join(root, 'release')
+    const archive = writeBinary(path.join(root, 'open-design.zip'), 'package')
+    const catalog = writeCatalog(path.join(root, 'host-app-catalog.open-design.json'), {
+      id: 'open-design',
+      downloadUrl: pathToFileURL(archive).href,
+      sha256: '0'.repeat(64),
+      sizeBytes: statSync(archive).size,
+    })
+
+    const result = await runCli([
+      '--catalog',
+      catalog,
+      '--out-dir',
+      releaseDir,
+      '--json',
+    ])
+
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr).toContain('artifact sha256 mismatch')
+    expect(existsSync(path.join(releaseDir, 'host-app-catalog.json'))).toBe(false)
+  })
+})
+
+async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([
+    process.execPath,
+    scriptPath,
+    ...args,
+  ], {
+    cwd: path.resolve(import.meta.dir, '..'),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { exitCode, stdout, stderr }
+}
+
+function makeTempDir(prefix: string): string {
+  const tempDir = mkdtempSync(path.join(tmpdir(), prefix))
+  tempDirs.push(tempDir)
+  return tempDir
+}
+
+function writeBinary(filePath: string, content: string): string {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, content)
+  return filePath
+}
+
+function writeCatalog(filePath: string, options: {
+  id: 'open-design' | 'openscience'
+  downloadUrl: string
+  sha256: string
+  sizeBytes: number
+  resourceDependencies?: unknown[]
+}): string {
+  writeJson(filePath, {
+    schemaVersion: 'host-app-module-catalog-v0',
+    packages: [
+      {
+        id: options.id,
+        installation: {
+          source: 'downloadable',
+          channel: 'stable',
+          version: '1.0.0',
+          downloadUrl: options.downloadUrl,
+          archiveType: 'zip',
+          sha256: options.sha256,
+          sizeBytes: options.sizeBytes,
+          expectedRootMarkers: [options.id],
+          packageManifestPath: 'SIMULATOR_MODULE_PACKAGE.json',
+          runtimeManifestPath: 'SIMULATOR_RUNTIME_MANIFEST.json',
+          ...(options.resourceDependencies ? { resourceDependencies: options.resourceDependencies } : {}),
+        },
+      },
+    ],
+  })
+  return filePath
+}
+
+function writePackageSizeReport(filePath: string, id: 'open-design' | 'openscience', archiveSizeBytes: number, resourcePackArchiveSizeBytes: number): string {
+  writeJson(filePath, {
+    schemaVersion: id === 'open-design'
+      ? 'simulator-open-design-package-size-report-v0'
+      : 'simulator-openscience-package-size-report-v0',
+    id,
+    dependencyMode: 'test-mode',
+    totals: {
+      archiveSizeBytes,
+      resourcePackArchiveSizeBytes,
+      totalDownloadSizeBytes: archiveSizeBytes + resourcePackArchiveSizeBytes,
+      uncompressedBytes: 100,
+    },
+    inputs: [
+      {
+        category: 'source-directory',
+        relativePath: `${id}/dist`,
+        fileCount: 1,
+        uncompressedBytes: 100,
+      },
+    ],
+    largestInputs: [
+      {
+        category: 'source-directory',
+        relativePath: `${id}/dist`,
+        fileCount: 1,
+        uncompressedBytes: 100,
+      },
+    ],
+  })
+  return filePath
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
