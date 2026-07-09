@@ -147,6 +147,8 @@ describe('OpenScience host app package analyzer', () => {
     expect(result.stdout).toContain('Total archive size:')
     expect(result.stdout).toContain('Largest top-level directories/packages across archives:')
     expect(result.stdout).toContain('Largest node_modules/.bun packages across archives:')
+    expect(result.stdout).toContain('Top 1 files:')
+    expect(result.stdout).toContain('openscience/package.json')
     expect(result.stdout).toContain('Source/docs/maps/types categories:')
     expect(result.stdout).toContain('- source:')
     expect(result.stdout).toContain('- docs:')

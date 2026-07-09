@@ -537,6 +537,8 @@ function appendArchiveReport(lines: string[], archive: ArchiveAnalysis, top: num
   appendTopLevelEntries(lines, archive.topLevelEntries, top, '    ')
   lines.push(`  Top ${Math.min(top, archive.bunPackages.length)} node_modules/.bun packages:`)
   appendBunPackages(lines, archive.bunPackages, top, '    ')
+  lines.push(`  Top ${Math.min(top, archive.largestFiles.length)} files:`)
+  appendLargestFiles(lines, archive.largestFiles, top, '    ')
   appendFocusCategories(lines, archive.categorySummary)
 }
 
@@ -570,6 +572,21 @@ function appendBunPackages(
     const version = packageSummary.version ? `@${packageSummary.version}` : ''
     const categories = formatCategoryPreview(packageSummary.categorySummary)
     lines.push(`${prefix}${index + 1}. ${packageSummary.name}${version} - ${formatBytes(packageSummary.uncompressedBytes)}, ${packageSummary.fileCount.toLocaleString()} files (${packageSummary.bunKey})${categories}`)
+  }
+}
+
+function appendLargestFiles(
+  lines: string[],
+  files: readonly FileSummary[],
+  top: number,
+  prefix = '- ',
+): void {
+  if (files.length === 0) {
+    lines.push(`${prefix}(none)`)
+    return
+  }
+  for (const [index, file] of files.slice(0, top).entries()) {
+    lines.push(`${prefix}${index + 1}. ${file.path} - ${formatBytes(file.bytes)} (${file.category})`)
   }
 }
 
