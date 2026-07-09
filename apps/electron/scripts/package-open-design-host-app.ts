@@ -390,7 +390,7 @@ const OPEN_DESIGN_HEADLESS_PRUNED_WORKSPACE_DEPENDENCIES: Record<string, string[
 }
 
 const OPEN_DESIGN_HEADLESS_PRUNED_RUNTIME_DEPENDENCIES: Record<string, string[]> = {
-  'apps/web/package.json': ['lucide-react'],
+  'apps/web/package.json': ['lucide-react', 'openai'],
 }
 
 const OPEN_DESIGN_EXTRA_BUILT_DEPENDENCIES = [
@@ -961,7 +961,7 @@ function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRoot
         'Generated package manifests are written into the module archive instead of copying the source repository development manifests.',
         'The install root workspace excludes tools, e2e, and non-headless apps so pnpm does not require workspace packages that are absent from the downloadable module.',
         'The headless packaged runtime does not statically import @open-design/desktop/main, so @open-design/desktop is removed from apps/packaged dependencies for this package profile.',
-        'lucide-react is removed from apps/web dependencies for this package profile because the packaged OpenDesign web source does not import it.',
+        'lucide-react and openai are removed from apps/web dependencies for this package profile because the packaged OpenDesign web source does not import them.',
         'This prepares install-root dependency materialization, but the module remains non-standalone until node_modules are materialized and native packages are verified.',
       ],
     },

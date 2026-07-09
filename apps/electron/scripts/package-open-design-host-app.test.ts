@@ -488,7 +488,7 @@ describe('OpenDesign host app package builder', () => {
     })
   })
 
-  test('Given OpenDesign web declares unused lucide-react When package CLI runs Then runtime pack and package links prune it', async () => {
+  test('Given OpenDesign web declares unused runtime dependencies When package CLI runs Then runtime pack and package links prune them', async () => {
     const root = makeTempDir('proma-open-design-prune-lucide-')
     const openDesignRoot = path.join(root, 'open-design')
     const outDir = path.join(root, 'out')
@@ -498,6 +498,7 @@ describe('OpenDesign host app package builder', () => {
       dependencies: {
         'lucide-react': '1.16.0',
         next: '16.2.6',
+        openai: '6.38.0',
         react: '18.3.1',
       },
     })
@@ -511,6 +512,14 @@ describe('OpenDesign host app package builder', () => {
     writeText(
       path.join(openDesignRoot, 'node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react/dist/icons.js'),
       'export const Monitor = null\n',
+    )
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/openai@6.38.0/node_modules/openai/package.json'), {
+      name: 'openai',
+      version: '6.38.0',
+    })
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/openai@6.38.0/node_modules/openai/index.mjs'),
+      'export default class OpenAI {}\n',
     )
     writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
       name: 'next',
@@ -532,6 +541,12 @@ describe('OpenDesign host app package builder', () => {
       'lucide-react',
       '../../../node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react',
     )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'openai',
+      '../../../node_modules/.pnpm/openai@6.38.0/node_modules/openai',
+    )
 
     const result = await runPackageCli(openDesignRoot, outDir, [
       '--externalize-runtime-node-modules',
@@ -547,6 +562,7 @@ describe('OpenDesign host app package builder', () => {
       dependencies?: Record<string, string>
     }
     expect(packagedWebPackage.dependencies).not.toHaveProperty('lucide-react')
+    expect(packagedWebPackage.dependencies).not.toHaveProperty('openai')
 
     const packageSymlinks = JSON.parse(archiveZip.readAsText('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')) as {
       links: Array<{ path: string; target: string }>
@@ -554,6 +570,10 @@ describe('OpenDesign host app package builder', () => {
     expect(packageSymlinks.links).not.toContainEqual({
       path: 'apps/web/node_modules/lucide-react',
       target: '../../../node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react',
+    })
+    expect(packageSymlinks.links).not.toContainEqual({
+      path: 'apps/web/node_modules/openai',
+      target: '../../../node_modules/.pnpm/openai@6.38.0/node_modules/openai',
     })
 
     const catalog = JSON.parse(readFileSync(path.join(outDir, 'host-app-catalog.open-design.json'), 'utf-8')) as {
@@ -572,6 +592,8 @@ describe('OpenDesign host app package builder', () => {
     )
     expect(resourcePackEntries.some((entryName) => entryName.includes('/lucide-react@'))).toBe(false)
     expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/lucide-react/'))).toBe(false)
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/openai@'))).toBe(false)
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/openai/'))).toBe(false)
   })
 
   test('Given linked runtime package with pnpm symlinked transitive dependency When package CLI runs Then resource pack includes recursive store target and symlink metadata', async () => {
