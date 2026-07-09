@@ -732,6 +732,96 @@ describe('OpenDesign host app package builder', () => {
     })
   })
 
+  test('Given node-pty runtime package When package CLI runs Then runtime pack keeps only target platform payloads', async () => {
+    const root = realpathSync(makeTempDir('proma-open-design-node-pty-platform-pruning-'))
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    const targetPrebuild = `${process.platform}-${process.arch}`
+    const otherPrebuild = targetPrebuild === 'darwin-arm64' ? 'darwin-x64' : 'darwin-arm64'
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'apps/daemon/package.json'), {
+      name: '@open-design/daemon',
+      dependencies: {
+        'node-pty': '1.1.0',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/package.json'), {
+      name: 'node-pty',
+      version: '1.1.0',
+    })
+    writeText(
+      path.join(openDesignRoot, `node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${targetPrebuild}/pty.node`),
+      'target native payload\n',
+    )
+    writeText(
+      path.join(openDesignRoot, `node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${targetPrebuild}/spawn-helper`),
+      'target helper\n',
+    )
+    writeText(
+      path.join(openDesignRoot, `node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${otherPrebuild}/pty.node`),
+      'other native payload\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/win32-x64/conpty.pdb'),
+      'windows debug payload\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/third_party/conpty/1.0/win10-x64/OpenConsole.exe'),
+      'windows conpty payload\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/deps/winpty/src/libwinpty/winpty.cc'),
+      'windows source payload\n',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/daemon',
+      'node-pty',
+      '../../../node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, [
+      '--externalize-runtime-node-modules',
+      '--link-runtime-node-modules',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const catalog = JSON.parse(readFileSync(path.join(outDir, 'host-app-catalog.open-design.json'), 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: ResourceDependencyMetadata[]
+        }
+      }>
+    }
+    const runtimeNodeModulesDependency = catalog.packages[0]?.installation.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+    const resourcePackPath = fileURLToPath(runtimeNodeModulesDependency?.downloadUrl ?? '')
+    const resourcePackEntries = new AdmZip(resourcePackPath).getEntries().map((entry) => entry.entryName)
+
+    expect(resourcePackEntries).toContain(
+      `open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${targetPrebuild}/pty.node`,
+    )
+    expect(resourcePackEntries).toContain(
+      `open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${targetPrebuild}/spawn-helper`,
+    )
+    expect(resourcePackEntries).not.toContain(
+      `open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/${otherPrebuild}/pty.node`,
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/win32-x64/conpty.pdb',
+    )
+    if (process.platform !== 'win32') {
+      expect(resourcePackEntries).not.toContain(
+        'open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/third_party/conpty/1.0/win10-x64/OpenConsole.exe',
+      )
+      expect(resourcePackEntries).not.toContain(
+        'open-design-runtime-node-modules/node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/deps/winpty/src/libwinpty/winpty.cc',
+      )
+    }
+  })
+
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
     const root = makeTempDir('proma-open-design-dry-run-')
     const openDesignRoot = path.join(root, 'open-design')

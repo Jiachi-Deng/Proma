@@ -422,6 +422,7 @@ const RUNTIME_NODE_MODULES_RESOURCE_PACK_ID = 'open-design-runtime-node-modules'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE = 'RESOURCE_PACK_MANIFEST.json'
 const RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE = 'RESOURCE_PACK_SYMLINKS.json'
 const PACKAGE_SYMLINKS_MANIFEST = 'SIMULATOR_PACKAGE_SYMLINKS.json'
+const TARGET_NODE_PTY_PREBUILD = `${process.platform}-${process.arch}`
 const RUNTIME_PEER_DEPENDENCY_ALLOWLIST = new Set([
   '@opentelemetry/api',
   'react',
@@ -1916,11 +1917,32 @@ function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: s
     normalized.endsWith('.d.mts') ||
     normalized.endsWith('.d.cts') ||
     (isMarkdownDocument(normalized) && !isLegalDocumentName(entryName)) ||
+    shouldExcludeNodePtyPlatformEntry(normalized) ||
     entryName === '.git' ||
     entryName === '.turbo' ||
     entryName === 'coverage' ||
     entryName === 'playwright-report' ||
     entryName === 'test-results'
+}
+
+function shouldExcludeNodePtyPlatformEntry(normalizedPath: string): boolean {
+  const nodePtyPackageMarker = '/node_modules/node-pty/'
+  if (!normalizedPath.includes(nodePtyPackageMarker)) return false
+
+  const prebuildsMarker = `${nodePtyPackageMarker}prebuilds/`
+  const prebuildsIndex = normalizedPath.indexOf(prebuildsMarker)
+  if (prebuildsIndex >= 0) {
+    const prebuildRelativePath = normalizedPath.slice(prebuildsIndex + prebuildsMarker.length)
+    const prebuildName = prebuildRelativePath.split('/')[0]
+    return Boolean(prebuildName) && prebuildName !== TARGET_NODE_PTY_PREBUILD
+  }
+
+  if (process.platform !== 'win32') {
+    return normalizedPath.includes(`${nodePtyPackageMarker}third_party/conpty/`) ||
+      normalizedPath.includes(`${nodePtyPackageMarker}deps/winpty/`)
+  }
+
+  return false
 }
 
 function isMarkdownDocument(normalizedPath: string): boolean {
