@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -410,6 +410,81 @@ describe('OpenDesign host app package builder', () => {
     })
   })
 
+  test('Given linked runtime package with pnpm symlinked transitive dependency When package CLI runs Then resource pack includes recursive store target and symlink metadata', async () => {
+    const root = realpathSync(makeTempDir('proma-open-design-recursive-runtime-deps-'))
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'apps/web/package.json'), {
+      name: '@open-design/web',
+      dependencies: {
+        chokidar: '4.0.3',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/chokidar@4.0.3/node_modules/chokidar/package.json'), {
+      name: 'chokidar',
+      version: '4.0.3',
+      dependencies: {
+        readdirp: '4.1.2',
+      },
+      optionalDependencies: {
+        readdirp: '4.1.2',
+      },
+    })
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/readdirp@4.1.2/node_modules/readdirp/package.json'), {
+      name: 'readdirp',
+      version: '4.1.2',
+    })
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'chokidar',
+      '../../../node_modules/.pnpm/chokidar@4.0.3/node_modules/chokidar',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'node_modules/.pnpm/chokidar@4.0.3',
+      'readdirp',
+      '../../readdirp@4.1.2/node_modules/readdirp',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, [
+      '--externalize-runtime-node-modules',
+      '--link-runtime-node-modules',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const catalogPath = path.join(outDir, 'host-app-catalog.open-design.json')
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: ResourceDependencyMetadata[]
+        }
+      }>
+    }
+    const runtimeNodeModulesDependency = catalog.packages[0]?.installation.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+    const resourcePackPath = fileURLToPath(runtimeNodeModulesDependency?.downloadUrl ?? '')
+    const resourcePack = new AdmZip(resourcePackPath)
+    const resourcePackEntries = resourcePack.getEntries().map((entry) => entry.entryName)
+
+    expect(resourcePackEntries).toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/readdirp@4.1.2/node_modules/readdirp/package.json',
+    )
+
+    const resourceSymlinkManifest = JSON.parse(
+      resourcePack.readAsText('open-design-runtime-node-modules/RESOURCE_PACK_SYMLINKS.json'),
+    ) as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(resourceSymlinkManifest.links).toContainEqual({
+      path: 'node_modules/.pnpm/chokidar@4.0.3/node_modules/readdirp',
+      target: '../../readdirp@4.1.2/node_modules/readdirp',
+    })
+  })
+
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
     const root = makeTempDir('proma-open-design-dry-run-')
     const openDesignRoot = path.join(root, 'open-design')
@@ -738,7 +813,7 @@ describe('OpenDesign host app package builder', () => {
     })
     expect(materializationPlan.transitiveClosure).toMatchObject({
       status: 'blocked',
-      traversalFields: ['dependencies', 'optionalDependencies'],
+      traversalFields: ['dependencies', 'optionalDependencies', 'peerDependencies'],
     })
     expect(materializationPlan.transitiveClosure.entryPointCount).toBe(copyPlan.entries.length)
     expect(materializationPlan.transitiveClosure.dependencyNameCount).toBeGreaterThanOrEqual(4)
