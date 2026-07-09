@@ -1907,11 +1907,31 @@ function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: s
     normalized.endsWith('.d.ts') ||
     normalized.endsWith('.d.mts') ||
     normalized.endsWith('.d.cts') ||
+    (isMarkdownDocument(normalized) && !isLegalDocumentName(entryName)) ||
     entryName === '.git' ||
     entryName === '.turbo' ||
     entryName === 'coverage' ||
     entryName === 'playwright-report' ||
     entryName === 'test-results'
+}
+
+function isMarkdownDocument(normalizedPath: string): boolean {
+  const lower = normalizedPath.toLowerCase()
+  return lower.endsWith('.md') || lower.endsWith('.markdown')
+}
+
+function isLegalDocumentName(entryName: string): boolean {
+  const normalized = entryName.toLowerCase().replace(/\.(md|markdown)$/u, '')
+  return normalized === 'license' ||
+    normalized === 'licence' ||
+    normalized === 'notice' ||
+    normalized === 'copying' ||
+    normalized === 'copyright' ||
+    normalized.startsWith('license-') ||
+    normalized.startsWith('licence-') ||
+    normalized.startsWith('notice-') ||
+    normalized.startsWith('copying-') ||
+    normalized.startsWith('copyright-')
 }
 
 function toZipPath(relativePath: string): string {
