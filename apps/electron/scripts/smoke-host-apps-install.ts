@@ -1838,7 +1838,12 @@ async function clickHostAppActionButton(
     if (!card) {
       const stage = document.querySelector(${JSON.stringify(`[data-host-app-stage="${appId}"]`)})
       const stageButton = stage?.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)})
-      if (!stageButton) return 'missing-card'
+      if (!stageButton) {
+        const workspaceButton = document.querySelector('button[aria-label="工作区模块"]')
+        if (!stage || !workspaceButton) return 'missing-card'
+        workspaceButton.click()
+        return 'opened-catalog'
+      }
       if (stageButton.disabled) return 'disabled-button:' + ${JSON.stringify(label)}
       stageButton.click()
       return 'clicked'
@@ -1892,12 +1897,26 @@ async function selectHostAppCard(
 ): Promise<void> {
   const selector = `[data-host-app-card="${appId}"]`
   const selected = await evaluate(`(() => {
+    const activeStage = document.querySelector('[data-host-app-stage]')
+    if (activeStage) {
+      const workspaceButton = document.querySelector('button[aria-label="工作区模块"]')
+      if (!workspaceButton) return 'missing-workspace-button'
+      workspaceButton.click()
+      return 'opened-catalog'
+    }
     const card = document.querySelector(${JSON.stringify(selector)})
     if (!card) return 'missing'
     card.click()
     return card.getAttribute('aria-pressed')
   })()`)
   if (selected === 'missing') throw new Error(`Host App card was not found: ${appId}`)
+  if (selected === 'missing-workspace-button') throw new Error('Workspace modules sidebar button was not found')
+
+  if (selected === 'opened-catalog') {
+    await sleep(300)
+    await selectHostAppCard(evaluate, appId)
+    return
+  }
 
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const active = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')`)

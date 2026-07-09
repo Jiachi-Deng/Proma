@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  LayoutGrid,
   Loader2,
   Monitor,
   Play,
@@ -399,23 +398,11 @@ export function HostAppsView(): React.ReactElement {
     setStageAppId(canShowHostAppStage(app, url) ? app.id : null)
   }, [])
 
-  const handleReturnToCatalog = React.useCallback(() => {
-    setStageAppId(null)
-  }, [])
-
   if (stageApp && stageUrl) {
     return (
       <HostAppStage
         app={stageApp}
         url={stageUrl}
-        busy={
-          busyId === stageApp.id ||
-          BUSY_STATUSES.has(stageApp.status) ||
-          isHostAppInstallInProgress(selectedInstallProgress)
-        }
-        onReturnToCatalog={handleReturnToCatalog}
-        onStop={() => void handleStop(stageApp.id)}
-        onOpenExternal={() => handleOpenExternal(stageUrl)}
       />
     )
   }
@@ -517,17 +504,9 @@ export function HostAppsView(): React.ReactElement {
 function HostAppStage({
   app,
   url,
-  busy,
-  onReturnToCatalog,
-  onStop,
-  onOpenExternal,
 }: {
   app: HostAppState
   url: string
-  busy: boolean
-  onReturnToCatalog: () => void
-  onStop: () => void
-  onOpenExternal: () => void
 }): React.ReactElement {
   return (
     <div
@@ -542,39 +521,6 @@ function HostAppStage({
         referrerPolicy={HOST_APP_IFRAME_REFERRER_POLICY}
         className="absolute inset-0 h-full w-full border-0 bg-background"
       />
-      <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5 opacity-25 transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100">
-        <button
-          type="button"
-          data-host-app-action="catalog"
-          aria-label="返回模块列表"
-          title="返回模块列表"
-          onClick={onReturnToCatalog}
-          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground"
-        >
-          <LayoutGrid size={14} />
-        </button>
-        <button
-          type="button"
-          data-host-app-action="open"
-          aria-label="在浏览器打开"
-          title="在浏览器打开"
-          onClick={onOpenExternal}
-          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground"
-        >
-          <ExternalLink size={14} />
-        </button>
-        <button
-          type="button"
-          data-host-app-action="stop"
-          aria-label="停止模块"
-          title="停止模块"
-          disabled={busy}
-          onClick={onStop}
-          className="pointer-events-auto flex size-8 items-center justify-center rounded-md border border-border/70 bg-background/85 text-foreground/65 shadow-sm backdrop-blur hover:bg-background hover:text-foreground disabled:opacity-45"
-        >
-          {busy ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
-        </button>
-      </div>
     </div>
   )
 }

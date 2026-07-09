@@ -97,6 +97,10 @@ async function inspectWorkspaceIframeFill(
       .filter(isVisible)
       .map((item) => item.getAttribute('data-host-app-card') || '')
       .filter(Boolean)
+    const visibleStageActions = Array.from(stage?.querySelectorAll('[data-host-app-action]') ?? [])
+      .filter(isVisible)
+      .map((item) => item.getAttribute('data-host-app-action') || '')
+      .filter(Boolean)
     const titleVisible = Array.from(document.querySelectorAll('h1'))
       .some((item) => isVisible(item) && (item.textContent || '').includes('工作区模块'))
 
@@ -118,6 +122,7 @@ async function inspectWorkspaceIframeFill(
     }
     if (expandedSidebarRect) problems.push('expanded-sidebar-visible:' + expandedSidebarRect.width)
     if (visibleCards.length > 0) problems.push('host-app-card-list-visible:' + visibleCards.join(','))
+    if (visibleStageActions.length > 0) problems.push('host-app-stage-actions-visible:' + visibleStageActions.join(','))
     if (titleVisible) problems.push('host-apps-title-visible')
 
     if (hostRect && railRect) {
@@ -179,6 +184,7 @@ interface WorkspaceFillSnapshot {
   iframe: RectSnapshot | null
   expandedSidebar: RectSnapshot | null
   visibleCards: string[]
+  visibleStageActions: string[]
   titleVisible: boolean
 }
 
