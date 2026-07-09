@@ -450,25 +450,34 @@ function resolveOpenScienceSourceRoot(): string {
 
 function resolveReleaseBuildInputs(): Record<string, string> {
   const explicitModelsDevApiSha256 = process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256?.trim()
-  const modelsDevApiJsonSha256 = explicitModelsDevApiSha256 ? undefined : resolveOpenScienceModelsDevApiJsonSha256()
+  const modelsDevApiJsonInput = explicitModelsDevApiSha256 ? undefined : resolveOpenScienceModelsDevApiJsonInput()
   const generatedModelsSnapshotSha256 = resolveOpenScienceModelsSnapshotSha256()
   return {
     ...(explicitModelsDevApiSha256
       ? { 'openscience.modelsDevApiSha256': explicitModelsDevApiSha256 }
       : {}),
-    ...(modelsDevApiJsonSha256
-      ? { 'openscience.modelsDevApiSha256': modelsDevApiJsonSha256 }
+    ...(modelsDevApiJsonInput
+      ? { 'openscience.modelsDevApiSha256': modelsDevApiJsonInput.sha256 }
       : {}),
-    ...(!explicitModelsDevApiSha256 && !modelsDevApiJsonSha256 && generatedModelsSnapshotSha256
+    ...(!explicitModelsDevApiSha256 && !modelsDevApiJsonInput && generatedModelsSnapshotSha256
       ? { 'openscience.modelsSnapshotSha256': generatedModelsSnapshotSha256 }
       : {}),
   }
 }
 
-function resolveOpenScienceModelsDevApiJsonSha256(): string | undefined {
+interface OpenScienceModelsDevApiJsonInput {
+  sha256: string
+}
+
+function resolveOpenScienceModelsDevApiJsonInput(): OpenScienceModelsDevApiJsonInput | undefined {
   const modelsDevApiJsonPath = resolveOpenScienceModelsDevApiJsonPath()
   if (!modelsDevApiJsonPath) return undefined
-  return sha256File(modelsDevApiJsonPath)
+  const stagedPath = path.join(fixturesDir, 'release-inputs', 'openscience-models-dev-api.json')
+  mkdirSync(path.dirname(stagedPath), { recursive: true })
+  copyFileSync(modelsDevApiJsonPath, stagedPath)
+  const sha256 = sha256File(stagedPath)
+  console.log(`[${smokeLabel}] staged OpenScience models.dev API release input: ${path.relative(fixturesDir, stagedPath)} (${sha256})`)
+  return { sha256 }
 }
 
 function resolveOpenScienceModelsDevApiJsonPath(): string | undefined {

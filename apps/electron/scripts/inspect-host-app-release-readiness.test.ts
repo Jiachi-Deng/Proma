@@ -49,6 +49,35 @@ describe('Host app release readiness inspector', () => {
     expect(report.checks.every((check) => check.status !== 'fail')).toBe(true)
   })
 
+  test('Given OpenScience models dev API build input When CLI runs Then readiness does not fail for missing models input', async () => {
+    const root = makeTempDir('proma-host-app-release-openscience-models-input-')
+    const releaseDir = path.join(root, 'release')
+    const manifestPath = createReleaseFixture(releaseDir, {
+      buildInputs: {
+        'openscience.modelsDevApiSha256': 'b'.repeat(64),
+      },
+    })
+
+    const result = await runCli([
+      '--manifest',
+      manifestPath,
+      '--require-module=openscience',
+      '--json',
+      '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    const report = JSON.parse(result.stdout) as {
+      ready: boolean
+      checks: Array<{ id: string; status: string; message: string }>
+    }
+    expect(report.ready).toBe(true)
+    const failedOpenScienceModelsChecks = report.checks.filter((check) =>
+      check.status === 'fail' && /openscience.*models/i.test(`${check.id} ${check.message}`),
+    )
+    expect(failedOpenScienceModelsChecks).toEqual([])
+  })
+
   test('Given tampered artifact When fail guard is enabled Then CLI exits nonzero', async () => {
     const root = makeTempDir('proma-host-app-release-tampered-')
     const releaseDir = path.join(root, 'release')
@@ -94,7 +123,10 @@ async function runCli(args: string[]): Promise<{ exitCode: number; stdout: strin
   return { exitCode, stdout, stderr }
 }
 
-function createReleaseFixture(releaseDir: string): string {
+function createReleaseFixture(
+  releaseDir: string,
+  options: { buildInputs?: Record<string, string> } = {},
+): string {
   const openDesignArchive = writeBinary(
     path.join(releaseDir, 'artifacts/open-design/packages/open-design.zip'),
     'open-design-package',
@@ -181,7 +213,7 @@ function createReleaseFixture(releaseDir: string): string {
           },
         },
       ],
-      buildInputs: {},
+      buildInputs: options.buildInputs ?? {},
       warnings: [],
     },
     packageSizeSummary: {
