@@ -1722,7 +1722,7 @@ function collectDirectoryInputStats(root: string, relativeDirectory: string): { 
 function collectDirectoryInputStatsWithExclusions(
   root: string,
   relativeDirectory: string,
-  shouldExcludeEntry: (entryName: string) => boolean,
+  shouldExcludeEntry: (relativePath: string, entryName: string) => boolean,
   countSymlinkTargets: boolean,
 ): { fileCount: number; uncompressedBytes: number } {
   const absoluteDirectory = path.join(root, relativeDirectory)
@@ -1733,7 +1733,7 @@ function collectDirectoryInputStatsWithExclusions(
   let uncompressedBytes = 0
   for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
     const relativePath = path.join(relativeDirectory, entry.name)
-    if (shouldExcludeEntry(entry.name)) continue
+    if (shouldExcludeEntry(relativePath, entry.name)) continue
 
     if (entry.isSymbolicLink()) {
       if (!countSymlinkTargets) continue
@@ -1853,7 +1853,7 @@ function addDirectoryEntriesToResourcePackZipWithSymlinkManifest(
   const absoluteDirectory = path.join(root, relativeDirectory)
   for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
     const relativePath = path.join(relativeDirectory, entry.name)
-    if (shouldExcludeRuntimeNodeModulesEntry(entry.name)) continue
+    if (shouldExcludeRuntimeNodeModulesEntry(relativePath, entry.name)) continue
 
     if (entry.isSymbolicLink()) {
       symlinks.push({
@@ -1895,8 +1895,10 @@ function shouldExclude(relativePath: string, entryName: string): boolean {
   ))
 }
 
-function shouldExcludeRuntimeNodeModulesEntry(entryName: string): boolean {
-  return entryName === '.git' ||
+function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: string): boolean {
+  const normalized = normalizePath(relativePath)
+  return normalized.endsWith('.map') ||
+    entryName === '.git' ||
     entryName === '.turbo' ||
     entryName === 'coverage' ||
     entryName === 'playwright-report' ||

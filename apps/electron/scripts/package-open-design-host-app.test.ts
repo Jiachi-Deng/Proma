@@ -312,6 +312,14 @@ describe('OpenDesign host app package builder', () => {
       name: 'next',
       version: '16.2.6',
     })
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js'),
+      'module.exports = {}\n',
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js.map'),
+      '{}\n',
+    )
 
     const result = await runPackageCli(openDesignRoot, outDir, ['--externalize-runtime-node-modules'])
 
@@ -356,6 +364,13 @@ describe('OpenDesign host app package builder', () => {
     expect(existsSync(resourcePackPath)).toBe(true)
     expect(catalogDependency?.sha256).toBe(sha256File(resourcePackPath))
     expect(catalogDependency?.sizeBytes).toBe(readFileSync(resourcePackPath).byteLength)
+    const resourcePackEntries = new AdmZip(resourcePackPath).getEntries().map((entry) => entry.entryName)
+    expect(resourcePackEntries).toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js',
+    )
+    expect(resourcePackEntries).not.toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js.map',
+    )
     expect(moduleDependency).toEqual(catalogDependency)
   })
 
