@@ -103,6 +103,40 @@ describe('Host app release readiness inspector', () => {
       status: 'fail',
     }))
   })
+
+  test('Given resource dependency without manifest resource pack artifact When fail guard is enabled Then CLI exits nonzero', async () => {
+    const root = makeTempDir('proma-host-app-release-missing-resource-pack-')
+    const releaseDir = path.join(root, 'release')
+    const manifestPath = createReleaseFixture(releaseDir)
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as {
+      artifacts: Array<{ ownerId?: string; role?: string; dependencyId?: string }>
+    }
+    manifest.artifacts = manifest.artifacts.filter((artifact) =>
+      !(artifact.ownerId === 'open-design' &&
+        artifact.role === 'resource-pack' &&
+        artifact.dependencyId === 'open-design-runtime-node-modules'),
+    )
+    writeJson(manifestPath, manifest)
+
+    const result = await runCli([
+      '--manifest',
+      manifestPath,
+      '--require-module=open-design',
+      '--json',
+      '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(1)
+    const report = JSON.parse(result.stdout) as {
+      ready: boolean
+      checks: Array<{ id: string; status: string; message: string }>
+    }
+    expect(report.ready).toBe(false)
+    const failedResourceDependencyChecks = report.checks.filter((check) =>
+      check.status === 'fail' && /resource|dependency/i.test(`${check.id} ${check.message}`),
+    )
+    expect(failedResourceDependencyChecks.length).toBeGreaterThan(0)
+  })
 })
 
 async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {

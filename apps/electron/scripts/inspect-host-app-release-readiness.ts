@@ -72,6 +72,7 @@ export function inspectReleaseReadiness(options: {
   const moduleIds = [...new Set(moduleArtifacts
     .map((artifact) => typeof artifact.ownerId === 'string' ? artifact.ownerId : '')
     .filter(Boolean))].sort()
+  const resourcePackArtifacts = artifacts.filter((artifact) => artifact.role === 'resource-pack')
 
   for (const requiredModule of requiredModules) {
     addCheck(
@@ -86,6 +87,48 @@ export function inspectReleaseReadiness(options: {
       `module.${requiredModule}.catalog`,
       `${requiredModule} catalog entry is present`,
     )
+  }
+
+  for (const catalogPackage of catalogPackages) {
+    const moduleId = typeof catalogPackage.id === 'string' ? catalogPackage.id : 'unknown'
+    const installation = isRecord(catalogPackage.installation) ? catalogPackage.installation : {}
+    const resourceDependencies = Array.isArray(installation.resourceDependencies)
+      ? installation.resourceDependencies.filter(isRecord).filter(shouldInspectResourceDependency)
+      : []
+    for (const dependency of resourceDependencies) {
+      const dependencyId = typeof dependency.id === 'string' ? dependency.id : ''
+      const checkPrefix = `module.${formatCheckSegment(moduleId)}.resourceDependency.${formatCheckSegment(dependencyId || 'unknown')}`
+      addCheck(checks, Boolean(dependencyId), `${checkPrefix}.id`, `${moduleId} resource dependency id is present`)
+      if (!dependencyId) continue
+      const artifact = resourcePackArtifacts.find((candidate) =>
+        candidate.ownerId === moduleId && candidate.dependencyId === dependencyId,
+      )
+      addCheck(
+        checks,
+        Boolean(artifact),
+        `${checkPrefix}.artifact`,
+        `${moduleId} resource dependency ${dependencyId} release artifact is present`,
+      )
+      if (!artifact) continue
+      addCheck(
+        checks,
+        typeof dependency.downloadUrl === 'string' && artifact.url === dependency.downloadUrl,
+        `${checkPrefix}.downloadUrl`,
+        `${moduleId} resource dependency ${dependencyId} catalog URL matches release artifact`,
+      )
+      addCheck(
+        checks,
+        typeof dependency.sha256 === 'string' && artifact.sha256 === dependency.sha256,
+        `${checkPrefix}.sha256`,
+        `${moduleId} resource dependency ${dependencyId} catalog sha256 matches release artifact`,
+      )
+      addCheck(
+        checks,
+        typeof dependency.sizeBytes === 'number' && artifact.sizeBytes === dependency.sizeBytes,
+        `${checkPrefix}.size`,
+        `${moduleId} resource dependency ${dependencyId} catalog size matches release artifact`,
+      )
+    }
   }
 
   let totalArtifactBytes = 0
@@ -163,11 +206,19 @@ function addWarning(checks: ReadinessCheck[], id: string, message: string): void
   checks.push({ id, status: 'warn', message })
 }
 
+function shouldInspectResourceDependency(dependency: JsonRecord): boolean {
+  return dependency.delivery === 'resource-pack' || typeof dependency.downloadUrl === 'string'
+}
+
 function formatArtifactLabel(artifact: JsonRecord): string {
   const ownerId = typeof artifact.ownerId === 'string' ? artifact.ownerId : 'unknown'
   const role = typeof artifact.role === 'string' ? artifact.role : 'artifact'
   const dependencyId = typeof artifact.dependencyId === 'string' ? `.${artifact.dependencyId}` : ''
   return `${ownerId}.${role}${dependencyId}`.replace(/[^a-zA-Z0-9._-]/g, '-')
+}
+
+function formatCheckSegment(value: string): string {
+  return (value || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '-')
 }
 
 function readJsonRecord(filePath: string): JsonRecord {
