@@ -6,6 +6,7 @@ import path from 'node:path'
 interface CliOptions {
   manifestPath: string
   requiredModules: string[]
+  maxTotalArtifactBytes?: number
   json: boolean
   failIfNotReady: boolean
 }
@@ -43,6 +44,7 @@ async function main(): Promise<void> {
 export function inspectReleaseReadiness(options: {
   manifestPath: string
   requiredModules?: string[]
+  maxTotalArtifactBytes?: number
 }): ReleaseReadinessReport {
   const manifestPath = path.resolve(options.manifestPath)
   const requiredModules = [...new Set(options.requiredModules ?? [])].sort()
@@ -145,6 +147,14 @@ export function inspectReleaseReadiness(options: {
     totalArtifactBytes += actualSize
     addCheck(checks, actualSize === expectedSize, `artifact.${label}.size`, `${label} artifact size matches manifest`)
     addCheck(checks, sha256File(artifactPath) === expectedSha256, `artifact.${label}.sha256`, `${label} artifact sha256 matches manifest`)
+  }
+  if (options.maxTotalArtifactBytes !== undefined) {
+    addCheck(
+      checks,
+      totalArtifactBytes <= options.maxTotalArtifactBytes,
+      'artifacts.totalSizeBudget',
+      `total artifact bytes are within budget: ${totalArtifactBytes} <= ${options.maxTotalArtifactBytes}`,
+    )
   }
 
   const provenance = isRecord(manifest.provenance) ? manifest.provenance : {}
@@ -257,6 +267,7 @@ function formatReport(report: ReleaseReadinessReport): string {
 function parseArgs(args: string[]): CliOptions {
   let manifestPath = ''
   const requiredModules: string[] = []
+  let maxTotalArtifactBytes: number | undefined
   let json = false
   let failIfNotReady = false
 
@@ -280,6 +291,15 @@ function parseArgs(args: string[]): CliOptions {
       requiredModules.push(readEqualsArgValue(arg, '--require-module='))
       continue
     }
+    if (arg === '--max-total-artifact-mib') {
+      maxTotalArtifactBytes = parseMiB(readArgValue(args, index, '--max-total-artifact-mib'), '--max-total-artifact-mib')
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--max-total-artifact-mib=')) {
+      maxTotalArtifactBytes = parseMiB(readEqualsArgValue(arg, '--max-total-artifact-mib='), '--max-total-artifact-mib')
+      continue
+    }
     if (arg === '--json') {
       json = true
       continue
@@ -295,7 +315,7 @@ function parseArgs(args: string[]): CliOptions {
   }
 
   if (!manifestPath) throw new Error('--manifest is required')
-  return { manifestPath, requiredModules, json, failIfNotReady }
+  return { manifestPath, requiredModules, maxTotalArtifactBytes, json, failIfNotReady }
 }
 
 function readArgValue(args: string[], index: number, flag: string): string {
@@ -310,12 +330,20 @@ function readEqualsArgValue(arg: string, prefix: string): string {
   return value
 }
 
+function parseMiB(value: string, flag: string): number {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`${flag} expects a non-negative number`)
+  }
+  return Math.floor(parsed * 1024 * 1024)
+}
+
 function printHelpAndExit(): never {
   console.log([
     'Inspects a Host App release manifest for release-readiness signals.',
     '',
     'Usage:',
-    '  bun run scripts/inspect-host-app-release-readiness.ts --manifest <host-app-release-manifest.json> [--require-module <id>] [--json] [--fail-if-not-ready]',
+    '  bun run scripts/inspect-host-app-release-readiness.ts --manifest <host-app-release-manifest.json> [--require-module <id>] [--max-total-artifact-mib <mib>] [--json] [--fail-if-not-ready]',
   ].join('\n'))
   process.exit(0)
 }

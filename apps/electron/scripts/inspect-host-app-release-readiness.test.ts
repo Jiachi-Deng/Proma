@@ -49,6 +49,35 @@ describe('Host app release readiness inspector', () => {
     expect(report.checks.every((check) => check.status !== 'fail')).toBe(true)
   })
 
+  test('Given artifact total exceeds configured budget When fail guard is enabled Then CLI exits nonzero', async () => {
+    const root = makeTempDir('proma-host-app-release-artifact-budget-')
+    const releaseDir = path.join(root, 'release')
+    const manifestPath = createReleaseFixture(releaseDir)
+
+    const result = await runCli([
+      '--manifest',
+      manifestPath,
+      '--max-total-artifact-mib',
+      '0.000001',
+      '--json',
+      '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(1)
+    const report = JSON.parse(result.stdout) as {
+      ready: boolean
+      totalArtifactBytes: number
+      checks: Array<{ id: string; status: string; message: string }>
+    }
+    expect(report.ready).toBe(false)
+    expect(report.totalArtifactBytes).toBeGreaterThan(1)
+    const failedBudgetChecks = report.checks.filter((check) =>
+      check.status === 'fail' && /artifact/i.test(`${check.id} ${check.message}`) &&
+        /size|budget|bytes/i.test(`${check.id} ${check.message}`),
+    )
+    expect(failedBudgetChecks.length).toBeGreaterThan(0)
+  })
+
   test('Given OpenScience models dev API build input When CLI runs Then readiness does not fail for missing models input', async () => {
     const root = makeTempDir('proma-host-app-release-openscience-models-input-')
     const releaseDir = path.join(root, 'release')
