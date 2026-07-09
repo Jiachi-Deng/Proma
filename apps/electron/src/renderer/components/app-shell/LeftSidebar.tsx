@@ -2175,7 +2175,7 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
             ? 'bg-background rounded-2xl shadow-xl dark:shadow-md'
             : 'bg-[hsl(var(--sidebar-surface))]'
         )}
-        style={{ width: 72, flexShrink: 0 }}
+        style={{ width: 60, flexShrink: 0 }}
       >
         <SidebarWindowDragStrip
           height={isMac ? SIDEBAR_DRAG_STRIP_HEIGHT.collapsedMac : SIDEBAR_DRAG_STRIP_HEIGHT.collapsed}
