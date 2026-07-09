@@ -29,7 +29,7 @@
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -215,23 +215,47 @@ function createSystemBunRuntimePackFixture(): void {
 function createNode24RuntimePackFixture(): void {
   const source = resolveNode24RuntimeSource()
   assertSafeNode24RuntimeRoot(source)
-  const runtimeRoot = path.join(
-    hostStateDir,
-    'resources',
-    'runtimes',
-    'node24',
-    `${process.platform}-${process.arch}`,
-  )
-  rmSync(runtimeRoot, { recursive: true, force: true })
-  mkdirSync(path.dirname(runtimeRoot), { recursive: true })
-  cpSync(source.runtimeRoot, runtimeRoot, {
-    recursive: true,
-    dereference: false,
-  })
+  const binaryRelativePath = normalizeRelativePath(path.relative(source.runtimeRoot, source.nodePath))
+  const resourcesDir = path.join(hostStateDir, 'resources')
+  let result: {
+    runtimeRoot?: string
+    binaryPath?: string
+  }
+  try {
+    const output = execFileSync('bun', [
+      'run',
+      'scripts/package-host-app-runtime-pack.ts',
+      '--id',
+      'node24',
+      '--name',
+      'Node.js 24',
+      '--source-root',
+      source.runtimeRoot,
+      '--out-dir',
+      resourcesDir,
+      '--binary',
+      binaryRelativePath,
+      '--platform-arch',
+      `${process.platform}-${process.arch}`,
+    ], {
+      cwd: electronDir,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    result = JSON.parse(output) as typeof result
+  } catch (error) {
+    throw new Error(`Node 24 runtime pack build failed\n${formatExecError(error)}`)
+  }
 
-  const copiedNodePath = resolveCopiedNode24RuntimeBinary(runtimeRoot)
+  const runtimeRoot = result.runtimeRoot
+  if (!runtimeRoot) {
+    throw new Error('Node 24 runtime pack builder did not return runtimeRoot')
+  }
+  const copiedNodePath = result.binaryPath && isNode24Executable(result.binaryPath)
+    ? result.binaryPath
+    : resolveCopiedNode24RuntimeBinary(runtimeRoot)
   if (!copiedNodePath) {
-    throw new Error(`Copied Node 24 runtime pack is not executable as Node 24: ${runtimeRoot}`)
+    throw new Error(`Packaged Node 24 runtime pack is not executable as Node 24: ${runtimeRoot}`)
   }
   console.log(`[${smokeLabel}] using Node 24 runtime pack for OpenDesign: ${source.nodePath} -> ${copiedNodePath}`)
 }
@@ -333,7 +357,7 @@ function resolveNode24RuntimeSource(): Node24RuntimeSource {
   throw new Error([
     'OpenDesign real-package smoke requires a real Node.js 24 runtime tree.',
     'Set PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary, bin directory, or runtime root.',
-    'The smoke copies that tree into hostStateDir/resources/runtimes/node24/<platform-arch> so catalog runtimeDependencies can resolve a Node 24 runtime pack.',
+    'The smoke packages that tree into hostStateDir/resources/runtimes/node24/<platform-arch> so catalog runtimeDependencies can resolve a Node 24 runtime pack.',
   ].join(' '))
 }
 
@@ -442,6 +466,10 @@ function getNodeBinaryName(): string {
 
 function isNodeBinaryName(value: string): boolean {
   return value === getNodeBinaryName()
+}
+
+function normalizeRelativePath(value: string): string {
+  return value.split(path.sep).join('/')
 }
 
 function resolveSmokeLabel(): string {
