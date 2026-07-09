@@ -925,12 +925,13 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
       if (useOpenDesignRuntimeResourcePack) {
         await assertOpenDesignRuntimeResourcePackStatus(evaluate)
       }
-      await startInstalledRuntime(evaluate, 'open-design', {
+      await startFromCard(evaluate, 'open-design', {
         expectedProfile: 'packaged-headless',
         assertFixtureMarker: false,
       })
       await assertOpenDesignRuntimeHealth(evaluate)
-      await stopInstalledRuntime(evaluate, 'open-design')
+      await assertHostAppStageFrame(evaluate, 'open-design')
+      await stopFromUi(evaluate, 'open-design')
       await selectHostAppCard(evaluate, 'open-design')
       expectedList.push('open-design:stopped:available')
     }
@@ -943,12 +944,13 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
       } else {
         await assertOpenScienceBundledResourceStatus(evaluate)
       }
-      await startInstalledRuntime(evaluate, 'openscience', {
+      await startFromCard(evaluate, 'openscience', {
         expectedProfile: 'cli-serve',
         assertFixtureMarker: false,
       })
       await assertOpenScienceRuntimeHealth(evaluate)
-      await stopInstalledRuntime(evaluate, 'openscience')
+      await assertHostAppStageFrame(evaluate, 'openscience')
+      await stopFromUi(evaluate, 'openscience')
       await selectHostAppCard(evaluate, 'openscience')
       expectedList.push('openscience:stopped:available')
     }
@@ -1122,6 +1124,21 @@ async function rollbackFromCard(
   await waitForCardAction(evaluate, appId, 'rollback', false)
 }
 
+async function startFromCard(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  options: {
+    expectedProfile?: string
+    assertFixtureMarker?: boolean
+  } = {},
+): Promise<void> {
+  await selectHostAppCard(evaluate, appId)
+  const clickResult = await waitAndClickHostAppActionButton(evaluate, appId, 'start', '启动', 30_000)
+  if (clickResult !== 'clicked') throw new Error(`Could not click start for ${appId}: ${String(clickResult)}`)
+  await waitForHostAppStatus(evaluate, appId, 'running', options.expectedProfile ?? 'standalone-fixture')
+  if (options.assertFixtureMarker !== false) await waitForRuntimeMarker(appId)
+}
+
 async function startInstalledRuntime(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
   appId: 'open-design' | 'openscience',
@@ -1148,6 +1165,16 @@ async function startInstalledRuntime(
 
   await waitForHostAppStatus(evaluate, appId, 'running', options.expectedProfile ?? 'standalone-fixture')
   if (options.assertFixtureMarker !== false) await waitForRuntimeMarker(appId)
+}
+
+async function stopFromUi(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  const clickResult = await waitAndClickHostAppActionButton(evaluate, appId, 'stop', '停止', 30_000)
+  if (clickResult !== 'clicked') throw new Error(`Could not click stop for ${appId}: ${String(clickResult)}`)
+  await waitForHostAppStatus(evaluate, appId, 'stopped')
+  await waitForCatalogView(evaluate)
 }
 
 async function stopInstalledRuntime(
@@ -1414,6 +1441,49 @@ async function assertOpenScienceRuntimeResourcePackStatus(
   }
 }
 
+async function assertHostAppStageFrame(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+): Promise<void> {
+  let lastState: unknown = null
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`(async () => {
+      const normalizeUrl = (value) => {
+        if (!value) return null
+        try {
+          return new URL(value).href
+        } catch {
+          return value
+        }
+      }
+      const result = await window.electronAPI.listHostApps()
+      const app = result.apps.find((item) => item.id === ${JSON.stringify(appId)})
+      const frame = document.querySelector('[data-host-app-stage="${appId}"] iframe')
+      const runtimeUrl = app?.runtime?.url ?? null
+      const frameSrc = frame instanceof HTMLIFrameElement ? frame.src : null
+      return {
+        runtimeUrl,
+        runtimeHref: normalizeUrl(runtimeUrl),
+        frameSrc,
+        frameHref: normalizeUrl(frameSrc),
+        stageExists: Boolean(document.querySelector('[data-host-app-stage="${appId}"]')),
+      }
+    })()`, true)
+    lastState = state
+    if (
+      typeof state === 'object' &&
+      state != null &&
+      (state as { runtimeHref?: unknown }).runtimeHref &&
+      (state as { frameHref?: unknown }).frameHref === (state as { runtimeHref?: unknown }).runtimeHref
+    ) {
+      return
+    }
+    await sleep(250)
+  }
+
+  throw new Error(`Host App stage iframe did not render for ${appId}: ${JSON.stringify(lastState)}`)
+}
+
 async function assertOpenScienceRuntimeHealth(
   evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
 ): Promise<void> {
@@ -1478,6 +1548,62 @@ async function waitForCardAction(
     }
     await sleep(250)
   }
+}
+
+async function waitForCatalogView(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const hasCatalog = await evaluate(`Boolean(document.querySelector('[data-host-app-card]'))`)
+    if (hasCatalog === true) return
+    if (attempt === 79) throw new Error('Host Apps catalog view did not return after UI stop')
+    await sleep(250)
+  }
+}
+
+async function clickHostAppActionButton(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  action: string,
+  label: string,
+): Promise<string> {
+  return await evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(`[data-host-app-card="${appId}"]`)})
+    if (!card) {
+      const stage = document.querySelector(${JSON.stringify(`[data-host-app-stage="${appId}"]`)})
+      const stageButton = stage?.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)})
+      if (!stageButton) return 'missing-card'
+      if (stageButton.disabled) return 'disabled-button:' + ${JSON.stringify(label)}
+      stageButton.click()
+      return 'clicked'
+    }
+
+    const button = card.querySelector(${JSON.stringify(`button[data-host-app-action="${action}"]`)}) ||
+      Array.from(card.querySelectorAll('button')).find((item) => item.innerText.includes(${JSON.stringify(label)}))
+    if (!button) return 'missing-button:' + ${JSON.stringify(label)}
+    if (button.disabled) return 'disabled-button:' + ${JSON.stringify(label)}
+    button.click()
+    return 'clicked'
+  })()`) as string
+}
+
+async function waitAndClickHostAppActionButton(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+  appId: 'open-design' | 'openscience',
+  action: string,
+  label: string,
+  timeoutMs = 10_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let lastResult = 'not-attempted'
+
+  while (Date.now() < deadline) {
+    lastResult = await clickHostAppActionButton(evaluate, appId, action, label)
+    if (lastResult === 'clicked') return lastResult
+    await sleep(250)
+  }
+
+  return lastResult
 }
 
 async function readHostAppList(
