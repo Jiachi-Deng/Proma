@@ -50,6 +50,7 @@ import { waitForWorkspaceIframeFill } from './host-app-workspace-fill-smoke'
 import { assembleHostAppRelease } from './assemble-host-app-release'
 
 const electronDir = resolve(import.meta.dir, '..')
+const loopbackHosts = ['127.0.0.1', '::1'] as const
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const useRealOpenDesignPackage = process.argv.includes('--real-open-design-package')
@@ -1928,8 +1929,15 @@ async function selectHostAppCard(
 }
 
 async function assertPortFree(port: number, label: string): Promise<void> {
-  const free = await canListen(port)
-  if (!free) throw new Error(`${label} port ${port} is already in use`)
+  const issues = await findLoopbackPortIssues(port)
+  if (issues.length === 0) return
+
+  const inUse = issues.filter((issue) => issue.code === 'EADDRINUSE')
+  if (inUse.length > 0) {
+    throw new Error(`${label} port ${port} is already in use on ${formatPortIssues(inUse)}`)
+  }
+
+  throw new Error(`${label} port ${port} is unavailable on ${formatPortIssues(issues)}`)
 }
 
 async function findFreePort(startPort: number): Promise<number> {
@@ -1939,15 +1947,63 @@ async function findFreePort(startPort: number): Promise<number> {
   throw new Error(`Could not find a free CDP port starting at ${startPort}`)
 }
 
-function canListen(port: number): Promise<boolean> {
+async function canListen(port: number): Promise<boolean> {
+  return (await findLoopbackPortIssues(port)).length === 0
+}
+
+async function findLoopbackPortIssues(port: number): Promise<PortListenIssue[]> {
+  const issues: PortListenIssue[] = []
+  for (const host of loopbackHosts) {
+    const issue = await getPortListenIssue(port, host)
+    if (issue) issues.push(issue)
+  }
+  return issues
+}
+
+function getPortListenIssue(port: number, host: LoopbackHost): Promise<PortListenIssue | null> {
   return new Promise((resolveListen) => {
     const server = net.createServer()
-    server.once('error', () => resolveListen(false))
-    server.once('listening', () => {
-      server.close(() => resolveListen(true))
+    server.once('error', (error: NodeJS.ErrnoException) => {
+      if (isOptionalLoopbackHostFailure(host, error)) {
+        resolveListen(null)
+        return
+      }
+      resolveListen({
+        host,
+        port,
+        code: error.code ?? 'LISTEN_ERROR',
+      })
     })
-    server.listen(port, '127.0.0.1')
+    server.once('listening', () => {
+      server.close(() => resolveListen(null))
+    })
+    server.listen(port, host)
   })
+}
+
+function isOptionalLoopbackHostFailure(host: LoopbackHost, error: NodeJS.ErrnoException): boolean {
+  return host === '::1' && (error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT')
+}
+
+function formatPortIssues(issues: PortListenIssue[]): string {
+  return issues
+    .map((issue) => {
+      const suffix = issue.code && issue.code !== 'EADDRINUSE' ? ` (${issue.code})` : ''
+      return `${formatHostPort(issue.host, issue.port)}${suffix}`
+    })
+    .join(', ')
+}
+
+function formatHostPort(host: string, port: number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
+type LoopbackHost = typeof loopbackHosts[number]
+
+interface PortListenIssue {
+  host: LoopbackHost
+  port: number
+  code: string
 }
 
 async function startStaticFileServer(root: string): Promise<{ server: Server; baseUrl: string }> {
