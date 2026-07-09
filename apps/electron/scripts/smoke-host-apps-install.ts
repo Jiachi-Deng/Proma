@@ -11,7 +11,9 @@
  *
  * OpenDesign real-package smoke requires a real Node.js 24 runtime tree. Set
  * PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary, bin directory, or runtime
- * root before running the smoke.
+ * root before running the smoke. Add --open-design-runtime-resource-pack to
+ * externalize OpenDesign's pnpm virtual store as a resource pack during the
+ * package smoke.
  *
  * Pass --real-openscience-package to replace the OpenScience fixture with the
  * package-openscience-host-app.ts output, then install and start that real
@@ -40,6 +42,7 @@ const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
 const useRealOpenDesignPackage = process.argv.includes('--real-open-design-package')
+const useOpenDesignRuntimeResourcePack = process.argv.includes('--open-design-runtime-resource-pack')
 const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
 const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-install')
 const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-runtime-node-modules')
@@ -60,6 +63,9 @@ let viteProcess: ChildProcessWithoutNullStreams | undefined
 let electronProcess: ChildProcessWithoutNullStreams | undefined
 
 try {
+  if (useOpenDesignRuntimeResourcePack && !useRealOpenDesignPackage) {
+    throw new Error('--open-design-runtime-resource-pack requires --real-open-design-package')
+  }
   if (useOpenScienceOnlineInstall && !useRealOpenSciencePackage) {
     throw new Error('--openscience-online-install requires --real-openscience-package')
   }
@@ -204,9 +210,10 @@ function createNode24RuntimePackFixture(): void {
 function createOpenDesignRealCatalogPackage(): unknown {
   const outDir = path.join(fixturesDir, 'open-design-real-package')
   const args = ['run', 'scripts/package-open-design-host-app.ts', '--out-dir', outDir]
+  if (useOpenDesignRuntimeResourcePack) args.push('--externalize-runtime-node-modules')
   if (openDesignRootOverride) args.push('--open-design-root', openDesignRootOverride)
 
-  console.log(`[${smokeLabel}] packaging real OpenDesign host app`)
+  console.log(`[${smokeLabel}] packaging real OpenDesign host app${useOpenDesignRuntimeResourcePack ? ' (pnpm store resource pack)' : ''}`)
   try {
     execFileSync('bun', args, {
       cwd: electronDir,
@@ -401,6 +408,7 @@ function isNodeBinaryName(value: string): boolean {
 
 function resolveSmokeLabel(): string {
   if (useRealOpenDesignPackage && useRealOpenSciencePackage) return 'smoke:host-apps-package-start:combined'
+  if (useRealOpenDesignPackage && useOpenDesignRuntimeResourcePack) return 'smoke:host-apps-package-start:open-design:runtime-resource-pack'
   if (useRealOpenDesignPackage) return 'smoke:host-apps-package-start:open-design'
   if (!useRealOpenSciencePackage) return 'smoke:host-apps-install'
   if (useOpenScienceOnlineInstall) return 'smoke:host-apps-package-start:openscience:online-install'
@@ -509,6 +517,44 @@ function assertOpenDesignRealPackageInstalled(): void {
   const missing = requiredPaths.filter((relativePath) => !existsSync(path.join(installedRoot, relativePath)))
   if (missing.length > 0) {
     throw new Error(`OpenDesign real package install is missing expected paths: ${missing.join(', ')}`)
+  }
+  if (useOpenDesignRuntimeResourcePack) assertOpenDesignRuntimeResourcePackInstalled(installedRoot)
+}
+
+function assertOpenDesignRuntimeResourcePackInstalled(installedRoot: string): void {
+  const resourceRoot = path.join(
+    hostStateDir,
+    'resources',
+    'resource-packs',
+    'open-design-runtime-node-modules',
+  )
+  const mountedStore = path.join(installedRoot, 'node_modules', '.pnpm')
+  const expectedStore = path.join(resourceRoot, 'node_modules', '.pnpm')
+  const recordPath = path.join(hostStateDir, 'resource-pack-install-state', 'open-design-runtime-node-modules.json')
+  if (!existsSync(recordPath)) {
+    throw new Error(`OpenDesign runtime resource pack installed-state is missing: ${recordPath}`)
+  }
+  if (!existsSync(expectedStore)) {
+    throw new Error(`OpenDesign runtime resource pack store is missing: ${expectedStore}`)
+  }
+  if (!existsSync(mountedStore)) {
+    throw new Error(`OpenDesign installed runtime mount is missing: ${mountedStore}`)
+  }
+  if (realpathSync(mountedStore) !== realpathSync(expectedStore)) {
+    throw new Error(`OpenDesign installed runtime mount points to the wrong store: ${mountedStore}`)
+  }
+
+  const runtimeManifest = JSON.parse(readFileSync(path.join(installedRoot, 'SIMULATOR_RUNTIME_MANIFEST.json'), 'utf-8')) as {
+    dependencyMaterialization?: {
+      pnpmVirtualStoreProvidedByResourcePack?: boolean
+      pnpmVirtualStoreResourcePackId?: string
+    }
+  }
+  if (
+    runtimeManifest.dependencyMaterialization?.pnpmVirtualStoreProvidedByResourcePack !== true ||
+    runtimeManifest.dependencyMaterialization?.pnpmVirtualStoreResourcePackId !== 'open-design-runtime-node-modules'
+  ) {
+    throw new Error(`OpenDesign runtime resource-pack manifest metadata is invalid: ${JSON.stringify(runtimeManifest.dependencyMaterialization)}`)
   }
 }
 
@@ -765,6 +811,9 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
     if (useRealOpenDesignPackage) {
       await selectHostAppCard(evaluate, 'open-design')
       await installFromApi(evaluate, 'open-design', { timeoutMs: 600_000 })
+      if (useOpenDesignRuntimeResourcePack) {
+        await assertOpenDesignRuntimeResourcePackStatus(evaluate)
+      }
       await startInstalledRuntime(evaluate, 'open-design', {
         expectedProfile: 'packaged-headless',
         assertFixtureMarker: false,
@@ -1180,6 +1229,35 @@ async function assertOpenScienceBundledResourceStatus(
     })()`)
     if (hasLabel === true) return
     if (attempt === 79) throw new Error('OpenScience bundled resource UI label did not render')
+    await sleep(250)
+  }
+}
+
+async function assertOpenDesignRuntimeResourcePackStatus(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const state = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+      const app = result.apps.find((item) => item.id === 'open-design')
+      const statuses = app?.installation?.resourceDependencyStatuses ?? []
+      return statuses
+        .map((status) => [
+          status.id,
+          status.delivery,
+          String(status.available),
+          status.resourceRoot?.includes('/resource-packs/open-design-runtime-node-modules') ? 'runtime-root-ok' : '',
+        ].filter(Boolean).join(':'))
+        .sort()
+        .join(',')
+    })`, true)
+
+    if (state === [
+      'open-design-resources:bundled:true',
+      'open-design-runtime-node-modules:resource-pack:true:runtime-root-ok',
+    ].sort().join(',')) break
+    if (attempt === 79) {
+      throw new Error(`OpenDesign runtime resource pack status did not become available: ${String(state)}`)
+    }
     await sleep(250)
   }
 }

@@ -512,6 +512,7 @@ function createOpenDesignPackage(options: CliOptions): PackageResult {
         outDir: options.outDir,
         openDesignRoot: options.openDesignRoot,
         packageVersion,
+        runtimeManifest,
       })
     : undefined
   const packagedModulePackageBuffer = createModulePackageManifestBuffer(
@@ -700,6 +701,7 @@ function createRuntimeNodeModulesResourcePack(options: {
   outDir: string
   openDesignRoot: string
   packageVersion: string | undefined
+  runtimeManifest: OpenDesignRuntimeManifest
 }): RuntimeNodeModulesResourcePackResult {
   const resourceDirectoryName = RUNTIME_NODE_MODULES_RESOURCE_PACK_ID
   const manifestFileName = RUNTIME_NODE_MODULES_RESOURCE_PACK_MANIFEST_FILE
@@ -716,18 +718,28 @@ function createRuntimeNodeModulesResourcePack(options: {
     id: RUNTIME_NODE_MODULES_RESOURCE_PACK_ID,
     version,
   }, null, 2), 'utf-8')
+  const packageDirectories = collectRuntimePnpmStorePackageDirectories(options.runtimeManifest)
   const symlinks: PackageSymlinkRecord[] = []
   let fileCount = 0
+  let uncompressedBytes = resourceManifestBuffer.length
 
   zip.addFile(`${resourceDirectoryName}/${manifestFileName}`, resourceManifestBuffer)
   fileCount += 1
-  fileCount += addDirectoryToResourcePackZipWithSymlinkManifest(
-    zip,
-    options.openDesignRoot,
-    'node_modules/.pnpm',
-    resourceDirectoryName,
-    symlinks,
-  )
+  for (const packageDirectory of packageDirectories) {
+    fileCount += addDirectoryToResourcePackZipWithSymlinkManifest(
+      zip,
+      options.openDesignRoot,
+      packageDirectory,
+      resourceDirectoryName,
+      symlinks,
+    )
+    uncompressedBytes += collectDirectoryInputStatsWithExclusions(
+      options.openDesignRoot,
+      packageDirectory,
+      shouldExcludeRuntimeNodeModulesEntry,
+      false,
+    ).uncompressedBytes
+  }
   if (symlinks.length > 0) {
     zip.addFile(
       `${resourceDirectoryName}/${RUNTIME_NODE_MODULES_RESOURCE_PACK_SYMLINKS_FILE}`,
@@ -746,15 +758,25 @@ function createRuntimeNodeModulesResourcePack(options: {
     sha256: sha256File(archivePath),
     sizeBytes: statSync(archivePath).size,
     fileCount,
-    uncompressedBytes: collectDirectoryInputStatsWithExclusions(
-      options.openDesignRoot,
-      'node_modules/.pnpm',
-      shouldExcludeRuntimeNodeModulesEntry,
-      false,
-    ).uncompressedBytes + resourceManifestBuffer.length,
+    uncompressedBytes,
     resourceDirectoryName,
     manifestFileName,
   }
+}
+
+function collectRuntimePnpmStorePackageDirectories(runtimeManifest: OpenDesignRuntimeManifest): string[] {
+  const copyPlan = runtimeManifest.dependencyLayout.copyPlan
+  const plannedPaths = uniqueSorted([
+    ...copyPlan.entries.map((entry) => entry.sourcePath),
+    ...copyPlan.materializationPlan.transitiveClosure.queue.map((entry) => entry.resolvedPath),
+  ].filter((value): value is string => Boolean(value)))
+    .filter(isPnpmStorePackagePath)
+
+  return plannedPaths.length > 0 ? plannedPaths : ['node_modules/.pnpm']
+}
+
+function isPnpmStorePackagePath(relativePath: string): boolean {
+  return normalizePath(relativePath).startsWith('node_modules/.pnpm/')
 }
 
 function createPrunedInstallRootFiles(openDesignRoot: string): PrunedInstallRootFiles {
