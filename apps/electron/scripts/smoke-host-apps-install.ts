@@ -1474,9 +1474,13 @@ async function selectHostAppCard(
   })()`)
   if (selected === 'missing') throw new Error(`Host App card was not found: ${appId}`)
 
-  await sleep(300)
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const active = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')`)
+    if (active === 'true') return
+    await sleep(250)
+  }
   const active = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')`)
-  if (active !== 'true') throw new Error(`Host App card did not become active: ${appId}`)
+  throw new Error(`Host App card did not become active: ${appId} => ${String(active)}`)
 }
 
 async function assertPortFree(port: number, label: string): Promise<void> {
