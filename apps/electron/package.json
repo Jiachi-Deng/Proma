@@ -25,6 +25,7 @@
     "build": "bun run build:main && bun run build:preload && bun run build:renderer && bun run build:cli && bun run build:resources",
     "smoke:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts",
     "smoke:host-apps-install": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts",
+    "smoke:host-apps-package-start:open-design": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-open-design-package",
     "smoke:host-apps-package-start:openscience": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-openscience-package",
     "smoke:host-apps-package-start:openscience:online-install": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-openscience-package --openscience-online-install",
     "smoke:host-apps-package-start:openscience:runtime-node-modules": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-openscience-package --openscience-runtime-node-modules",

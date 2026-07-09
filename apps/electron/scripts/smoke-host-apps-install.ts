@@ -6,6 +6,13 @@
  * signed module catalog, installs OpenDesign/OpenScience fixture packages via
  * the renderer UI, and verifies card switching after install.
  *
+ * Pass --real-open-design-package or --real-openscience-package to replace the
+ * corresponding fixture with the real package builder output.
+ *
+ * OpenDesign real-package smoke requires a real Node.js 24 runtime tree. Set
+ * PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary, bin directory, or runtime
+ * root before running the smoke.
+ *
  * Pass --real-openscience-package to replace the OpenScience fixture with the
  * package-openscience-host-app.ts output, then install and start that real
  * package from the isolated install root. By default this bundles node_modules
@@ -16,7 +23,7 @@
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path, { resolve } from 'node:path'
@@ -32,10 +39,12 @@ import {
 const electronDir = resolve(import.meta.dir, '..')
 const require = createRequire(import.meta.url)
 const electronBinary = String(require('electron'))
+const useRealOpenDesignPackage = process.argv.includes('--real-open-design-package')
 const useRealOpenSciencePackage = process.argv.includes('--real-openscience-package')
 const useOpenScienceOnlineInstall = process.argv.includes('--openscience-online-install')
 const useOpenScienceRuntimeNodeModules = process.argv.includes('--openscience-runtime-node-modules')
 const useOpenScienceRuntimeResourcePack = process.argv.includes('--openscience-runtime-resource-pack')
+const openDesignRootOverride = readArgValue('--open-design-root')
 const openScienceRootOverride = readArgValue('--openscience-root')
 const smokeLabel = resolveSmokeLabel()
 const vitePort = 5173
@@ -92,10 +101,13 @@ try {
   const target = await waitForPromaTarget(cdpPort, () => isExited(electronProcess))
   const result = await runCdpInstallSmoke(target.webSocketDebuggerUrl)
 
-  if (!useRealOpenSciencePackage) assertInstalledFixture('open-design')
-  assertInstalledFixture('openscience')
+  if (useRealOpenDesignPackage) assertOpenDesignRealPackageInstalled()
+  else if (!useRealOpenSciencePackage) assertInstalledFixture('open-design')
   if (useRealOpenSciencePackage) assertOpenScienceRealPackageInstalled()
-  else assertOpenScienceResourcePackInstalled()
+  else if (!useRealOpenDesignPackage) {
+    assertInstalledFixture('openscience')
+    assertOpenScienceResourcePackInstalled()
+  }
   console.log(`[${smokeLabel}] ${result.list}`)
   console.log(`[${smokeLabel}] ok`)
 } catch (error) {
@@ -117,9 +129,12 @@ function createSignedCatalogFixture(): {
 } {
   mkdirSync(path.join(simulatorRoot, 'vendor', 'Proma'), { recursive: true })
   mkdirSync(fixturesDir, { recursive: true })
+  if (useRealOpenDesignPackage) createNode24RuntimePackFixture()
   if (useRealOpenSciencePackage) createSystemBunRuntimePackFixture()
 
-  const openDesignArchive = createHostAppModuleArchive({ id: 'open-design', fixturesDir })
+  const openDesignPackage = useRealOpenDesignPackage
+    ? createOpenDesignRealCatalogPackage()
+    : createCatalogPackage('open-design', createHostAppModuleArchive({ id: 'open-design', fixturesDir }))
   const openSciencePackage = useRealOpenSciencePackage
     ? createOpenScienceRealCatalogPackage()
     : createCatalogPackage(
@@ -130,7 +145,7 @@ function createSignedCatalogFixture(): {
   const catalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: [
-      createCatalogPackage('open-design', openDesignArchive),
+      openDesignPackage,
       openSciencePackage,
     ],
   }
@@ -160,6 +175,59 @@ function createSystemBunRuntimePackFixture(): void {
   const targetPath = path.join(runtimeBinDir, binaryName)
   copyFileSync(process.execPath, targetPath)
   chmodSync(targetPath, 0o755)
+}
+
+function createNode24RuntimePackFixture(): void {
+  const source = resolveNode24RuntimeSource()
+  assertSafeNode24RuntimeRoot(source)
+  const runtimeRoot = path.join(
+    hostStateDir,
+    'resources',
+    'runtimes',
+    'node24',
+    `${process.platform}-${process.arch}`,
+  )
+  rmSync(runtimeRoot, { recursive: true, force: true })
+  mkdirSync(path.dirname(runtimeRoot), { recursive: true })
+  cpSync(source.runtimeRoot, runtimeRoot, {
+    recursive: true,
+    dereference: false,
+  })
+
+  const copiedNodePath = resolveCopiedNode24RuntimeBinary(runtimeRoot)
+  if (!copiedNodePath) {
+    throw new Error(`Copied Node 24 runtime pack is not executable as Node 24: ${runtimeRoot}`)
+  }
+  console.log(`[${smokeLabel}] using Node 24 runtime pack for OpenDesign: ${source.nodePath} -> ${copiedNodePath}`)
+}
+
+function createOpenDesignRealCatalogPackage(): unknown {
+  const outDir = path.join(fixturesDir, 'open-design-real-package')
+  const args = ['run', 'scripts/package-open-design-host-app.ts', '--out-dir', outDir]
+  if (openDesignRootOverride) args.push('--open-design-root', openDesignRootOverride)
+
+  console.log(`[${smokeLabel}] packaging real OpenDesign host app`)
+  try {
+    execFileSync('bun', args, {
+      cwd: electronDir,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (error) {
+    throw new Error(`OpenDesign real package build failed\n${formatExecError(error)}`)
+  }
+
+  const catalogPath = path.join(outDir, 'host-app-catalog.open-design.json')
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8')) as {
+    packages?: unknown[]
+  }
+  const entry = catalog.packages?.find((item) => (
+    typeof item === 'object' &&
+    item != null &&
+    (item as { id?: unknown }).id === 'open-design'
+  ))
+  if (!entry) throw new Error(`OpenDesign real package catalog entry missing: ${catalogPath}`)
+  return entry
 }
 
 function createOpenScienceRealCatalogPackage(): unknown {
@@ -201,7 +269,139 @@ function formatOpenSciencePackageMode(): string {
   return 'bundled node_modules'
 }
 
+interface Node24RuntimeSource {
+  nodePath: string
+  runtimeRoot: string
+}
+
+function resolveNode24RuntimeSource(): Node24RuntimeSource {
+  const candidates = [
+    ...resolveNode24RuntimeSourceCandidates(process.env.PROMA_OPEN_DESIGN_NODE24_PATH),
+    ...splitPathList(process.env.PROMA_OPEN_DESIGN_RUNTIME_PATH_PREFIXES)
+      .flatMap(resolveNode24RuntimeSourceCandidates),
+    ...resolveBundledNode24RuntimeSourceCandidates(),
+  ]
+  for (const candidate of candidates) {
+    if (isNode24Executable(candidate.nodePath)) return candidate
+  }
+
+  throw new Error([
+    'OpenDesign real-package smoke requires a real Node.js 24 runtime tree.',
+    'Set PROMA_OPEN_DESIGN_NODE24_PATH to a Node 24 binary, bin directory, or runtime root.',
+    'The smoke copies that tree into hostStateDir/resources/runtimes/node24/<platform-arch> so catalog runtimeDependencies can resolve a Node 24 runtime pack.',
+  ].join(' '))
+}
+
+function resolveNode24RuntimeSourceCandidates(value: string | undefined): Node24RuntimeSource[] {
+  const trimmed = value?.trim()
+  if (!trimmed) return []
+
+  const resolved = path.resolve(trimmed)
+  try {
+    const stats = statSync(resolved)
+    if (stats.isFile() && isNodeBinaryName(path.basename(resolved))) {
+      const binDir = path.dirname(resolved)
+      return [{
+        nodePath: resolved,
+        runtimeRoot: path.basename(binDir) === 'bin' ? path.dirname(binDir) : binDir,
+      }]
+    }
+    if (stats.isDirectory()) {
+      return [
+        {
+          nodePath: path.join(resolved, getNodeBinaryName()),
+          runtimeRoot: path.basename(resolved) === 'bin' ? path.dirname(resolved) : resolved,
+        },
+        {
+          nodePath: path.join(resolved, 'bin', getNodeBinaryName()),
+          runtimeRoot: resolved,
+        },
+      ]
+    }
+  } catch {
+    return []
+  }
+  return []
+}
+
+function resolveBundledNode24RuntimeSourceCandidates(): Node24RuntimeSource[] {
+  const nodeBinaryName = getNodeBinaryName()
+  const platformArch = `${process.platform}-${process.arch}`
+  return [
+    path.join(electronDir, 'dist', 'resources'),
+    path.join(electronDir, 'resources'),
+  ].flatMap((resourcesDir) => {
+    const runtimeRoot = path.join(resourcesDir, 'runtimes', 'node24')
+    return [
+      {
+        nodePath: path.join(runtimeRoot, platformArch, 'bin', nodeBinaryName),
+        runtimeRoot: path.join(runtimeRoot, platformArch),
+      },
+      {
+        nodePath: path.join(runtimeRoot, 'bin', nodeBinaryName),
+        runtimeRoot,
+      },
+    ]
+  })
+}
+
+function isNode24Executable(nodePath: string): boolean {
+  try {
+    const version = execFileSync(nodePath, ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return /^v?24\./.test(version)
+  } catch {
+    return false
+  }
+}
+
+function assertSafeNode24RuntimeRoot(source: Node24RuntimeSource): void {
+  const runtimeRoot = path.resolve(source.runtimeRoot)
+  const unsafeRoots = new Set([
+    path.parse(runtimeRoot).root,
+    path.resolve('/usr'),
+    path.resolve('/usr/local'),
+    path.resolve('/opt'),
+    path.resolve('/opt/homebrew'),
+  ])
+  if (unsafeRoots.has(runtimeRoot)) {
+    throw new Error([
+      `Refusing to copy broad Node 24 runtime root: ${runtimeRoot}.`,
+      `Set PROMA_OPEN_DESIGN_NODE24_PATH to a versioned runtime directory or its bin/node, not a global install prefix.`,
+      `Resolved Node binary: ${source.nodePath}`,
+    ].join(' '))
+  }
+}
+
+function resolveCopiedNode24RuntimeBinary(runtimeRoot: string): string | null {
+  const binaryName = getNodeBinaryName()
+  const candidates = [
+    path.join(runtimeRoot, 'bin', binaryName),
+    path.join(runtimeRoot, binaryName),
+  ]
+  return candidates.find((candidate) => isNode24Executable(candidate)) ?? null
+}
+
+function splitPathList(value: string | undefined): string[] {
+  return value
+    ?.split(path.delimiter)
+    .map((item) => item.trim())
+    .filter(Boolean) ?? []
+}
+
+function getNodeBinaryName(): string {
+  return process.platform === 'win32' ? 'node.exe' : 'node'
+}
+
+function isNodeBinaryName(value: string): boolean {
+  return value === getNodeBinaryName()
+}
+
 function resolveSmokeLabel(): string {
+  if (useRealOpenDesignPackage && useRealOpenSciencePackage) return 'smoke:host-apps-package-start:combined'
+  if (useRealOpenDesignPackage) return 'smoke:host-apps-package-start:open-design'
   if (!useRealOpenSciencePackage) return 'smoke:host-apps-install'
   if (useOpenScienceOnlineInstall) return 'smoke:host-apps-package-start:openscience:online-install'
   if (useOpenScienceRuntimeNodeModules) return 'smoke:host-apps-package-start:openscience:runtime-node-modules'
@@ -293,6 +493,23 @@ function assertInstalledFixture(id: 'open-design' | 'openscience'): void {
     throw new Error(`Installed fixture package is missing: ${installedPackage}`)
   }
   if (id === 'open-design') assertOpenDesignRequiredArtifactsInstalled()
+}
+
+function assertOpenDesignRealPackageInstalled(): void {
+  const installedRoot = path.join(simulatorRoot, 'vendor', 'open-design')
+  const requiredPaths = [
+    'SIMULATOR_MODULE_PACKAGE.json',
+    'SIMULATOR_RUNTIME_MANIFEST.json',
+    'SIMULATOR_DEPENDENCY_MATERIALIZATION.json',
+    'apps/packaged/dist/headless.mjs',
+    'apps/web/.next',
+    'apps/daemon/bin/od.mjs',
+    'node_modules',
+  ]
+  const missing = requiredPaths.filter((relativePath) => !existsSync(path.join(installedRoot, relativePath)))
+  if (missing.length > 0) {
+    throw new Error(`OpenDesign real package install is missing expected paths: ${missing.join(', ')}`)
+  }
 }
 
 function assertOpenScienceResourcePackInstalled(): void {
@@ -543,26 +760,40 @@ async function runCdpInstallSmoke(webSocketDebuggerUrl: string): Promise<{ list:
   await waitForHostAppsView(evaluate)
 
   await assertInitialDownloadableState(evaluate)
-  if (useRealOpenSciencePackage) {
-    await selectHostAppCard(evaluate, 'openscience')
-    await installFromApi(evaluate, 'openscience', { timeoutMs: 600_000 })
-    if (useOpenScienceRuntimeResourcePack) {
-      await assertOpenScienceRuntimeResourcePackStatus(evaluate)
-    } else {
-      await assertOpenScienceBundledResourceStatus(evaluate)
+  if (useRealOpenDesignPackage || useRealOpenSciencePackage) {
+    const expectedList = ['proma:active:available']
+    if (useRealOpenDesignPackage) {
+      await selectHostAppCard(evaluate, 'open-design')
+      await installFromApi(evaluate, 'open-design', { timeoutMs: 600_000 })
+      await startInstalledRuntime(evaluate, 'open-design', {
+        expectedProfile: 'packaged-headless',
+        assertFixtureMarker: false,
+      })
+      await assertOpenDesignRuntimeHealth(evaluate)
+      await stopInstalledRuntime(evaluate, 'open-design')
+      await selectHostAppCard(evaluate, 'open-design')
+      expectedList.push('open-design:stopped:available')
     }
-    await startInstalledRuntime(evaluate, 'openscience', {
-      expectedProfile: 'cli-serve',
-      assertFixtureMarker: false,
-    })
-    await assertOpenScienceRuntimeHealth(evaluate)
-    await stopInstalledRuntime(evaluate, 'openscience')
-    await selectHostAppCard(evaluate, 'openscience')
 
-    const list = await readHostAppList(evaluate, [
-      'proma:active:available',
-      'openscience:stopped:available',
-    ])
+    if (useRealOpenSciencePackage) {
+      await selectHostAppCard(evaluate, 'openscience')
+      await installFromApi(evaluate, 'openscience', { timeoutMs: 600_000 })
+      if (useOpenScienceRuntimeResourcePack) {
+        await assertOpenScienceRuntimeResourcePackStatus(evaluate)
+      } else {
+        await assertOpenScienceBundledResourceStatus(evaluate)
+      }
+      await startInstalledRuntime(evaluate, 'openscience', {
+        expectedProfile: 'cli-serve',
+        assertFixtureMarker: false,
+      })
+      await assertOpenScienceRuntimeHealth(evaluate)
+      await stopInstalledRuntime(evaluate, 'openscience')
+      await selectHostAppCard(evaluate, 'openscience')
+      expectedList.push('openscience:stopped:available')
+    }
+
+    const list = await readHostAppList(evaluate, expectedList)
     await closeWebSocket(ws)
     return { list }
   }
@@ -1005,6 +1236,22 @@ async function assertOpenScienceRuntimeHealth(
     throw new Error(`OpenScience real package did not report a runtime URL: ${String(url)}`)
   }
   await waitForHttp(`${url}/global/health`, () => false, 'OpenScience real package health')
+}
+
+async function assertOpenDesignRuntimeHealth(
+  evaluate: (expression: string, awaitPromise?: boolean) => Promise<unknown>,
+): Promise<void> {
+  const url = await evaluate(`window.electronAPI.listHostApps().then((result) => {
+    const app = result.apps.find((item) => item.id === 'open-design')
+    return app?.runtime?.url ?? null
+  })`, true)
+  if (typeof url !== 'string' || !url.startsWith('http://127.0.0.1:')) {
+    throw new Error(`OpenDesign real package did not report a loopback runtime URL: ${String(url)}`)
+  }
+  const response = await fetchWithTimeout(url, 10_000)
+  if (!response.ok) {
+    throw new Error(`OpenDesign real package health failed: HTTP ${response.status}`)
+  }
 }
 
 async function waitForRollbackAvailability(
