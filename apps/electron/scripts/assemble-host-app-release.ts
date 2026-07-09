@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
@@ -29,6 +30,9 @@ interface CliOptions {
   reportPaths: string[]
   outDir: string
   baseUrl?: string
+  platformArch?: string
+  sourceRoots: Partial<Record<HostAppReleaseSourceId, string>>
+  buildInputs: Record<string, string>
   json: boolean
 }
 
@@ -37,6 +41,9 @@ export interface AssembleHostAppReleaseOptions {
   reportPaths?: string[]
   outDir: string
   baseUrl?: string
+  platformArch?: string
+  sourceRoots?: Partial<Record<HostAppReleaseSourceId, string>>
+  buildInputs?: Record<string, string>
 }
 
 export interface HostAppReleaseAssembly {
@@ -45,10 +52,76 @@ export interface HostAppReleaseAssembly {
   outDir: string
   catalogPath: string
   catalogSha256: string
+  platform: HostAppReleasePlatform
+  provenance: HostAppReleaseProvenance
   sizeSummaryJsonPath?: string
   sizeSummaryMarkdownPath?: string
   artifacts: HostAppReleaseArtifact[]
   packageSizeSummary?: HostAppPackageSizeSummary
+}
+
+export type HostAppReleaseSourceId = HostAppId | 'proma'
+
+export interface HostAppReleasePlatform {
+  os: NodeJS.Platform
+  arch: NodeJS.Architecture
+  platformArch: string
+}
+
+export interface HostAppReleaseProvenance {
+  schemaVersion: 'host-app-release-provenance-v0'
+  builder: {
+    name: '@proma/electron'
+    version?: string
+    script: 'assemble-host-app-release.ts'
+    sourceRoot?: string
+    tools: HostAppReleaseToolVersions
+    git?: HostAppReleaseGitInfo
+  }
+  sources: HostAppReleaseSourceProvenance[]
+  buildInputs: Record<string, string>
+  warnings: string[]
+}
+
+export interface HostAppReleaseToolVersions {
+  bun?: string
+  node?: string
+}
+
+export interface HostAppReleaseSourceProvenance {
+  id: HostAppId
+  catalogPath: string
+  catalogSha256: string
+  version?: string
+  channel?: string
+  dependencyMode?: string
+  packageSizeReportPath?: string
+  package?: HostAppReleasePackageInfo
+  openscienceCli?: HostAppReleasePackageInfo
+  modelsDevSnapshot?: HostAppReleaseModelsDevSnapshot
+  sourceRoot?: string
+  git?: HostAppReleaseGitInfo
+}
+
+export interface HostAppReleasePackageInfo {
+  name?: string
+  version?: string
+  packageManager?: string
+}
+
+export interface HostAppReleaseModelsDevSnapshot {
+  risk: 'network-fetch-if-no-override'
+  generatedFilePath?: string
+  generatedFileSha256?: string
+  sourceOverrideSha256?: string
+}
+
+export interface HostAppReleaseGitInfo {
+  root: string
+  commit: string
+  describe?: string
+  dirty: boolean
+  statusShort: string[]
 }
 
 export interface HostAppReleaseArtifact {
@@ -69,10 +142,19 @@ type MutableCatalogEntry = HostAppModuleCatalogEntry & {
 
 type MutableResourceDependency = HostAppResourceDependency
 
+interface SourceCatalogEntry {
+  id: HostAppId
+  catalogPath: string
+  installation: HostAppInstallationManifest
+}
+
 const DEFAULT_CATALOG_FILE = 'host-app-catalog.json'
 const RELEASE_MANIFEST_FILE = 'host-app-release-manifest.json'
 const SIZE_SUMMARY_JSON_FILE = 'host-app-package-size-summary.json'
 const SIZE_SUMMARY_MARKDOWN_FILE = 'host-app-package-size-summary.md'
+const electronDir = path.resolve(import.meta.dir, '..')
+const repoRoot = path.resolve(electronDir, '../..')
+const electronPackageJsonPath = path.join(electronDir, 'package.json')
 
 export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): HostAppReleaseAssembly {
   if (options.catalogPaths.length === 0) throw new Error('--catalog is required and can be repeated')
@@ -82,13 +164,20 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
 
   const artifacts: HostAppReleaseArtifact[] = []
   const packages: MutableCatalogEntry[] = []
+  const sourceEntries: SourceCatalogEntry[] = []
   const seenPackageIds = new Set<HostAppId>()
 
   for (const catalogPath of options.catalogPaths) {
+    const resolvedCatalogPath = path.resolve(catalogPath)
     const catalog = readCatalog(catalogPath)
     for (const entry of catalog.packages) {
       if (seenPackageIds.has(entry.id)) throw new Error(`duplicate host app package id: ${entry.id}`)
       seenPackageIds.add(entry.id)
+      sourceEntries.push({
+        id: entry.id,
+        catalogPath: resolvedCatalogPath,
+        installation: entry.installation as HostAppInstallationManifest,
+      })
       packages.push(rewriteCatalogEntry(entry, options, artifacts))
     }
   }
@@ -112,12 +201,22 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
     writeFileSync(sizeSummaryMarkdownPath, formatHostAppPackageSizeSummaryMarkdown(packageSizeSummary), 'utf-8')
   }
 
+  const platform = createReleasePlatform(options.platformArch)
+  const provenance = createReleaseProvenance({
+    sourceEntries,
+    packageSizeSummary,
+    reportPaths: options.reportPaths ?? [],
+    sourceRoots: options.sourceRoots ?? {},
+    buildInputs: options.buildInputs ?? {},
+  })
   const assembly: HostAppReleaseAssembly = {
     schemaVersion: 'host-app-release-assembly-v0',
     generatedAt: new Date().toISOString(),
     outDir,
     catalogPath,
     catalogSha256,
+    platform,
+    provenance,
     ...(sizeSummaryJsonPath ? { sizeSummaryJsonPath } : {}),
     ...(sizeSummaryMarkdownPath ? { sizeSummaryMarkdownPath } : {}),
     artifacts,
@@ -126,6 +225,204 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
 
   writeJson(path.join(outDir, RELEASE_MANIFEST_FILE), assembly)
   return assembly
+}
+
+function createReleasePlatform(platformArch = `${process.platform}-${process.arch}`): HostAppReleasePlatform {
+  return {
+    os: process.platform,
+    arch: process.arch,
+    platformArch,
+  }
+}
+
+function createReleaseProvenance(options: {
+  sourceEntries: SourceCatalogEntry[]
+  packageSizeSummary?: HostAppPackageSizeSummary
+  reportPaths: string[]
+  sourceRoots: Partial<Record<HostAppReleaseSourceId, string>>
+  buildInputs: Record<string, string>
+}): HostAppReleaseProvenance {
+  const sourceRoots = normalizeSourceRoots(options.sourceRoots)
+  const reportsById = new Map(options.packageSizeSummary?.reports.map((report, index) => [
+    report.id,
+    {
+      report,
+      path: options.reportPaths[index] ? path.resolve(options.reportPaths[index]) : undefined,
+    },
+  ]))
+  const warnings: string[] = []
+  const sources = options.sourceEntries.map((entry) => {
+    const sourceRoot = sourceRoots[entry.id]
+    if (!sourceRoot) warnings.push(`${entry.id} sourceRoot not provided; git provenance omitted`)
+    const reportInfo = reportsById.get(entry.id)
+    return {
+      id: entry.id,
+      catalogPath: entry.catalogPath,
+      catalogSha256: sha256File(entry.catalogPath),
+      ...(entry.installation.version ? { version: entry.installation.version } : {}),
+      ...(entry.installation.channel ? { channel: entry.installation.channel } : {}),
+      ...(reportInfo?.report.dependencyMode ? { dependencyMode: reportInfo.report.dependencyMode } : {}),
+      ...(reportInfo?.path ? { packageSizeReportPath: reportInfo.path } : {}),
+      ...readSourcePackageProvenance(entry.id, sourceRoot, options.buildInputs),
+      ...(sourceRoot ? { sourceRoot } : {}),
+      ...(sourceRoot ? optionalGitInfo(sourceRoot) : {}),
+    }
+  })
+
+  if (sources.some((source) => source.id === 'openscience') && !options.buildInputs['openscience.modelsDevApiSha256']) {
+    warnings.push('openscience.modelsDevApiSha256 build input not provided; compiled release may depend on an unpinned models.dev snapshot')
+  }
+
+  const promaRoot = sourceRoots.proma ?? repoRoot
+  return {
+    schemaVersion: 'host-app-release-provenance-v0',
+    builder: {
+      name: '@proma/electron',
+      version: readPackageVersion(electronPackageJsonPath),
+      script: 'assemble-host-app-release.ts',
+      sourceRoot: promaRoot,
+      tools: readToolVersions(),
+      ...optionalGitInfo(promaRoot),
+    },
+    sources,
+    buildInputs: sortRecord(options.buildInputs),
+    warnings,
+  }
+}
+
+function normalizeSourceRoots(
+  value: Partial<Record<HostAppReleaseSourceId, string>>,
+): Partial<Record<HostAppReleaseSourceId, string>> {
+  const result: Partial<Record<HostAppReleaseSourceId, string>> = {}
+  for (const [key, sourceRoot] of Object.entries(value)) {
+    if (!isHostAppReleaseSourceId(key) || !sourceRoot) continue
+    result[key] = path.resolve(sourceRoot)
+  }
+  return result
+}
+
+function optionalGitInfo(sourceRoot: string): { git?: HostAppReleaseGitInfo } {
+  const git = readGitInfo(sourceRoot)
+  return git ? { git } : {}
+}
+
+function readGitInfo(sourceRoot: string): HostAppReleaseGitInfo | null {
+  if (!existsSync(sourceRoot)) return null
+  try {
+    const root = execGit(sourceRoot, ['rev-parse', '--show-toplevel'])
+    const commit = execGit(sourceRoot, ['rev-parse', 'HEAD'])
+    const describe = tryExecGit(sourceRoot, ['describe', '--tags', '--always', '--dirty'])
+    const statusShort = execGit(sourceRoot, ['status', '--short'])
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+    return {
+      root,
+      commit,
+      ...(describe ? { describe } : {}),
+      dirty: statusShort.length > 0,
+      statusShort,
+    }
+  } catch {
+    return null
+  }
+}
+
+function execGit(sourceRoot: string, args: string[]): string {
+  return execFileSync('git', ['-C', sourceRoot, ...args], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+}
+
+function tryExecGit(sourceRoot: string, args: string[]): string | undefined {
+  try {
+    return execGit(sourceRoot, args)
+  } catch {
+    return undefined
+  }
+}
+
+function readToolVersions(): HostAppReleaseToolVersions {
+  return {
+    bun: readCommandVersion(process.execPath, ['--version']),
+    node: readCommandVersion('node', ['--version']),
+  }
+}
+
+function readCommandVersion(command: string, args: string[]): string | undefined {
+  try {
+    const output = execFileSync(command, args, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return output || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readSourcePackageProvenance(
+  id: HostAppId,
+  sourceRoot: string | undefined,
+  buildInputs: Record<string, string>,
+): Partial<HostAppReleaseSourceProvenance> {
+  if (!sourceRoot) return {}
+  const packageInfo = readPackageInfo(path.join(sourceRoot, 'package.json'))
+  if (id !== 'openscience') return packageInfo ? { package: packageInfo } : {}
+
+  const openscienceCli = readPackageInfo(path.join(sourceRoot, 'backend', 'cli', 'package.json'))
+  return {
+    ...(packageInfo ? { package: packageInfo } : {}),
+    ...(openscienceCli ? { openscienceCli } : {}),
+    modelsDevSnapshot: readOpenScienceModelsDevSnapshot(sourceRoot, buildInputs),
+  }
+}
+
+function readPackageInfo(packageJsonPath: string): HostAppReleasePackageInfo | undefined {
+  try {
+    const value = JSON.parse(readFileSync(packageJsonPath, 'utf-8')) as {
+      name?: unknown
+      version?: unknown
+      packageManager?: unknown
+    }
+    const info: HostAppReleasePackageInfo = {
+      ...(typeof value.name === 'string' ? { name: value.name } : {}),
+      ...(typeof value.version === 'string' ? { version: value.version } : {}),
+      ...(typeof value.packageManager === 'string' ? { packageManager: value.packageManager } : {}),
+    }
+    return Object.keys(info).length > 0 ? info : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readOpenScienceModelsDevSnapshot(
+  sourceRoot: string,
+  buildInputs: Record<string, string>,
+): HostAppReleaseModelsDevSnapshot {
+  const generatedFilePath = path.join(sourceRoot, 'backend', 'cli', 'src', 'provider', 'models-snapshot.ts')
+  return {
+    risk: 'network-fetch-if-no-override',
+    ...(existsSync(generatedFilePath)
+      ? {
+          generatedFilePath,
+          generatedFileSha256: sha256File(generatedFilePath),
+        }
+      : {}),
+    ...(buildInputs['openscience.modelsDevApiSha256']
+      ? { sourceOverrideSha256: buildInputs['openscience.modelsDevApiSha256'] }
+      : {}),
+  }
+}
+
+function readPackageVersion(packageJsonPath: string): string | undefined {
+  try {
+    const value = JSON.parse(readFileSync(packageJsonPath, 'utf-8')) as { version?: unknown }
+    return typeof value.version === 'string' ? value.version : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function readCatalog(catalogPath: string): HostAppModuleCatalog {
@@ -350,8 +647,11 @@ function writeJson(filePath: string, value: unknown): void {
 function parseArgs(args: string[]): CliOptions {
   const catalogPaths: string[] = []
   const reportPaths: string[] = []
+  const sourceRoots: Partial<Record<HostAppReleaseSourceId, string>> = {}
+  const buildInputs: Record<string, string> = {}
   let outDir = ''
   let baseUrl: string | undefined
+  let platformArch: string | undefined
   let json = false
 
   for (let index = 0; index < args.length; index += 1) {
@@ -392,6 +692,33 @@ function parseArgs(args: string[]): CliOptions {
       baseUrl = readEqualsArgValue(arg, '--base-url=')
       continue
     }
+    if (arg === '--platform-arch') {
+      platformArch = readArgValue(args, index, '--platform-arch')
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--platform-arch=')) {
+      platformArch = readEqualsArgValue(arg, '--platform-arch=')
+      continue
+    }
+    if (arg === '--source-root') {
+      assignSourceRoot(sourceRoots, readArgValue(args, index, '--source-root'))
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--source-root=')) {
+      assignSourceRoot(sourceRoots, readEqualsArgValue(arg, '--source-root='))
+      continue
+    }
+    if (arg === '--build-input') {
+      assignBuildInput(buildInputs, readArgValue(args, index, '--build-input'))
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--build-input=')) {
+      assignBuildInput(buildInputs, readEqualsArgValue(arg, '--build-input='))
+      continue
+    }
     if (arg === '--json') {
       json = true
       continue
@@ -404,7 +731,40 @@ function parseArgs(args: string[]): CliOptions {
 
   if (catalogPaths.length === 0) throw new Error('--catalog is required and can be repeated')
   if (!outDir) throw new Error('--out-dir is required')
-  return { catalogPaths, reportPaths, outDir, baseUrl, json }
+  return { catalogPaths, reportPaths, outDir, baseUrl, platformArch, sourceRoots, buildInputs, json }
+}
+
+function assignSourceRoot(
+  sourceRoots: Partial<Record<HostAppReleaseSourceId, string>>,
+  value: string,
+): void {
+  const [id, sourceRoot] = splitKeyValue(value, '--source-root')
+  if (!isHostAppReleaseSourceId(id)) {
+    throw new Error(`unsupported --source-root id: ${id}`)
+  }
+  sourceRoots[id] = sourceRoot
+}
+
+function assignBuildInput(buildInputs: Record<string, string>, value: string): void {
+  const [key, inputValue] = splitKeyValue(value, '--build-input')
+  if (!/^[a-zA-Z0-9._:-]+$/.test(key)) throw new Error(`invalid --build-input key: ${key}`)
+  buildInputs[key] = inputValue
+}
+
+function splitKeyValue(value: string, flag: string): [string, string] {
+  const separatorIndex = value.indexOf('=')
+  if (separatorIndex <= 0 || separatorIndex === value.length - 1) {
+    throw new Error(`${flag} expects <key>=<value>`)
+  }
+  return [value.slice(0, separatorIndex), value.slice(separatorIndex + 1)]
+}
+
+function isHostAppReleaseSourceId(value: string): value is HostAppReleaseSourceId {
+  return value === 'proma' || value === 'open-design' || value === 'openscience'
+}
+
+function sortRecord(record: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(record).sort(([left], [right]) => left.localeCompare(right)))
 }
 
 function readArgValue(args: string[], index: number, flag: string): string {
@@ -424,7 +784,7 @@ function printHelpAndExit(): never {
     'Assembles module package catalogs into one release directory.',
     '',
     'Usage:',
-    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--base-url <url>] [--json]',
+    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--base-url <url>] [--platform-arch <platform-arch>] [--source-root <id=path>] [--build-input <key=value>] [--json]',
   ].join('\n'))
   process.exit(0)
 }

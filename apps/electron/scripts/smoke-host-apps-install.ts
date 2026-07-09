@@ -219,6 +219,13 @@ async function createSignedCatalogFixture(): Promise<{
         .filter((item): item is string => Boolean(item)),
       outDir: releaseDir,
       baseUrl: `${server.baseUrl}/`,
+      platformArch: `${process.platform}-${process.arch}`,
+      sourceRoots: {
+        proma: path.resolve(electronDir, '../..'),
+        'open-design': resolveOpenDesignSourceRoot(),
+        openscience: resolveOpenScienceSourceRoot(),
+      },
+      buildInputs: resolveReleaseBuildInputs(),
     })
     const catalogContent = readFileSync(assembly.catalogPath, 'utf-8')
     const signaturePath = `${assembly.catalogPath}.sig`
@@ -382,6 +389,10 @@ function createOpenDesignRealCatalogPackageResult(): {
   }
 }
 
+function resolveOpenDesignSourceRoot(): string {
+  return path.resolve(openDesignRootOverride ?? path.resolve(electronDir, '../../..', 'open-design'))
+}
+
 function formatOpenDesignPackageMode(): string {
   if (useOpenDesignLinkRuntimeNodeModules) return ' (linked pnpm store resource pack)'
   if (useOpenDesignRuntimeResourcePack) return ' (pnpm store resource pack)'
@@ -430,6 +441,18 @@ function createOpenScienceRealCatalogPackageResult(): {
     entry,
     catalogPath,
     packageSizeReportPath: path.join(outDir, 'openscience-package-size-report.json'),
+  }
+}
+
+function resolveOpenScienceSourceRoot(): string {
+  return path.resolve(openScienceRootOverride ?? path.resolve(electronDir, '../../..', 'openscience'))
+}
+
+function resolveReleaseBuildInputs(): Record<string, string> {
+  return {
+    ...(process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256
+      ? { 'openscience.modelsDevApiSha256': process.env.PROMA_OPENSCIENCE_MODELS_DEV_API_SHA256 }
+      : {}),
   }
 }
 

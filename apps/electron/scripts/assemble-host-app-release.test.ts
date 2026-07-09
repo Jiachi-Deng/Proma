@@ -19,6 +19,14 @@ describe('Host app release assembler', () => {
     const root = makeTempDir('proma-host-app-release-')
     const packageDir = path.join(root, 'packages')
     const releaseDir = path.join(root, 'release')
+    const promaSourceRoot = path.join(root, 'sources', 'proma')
+    const openDesignSourceRoot = path.join(root, 'sources', 'open-design')
+    const openScienceSourceRoot = path.join(root, 'sources', 'openscience')
+    writeJson(path.join(promaSourceRoot, 'apps/electron/package.json'), { name: '@proma/electron', version: '9.0.0' })
+    writeJson(path.join(openDesignSourceRoot, 'package.json'), { name: 'open-design', version: '0.12.1', packageManager: 'pnpm@10.33.2' })
+    writeJson(path.join(openScienceSourceRoot, 'package.json'), { name: 'openscience-root', packageManager: 'bun@1.3.5' })
+    writeJson(path.join(openScienceSourceRoot, 'backend/cli/package.json'), { name: '@synsci/openscience', version: '1.2.3' })
+    writeBinary(path.join(openScienceSourceRoot, 'backend/cli/src/provider/models-snapshot.ts'), 'export const models = {}\\n')
     const openDesignArchive = writeBinary(path.join(packageDir, 'open-design.zip'), 'open-design-package')
     const openDesignResourceArchive = writeBinary(path.join(packageDir, 'open-design-runtime-node-modules.zip'), 'open-design-resource-pack')
     const openScienceArchive = writeBinary(path.join(packageDir, 'openscience.zip'), 'openscience-package')
@@ -64,6 +72,16 @@ describe('Host app release assembler', () => {
       releaseDir,
       '--base-url',
       'https://cdn.example.test/simulator/host-apps/v1/',
+      '--platform-arch',
+      'test-os-test-arch',
+      '--source-root',
+      `proma=${promaSourceRoot}`,
+      '--source-root',
+      `open-design=${openDesignSourceRoot}`,
+      '--source-root',
+      `openscience=${openScienceSourceRoot}`,
+      '--build-input',
+      'openscience.modelsDevApiSha256=abc123',
       '--json',
     ])
 
@@ -73,6 +91,27 @@ describe('Host app release assembler', () => {
       catalogSha256: string
       sizeSummaryJsonPath: string
       sizeSummaryMarkdownPath: string
+      platform: { platformArch: string }
+      provenance: {
+        builder: { name: string; sourceRoot: string; tools: Record<string, string> }
+        sources: Array<{
+          id: string
+          sourceRoot?: string
+          version?: string
+          channel?: string
+          dependencyMode?: string
+          packageSizeReportPath?: string
+          package?: { name?: string; version?: string; packageManager?: string }
+          openscienceCli?: { name?: string; version?: string }
+          modelsDevSnapshot?: {
+            risk: string
+            generatedFileSha256?: string
+            sourceOverrideSha256?: string
+          }
+        }>
+        buildInputs: Record<string, string>
+        warnings: string[]
+      }
       artifacts: Array<{ ownerId: string; role: string; relativePath: string; url: string }>
     }
     expect(output.artifacts).toHaveLength(3)
@@ -83,6 +122,51 @@ describe('Host app release assembler', () => {
     expect(existsSync(path.join(releaseDir, 'artifacts', 'open-design', 'packages', 'open-design.zip'))).toBe(true)
     expect(existsSync(path.join(releaseDir, 'artifacts', 'open-design', 'resource-packs', 'open-design-runtime-node-modules', 'open-design-runtime-node-modules.zip'))).toBe(true)
     expect(existsSync(path.join(releaseDir, 'artifacts', 'openscience', 'packages', 'openscience.zip'))).toBe(true)
+    expect(output.platform.platformArch).toBe('test-os-test-arch')
+    expect(output.provenance.builder).toEqual(expect.objectContaining({
+      name: '@proma/electron',
+      sourceRoot: promaSourceRoot,
+    }))
+    expect(output.provenance.builder.tools.bun).toBeTruthy()
+    expect(output.provenance.sources).toHaveLength(2)
+    expect(output.provenance.sources[0]).toEqual(expect.objectContaining({
+      id: 'open-design',
+      sourceRoot: openDesignSourceRoot,
+      version: '1.0.0',
+      channel: 'stable',
+      dependencyMode: 'test-mode',
+      packageSizeReportPath: openDesignReport,
+      package: {
+        name: 'open-design',
+        version: '0.12.1',
+        packageManager: 'pnpm@10.33.2',
+      },
+    }))
+    expect(output.provenance.sources[1]).toEqual(expect.objectContaining({
+      id: 'openscience',
+      sourceRoot: openScienceSourceRoot,
+      version: '1.0.0',
+      channel: 'stable',
+      dependencyMode: 'test-mode',
+      packageSizeReportPath: openScienceReport,
+      package: {
+        name: 'openscience-root',
+        packageManager: 'bun@1.3.5',
+      },
+      openscienceCli: {
+        name: '@synsci/openscience',
+        version: '1.2.3',
+      },
+      modelsDevSnapshot: expect.objectContaining({
+        risk: 'network-fetch-if-no-override',
+        generatedFileSha256: sha256File(path.join(openScienceSourceRoot, 'backend/cli/src/provider/models-snapshot.ts')),
+        sourceOverrideSha256: 'abc123',
+      }),
+    }))
+    expect(output.provenance.buildInputs).toEqual({
+      'openscience.modelsDevApiSha256': 'abc123',
+    })
+    expect(output.provenance.warnings).toEqual([])
 
     const catalog = JSON.parse(readFileSync(output.catalogPath, 'utf-8')) as {
       packages: Array<{
@@ -117,6 +201,13 @@ describe('Host app release assembler', () => {
       expect.objectContaining({ id: 'open-design', totalDownloadSizeBytes: 40 }),
       expect.objectContaining({ id: 'openscience', totalDownloadSizeBytes: 19 }),
     ])
+
+    const releaseManifest = JSON.parse(readFileSync(path.join(releaseDir, 'host-app-release-manifest.json'), 'utf-8')) as {
+      platform: { platformArch: string }
+      provenance: { buildInputs: Record<string, string> }
+    }
+    expect(releaseManifest.platform.platformArch).toBe('test-os-test-arch')
+    expect(releaseManifest.provenance.buildInputs['openscience.modelsDevApiSha256']).toBe('abc123')
   })
 
   test('Given catalog artifact sha mismatch When CLI runs Then it fails before writing a release catalog', async () => {
