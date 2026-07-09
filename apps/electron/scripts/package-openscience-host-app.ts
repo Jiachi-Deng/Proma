@@ -1994,7 +1994,44 @@ function shouldExcludeRuntimeNodeModulesEntry(relativePath: string, entryName: s
     normalized.endsWith('.d.mts') ||
     normalized.endsWith('.d.cts') ||
     (isMarkdownDocument(normalized) && !isLegalDocumentName(entryName)) ||
+    shouldExcludeRuntimeNativePlatformEntry(normalized, entryName) ||
     shouldExcludeBundledNodeModulesEntry(entryName)
+}
+
+function shouldExcludeRuntimeNativePlatformEntry(normalizedPath: string, entryName: string): boolean {
+  return shouldExcludeTreeSitterBashPrebuild(normalizedPath) ||
+    shouldExcludeBunPtyPlatformLibrary(normalizedPath, entryName)
+}
+
+function shouldExcludeTreeSitterBashPrebuild(normalizedPath: string): boolean {
+  const prebuildMarker = '/node_modules/tree-sitter-bash/prebuilds/'
+  if (!normalizedPath.includes(prebuildMarker)) return false
+
+  const prebuildPath = normalizedPath.slice(normalizedPath.indexOf(prebuildMarker) + prebuildMarker.length)
+  const platformDirectory = prebuildPath.split('/')[0]
+  if (!platformDirectory) return false
+
+  return platformDirectory !== `${process.platform}-${process.arch}`
+}
+
+function shouldExcludeBunPtyPlatformLibrary(normalizedPath: string, entryName: string): boolean {
+  const libraryMarker = '/node_modules/bun-pty/rust-pty/target/release/'
+  if (!normalizedPath.includes(libraryMarker)) return false
+  if (!entryName.endsWith('.dll') && !entryName.endsWith('.dylib') && !entryName.endsWith('.so')) return false
+
+  return !getCurrentBunPtyLibraryNames().includes(entryName)
+}
+
+function getCurrentBunPtyLibraryNames(): string[] {
+  if (process.platform === 'win32') return ['rust_pty.dll']
+  if (process.platform === 'darwin') {
+    return process.arch === 'arm64'
+      ? ['librust_pty_arm64.dylib', 'librust_pty.dylib']
+      : ['librust_pty.dylib']
+  }
+  return process.arch === 'arm64'
+    ? ['librust_pty_arm64.so', 'librust_pty.so']
+    : ['librust_pty.so']
 }
 
 function isMarkdownDocument(normalizedPath: string): boolean {

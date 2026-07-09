@@ -619,6 +619,16 @@ describe('OpenScience host app package builder', () => {
     expect(entries).toContain('openscience/node_modules/.bun/hono@4.10.7/node_modules/hono/dist/index.js')
     expect(entries).toContain('openscience/node_modules/.bun/hono@4.10.7/node_modules/hono/LICENSE.md')
     expect(entries).toContain('openscience/node_modules/.bun/zod@4.1.8/node_modules/zod/package.json')
+    expect(entries).toContain(runtimeClosureZipPath(`node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/prebuilds/${process.platform}-${process.arch}/tree-sitter-bash.node`))
+    for (const prebuild of treeSitterBashPrebuilds().filter((prebuild) => prebuild !== `${process.platform}-${process.arch}`)) {
+      expect(entries).not.toContain(runtimeClosureZipPath(`node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/prebuilds/${prebuild}/tree-sitter-bash.node`))
+    }
+    for (const libraryName of expectedBunPtyLibraryNames()) {
+      expect(entries).toContain(runtimeClosureZipPath(`node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/rust-pty/target/release/${libraryName}`))
+    }
+    for (const libraryName of bunPtyLibraryNames().filter((libraryName) => !expectedBunPtyLibraryNames().includes(libraryName))) {
+      expect(entries).not.toContain(runtimeClosureZipPath(`node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/rust-pty/target/release/${libraryName}`))
+    }
     expect(entries).toContain('openscience/SIMULATOR_PACKAGE_SYMLINKS.json')
     expect(entries).not.toContain('openscience/node_modules/root.txt')
     expect(entries).not.toContain('openscience/node_modules/.bun/hono@4.10.7/node_modules/hono/dist/index.js.map')
@@ -700,6 +710,16 @@ describe('OpenScience host app package builder', () => {
     expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/hono/LICENSE.md')
     expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/zod@4.1.8/node_modules/zod/package.json')
     expect(resourceEntries).toContain('openscience-runtime-node-modules/node_modules/.bun/@actions+http-client@1.0.0/node_modules/@actions/http-client/package.json')
+    expect(resourceEntries).toContain(runtimeResourcePackZipPath(`node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/prebuilds/${process.platform}-${process.arch}/tree-sitter-bash.node`))
+    for (const prebuild of treeSitterBashPrebuilds().filter((prebuild) => prebuild !== `${process.platform}-${process.arch}`)) {
+      expect(resourceEntries).not.toContain(runtimeResourcePackZipPath(`node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/prebuilds/${prebuild}/tree-sitter-bash.node`))
+    }
+    for (const libraryName of expectedBunPtyLibraryNames()) {
+      expect(resourceEntries).toContain(runtimeResourcePackZipPath(`node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/rust-pty/target/release/${libraryName}`))
+    }
+    for (const libraryName of bunPtyLibraryNames().filter((libraryName) => !expectedBunPtyLibraryNames().includes(libraryName))) {
+      expect(resourceEntries).not.toContain(runtimeResourcePackZipPath(`node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/rust-pty/target/release/${libraryName}`))
+    }
     expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/@actions/http-client/package.json')
     expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/hono/dist/index.js.map')
     expect(resourceEntries).not.toContain('openscience-runtime-node-modules/node_modules/.bun/hono@4.10.7/node_modules/hono/dist/index.d.ts')
@@ -1035,6 +1055,20 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/hono/README.md'), '# Hono fixture\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/hono/LICENSE.md'), 'MIT\n')
   writeText(path.join(openScienceRoot, 'node_modules/.bun/zod@4.1.8/node_modules/zod/package.json'), '{"name":"zod","version":"4.1.8"}\n')
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/package.json'), '{"name":"tree-sitter-bash","version":"0.25.0"}\n')
+  for (const prebuild of treeSitterBashPrebuilds()) {
+    writeText(
+      path.join(openScienceRoot, `node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash/prebuilds/${prebuild}/tree-sitter-bash.node`),
+      `${prebuild} native fixture\n`,
+    )
+  }
+  writeText(path.join(openScienceRoot, 'node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/package.json'), '{"name":"bun-pty","version":"0.4.4"}\n')
+  for (const libraryName of bunPtyLibraryNames()) {
+    writeText(
+      path.join(openScienceRoot, `node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty/rust-pty/target/release/${libraryName}`),
+      `${libraryName} native fixture\n`,
+    )
+  }
   writeText(path.join(openScienceRoot, 'node_modules/.bun/@actions+http-client@1.0.0/node_modules/@actions/http-client/package.json'), '{"name":"@actions/http-client","version":"1.0.0"}\n')
   mkdirSync(path.join(openScienceRoot, 'node_modules/.bun/hono@4.10.7/node_modules/@actions'), { recursive: true })
   symlinkSync(
@@ -1060,6 +1094,8 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
   writeText(path.join(openScienceRoot, 'backend/cli/bin/openscience'), '#!/usr/bin/env bun\n')
   mkdirSync(path.join(openScienceRoot, 'backend/cli/node_modules'), { recursive: true })
   symlinkSync('../../../node_modules/.bun/hono@4.10.7/node_modules/hono', path.join(openScienceRoot, 'backend/cli/node_modules/hono'))
+  symlinkSync('../../../node_modules/.bun/tree-sitter-bash@0.25.0/node_modules/tree-sitter-bash', path.join(openScienceRoot, 'backend/cli/node_modules/tree-sitter-bash'))
+  symlinkSync('../../../node_modules/.bun/bun-pty@0.4.4/node_modules/bun-pty', path.join(openScienceRoot, 'backend/cli/node_modules/bun-pty'))
   writeText(path.join(openScienceRoot, 'backend/cli/src/index.ts'), 'export {}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/server.ts'), 'export function serve() {}\n')
   writeText(path.join(openScienceRoot, 'backend/cli/src/server/routes/global.ts'), 'export const health = true\n')
@@ -1125,6 +1161,53 @@ function createMinimalOpenScienceRoot(openScienceRoot: string): void {
     },
   })
   writeText(path.join(openScienceRoot, '.openscience/bun.lock'), '# nested lock fixture\n')
+}
+
+function runtimeClosureZipPath(relativePath: string): string {
+  return `openscience/${relativePath}`
+}
+
+function runtimeResourcePackZipPath(relativePath: string): string {
+  return `openscience-runtime-node-modules/${relativePath}`
+}
+
+function treeSitterBashPrebuilds(): string[] {
+  return uniqueSorted([
+    'darwin-arm64',
+    'darwin-x64',
+    'linux-arm64',
+    'linux-x64',
+    'win32-arm64',
+    'win32-x64',
+    `${process.platform}-${process.arch}`,
+  ])
+}
+
+function bunPtyLibraryNames(): string[] {
+  return uniqueSorted([
+    'librust_pty.dylib',
+    'librust_pty_arm64.dylib',
+    'librust_pty.so',
+    'librust_pty_arm64.so',
+    'rust_pty.dll',
+    ...expectedBunPtyLibraryNames(),
+  ])
+}
+
+function expectedBunPtyLibraryNames(): string[] {
+  if (process.platform === 'win32') return ['rust_pty.dll']
+  if (process.platform === 'darwin') {
+    return process.arch === 'arm64'
+      ? ['librust_pty_arm64.dylib', 'librust_pty.dylib']
+      : ['librust_pty.dylib']
+  }
+  return process.arch === 'arm64'
+    ? ['librust_pty_arm64.so', 'librust_pty.so']
+    : ['librust_pty.so']
+}
+
+function uniqueSorted(values: string[]): string[] {
+  return [...new Set(values)].sort()
 }
 
 function readZipJson(zip: AdmZip, entryName: string): unknown {
