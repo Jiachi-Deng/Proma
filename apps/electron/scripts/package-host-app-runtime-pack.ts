@@ -57,6 +57,7 @@ interface RuntimePackFile {
 }
 
 const RUNTIME_PACK_MANIFEST_FILE = 'RUNTIME_PACK_MANIFEST.json'
+export const RUNTIME_VERSION_PROBE_TIMEOUT_MS = 15_000
 
 function main(): void {
   const result = createRuntimePack(parseArgs(process.argv.slice(2)))
@@ -218,7 +219,7 @@ function readRuntimeVersion(binaryPath: string, versionArgs: readonly string[]):
   return execFileSync(binaryPath, [...versionArgs], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 3000,
+    timeout: RUNTIME_VERSION_PROBE_TIMEOUT_MS,
   }).trim()
 }
 

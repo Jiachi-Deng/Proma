@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { HostAppPackageDependency } from '@proma/shared'
 
+export const RUNTIME_VERSION_PROBE_TIMEOUT_MS = 15_000
+
 export interface RuntimePackDefinition {
   id: string
   dependencyIds: string[]
@@ -241,7 +243,7 @@ function readRuntimeVersion(binaryPath: string, versionArgs: readonly string[]):
     const output = execFileSync(binaryPath, [...versionArgs], {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
+      timeout: RUNTIME_VERSION_PROBE_TIMEOUT_MS,
     }).trim()
     return output || null
   } catch {

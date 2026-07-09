@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import AdmZip from 'adm-zip'
 import { resolveRuntimePackDependencies } from '../src/main/lib/host-apps/runtime-packs'
+import { RUNTIME_VERSION_PROBE_TIMEOUT_MS } from './package-host-app-runtime-pack'
 
 const scriptPath = path.join(import.meta.dir, 'package-host-app-runtime-pack.ts')
 const tempDirs: string[] = []
@@ -16,6 +17,10 @@ afterEach(() => {
 })
 
 describe('Host app runtime pack package builder', () => {
+  test('Given runtime version probing When configuring the package builder Then it allows a bounded first-run window', () => {
+    expect(RUNTIME_VERSION_PROBE_TIMEOUT_MS).toBe(15_000)
+  })
+
   test('Given Node runtime source root When package CLI runs Then it writes a resolver-compatible runtime pack', async () => {
     const root = makeTempDir('proma-runtime-pack-')
     const sourceRoot = path.join(root, 'node-runtime')

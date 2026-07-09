@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { HostAppPackageDependency } from '@proma/shared'
-import { resolveRuntimePackDependencies } from './runtime-packs'
+import { RUNTIME_VERSION_PROBE_TIMEOUT_MS, resolveRuntimePackDependencies } from './runtime-packs'
 
 let tempDir: string | null = null
 
@@ -14,6 +14,10 @@ afterEach(() => {
 })
 
 describe('host app runtime pack resolver contract', () => {
+  test('Given runtime version probing When configuring runtime discovery Then it allows a bounded first-run window', () => {
+    expect(RUNTIME_VERSION_PROBE_TIMEOUT_MS).toBe(15_000)
+  })
+
   test('Given Node and Bun runtime dependency declarations When resolving runtime packs Then returns required pack ids, version ranges, and path prefixes', () => {
     const root = makeTempRoot()
     const resourcesDir = path.join(root, 'resources')
