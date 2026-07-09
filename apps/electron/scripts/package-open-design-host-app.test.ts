@@ -359,6 +359,57 @@ describe('OpenDesign host app package builder', () => {
     expect(moduleDependency).toEqual(catalogDependency)
   })
 
+  test('Given linked externalized runtime node_modules When package CLI runs Then it writes offline package symlink metadata', async () => {
+    const root = makeTempDir('proma-open-design-offline-links-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
+      name: 'next',
+      version: '16.2.6',
+    })
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'next',
+      '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, [
+      '--externalize-runtime-node-modules',
+      '--link-runtime-node-modules',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const archivePath = path.join(outDir, 'open-design-source-layout.zip')
+    const zip = new AdmZip(archivePath)
+    const entries = zip.getEntries().map((entry) => entry.entryName)
+    expect(entries).toContain('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')
+
+    const symlinkManifest = JSON.parse(zip.readAsText('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')) as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(symlinkManifest.links).toContainEqual({
+      path: 'apps/web/node_modules/next',
+      target: '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    })
+
+    const dependencyMaterializationReport = JSON.parse(
+      zip.readAsText('open-design/SIMULATOR_DEPENDENCY_MATERIALIZATION.json'),
+    ) as {
+      status: string
+      nodeModulesBundled: boolean
+      pnpmVirtualStoreProvidedByResourcePack: boolean
+    }
+    expect(dependencyMaterializationReport).toMatchObject({
+      status: 'provided-by-resource-pack',
+      nodeModulesBundled: true,
+      pnpmVirtualStoreProvidedByResourcePack: true,
+    })
+  })
+
   test('Given minimal fake OpenDesign root When dry-run CLI runs Then it reports install-root materialization without writing artifacts', async () => {
     const root = makeTempDir('proma-open-design-dry-run-')
     const openDesignRoot = path.join(root, 'open-design')
