@@ -488,6 +488,92 @@ describe('OpenDesign host app package builder', () => {
     })
   })
 
+  test('Given OpenDesign web declares unused lucide-react When package CLI runs Then runtime pack and package links prune it', async () => {
+    const root = makeTempDir('proma-open-design-prune-lucide-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    writeJson(path.join(openDesignRoot, 'apps/web/package.json'), {
+      name: '@open-design/web',
+      dependencies: {
+        'lucide-react': '1.16.0',
+        next: '16.2.6',
+        react: '18.3.1',
+      },
+    })
+    writeJson(
+      path.join(openDesignRoot, 'node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react/package.json'),
+      {
+        name: 'lucide-react',
+        version: '1.16.0',
+      },
+    )
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react/dist/icons.js'),
+      'export const Monitor = null\n',
+    )
+    writeJson(path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/package.json'), {
+      name: 'next',
+      version: '16.2.6',
+    })
+    writeText(
+      path.join(openDesignRoot, 'node_modules/.pnpm/next@16.2.6/node_modules/next/dist/server/index.js'),
+      'module.exports = {}\n',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'next',
+      '../../../node_modules/.pnpm/next@16.2.6/node_modules/next',
+    )
+    createPackageNodeModulesSymlink(
+      openDesignRoot,
+      'apps/web',
+      'lucide-react',
+      '../../../node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react',
+    )
+
+    const result = await runPackageCli(openDesignRoot, outDir, [
+      '--externalize-runtime-node-modules',
+      '--link-runtime-node-modules',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toBe('')
+
+    const archivePath = path.join(outDir, 'open-design-source-layout.zip')
+    const archiveZip = new AdmZip(archivePath)
+    const packagedWebPackage = JSON.parse(archiveZip.readAsText('open-design/apps/web/package.json')) as {
+      dependencies?: Record<string, string>
+    }
+    expect(packagedWebPackage.dependencies).not.toHaveProperty('lucide-react')
+
+    const packageSymlinks = JSON.parse(archiveZip.readAsText('open-design/SIMULATOR_PACKAGE_SYMLINKS.json')) as {
+      links: Array<{ path: string; target: string }>
+    }
+    expect(packageSymlinks.links).not.toContainEqual({
+      path: 'apps/web/node_modules/lucide-react',
+      target: '../../../node_modules/.pnpm/lucide-react@1.16.0_react@18.3.1/node_modules/lucide-react',
+    })
+
+    const catalog = JSON.parse(readFileSync(path.join(outDir, 'host-app-catalog.open-design.json'), 'utf-8')) as {
+      packages: Array<{
+        installation: {
+          resourceDependencies: ResourceDependencyMetadata[]
+        }
+      }>
+    }
+    const runtimeNodeModulesDependency = catalog.packages[0]?.installation.resourceDependencies
+      .find((dependency) => dependency.id === 'open-design-runtime-node-modules')
+    const resourcePackPath = fileURLToPath(runtimeNodeModulesDependency?.downloadUrl ?? '')
+    const resourcePackEntries = new AdmZip(resourcePackPath).getEntries().map((entry) => entry.entryName)
+    expect(resourcePackEntries).toContain(
+      'open-design-runtime-node-modules/node_modules/.pnpm/next@16.2.6/node_modules/next/package.json',
+    )
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/lucide-react@'))).toBe(false)
+    expect(resourcePackEntries.some((entryName) => entryName.includes('/node_modules/lucide-react/'))).toBe(false)
+  })
+
   test('Given linked runtime package with pnpm symlinked transitive dependency When package CLI runs Then resource pack includes recursive store target and symlink metadata', async () => {
     const root = realpathSync(makeTempDir('proma-open-design-recursive-runtime-deps-'))
     const openDesignRoot = path.join(root, 'open-design')
