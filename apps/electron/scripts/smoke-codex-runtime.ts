@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { resolveVerifiedActiveCodexRuntime } from '../src/main/lib/agent-runtimes/codex/artifacts'
+import { CodexAuthCoordinator } from '../src/main/lib/agent-runtimes/codex/auth-coordinator'
 import { createManagedCodexAppServer } from '../src/main/lib/agent-runtimes/codex/managed-app-server'
 import {
   createNodeProcessAdapter,
@@ -13,6 +14,13 @@ interface CliOptions {
   profileRoot: string
   logRoot: string
   iterations: number
+  oauthStartCancel: boolean
+}
+
+interface OAuthSmokeResult {
+  authProtocol: string
+  authHost: string
+  cancelStatus: string
 }
 
 async function main(): Promise<void> {
@@ -37,17 +45,35 @@ async function main(): Promise<void> {
       return processHandle
     },
   })
+  let oauthResult: OAuthSmokeResult | null = null
 
   try {
     for (let iteration = 1; iteration <= options.iterations; iteration += 1) {
       const lease = await supervisor.getProfileLease(runtimeProfile)
-      const account = await lease.transport.request<unknown>('account/read', {
-        refreshToken: false,
-      })
-      if (typeof account !== 'object' || account === null) {
-        throw new Error(`Codex account/read returned an invalid response at iteration ${iteration}`)
+      try {
+        const account = await lease.transport.request<unknown>('account/read', {
+          refreshToken: false,
+        })
+        if (typeof account !== 'object' || account === null) {
+          throw new Error(`Codex account/read returned an invalid response at iteration ${iteration}`)
+        }
+        if (options.oauthStartCancel && iteration === 1) {
+          const coordinator = new CodexAuthCoordinator(lease.transport)
+          try {
+            const login = await coordinator.startChatgptLogin()
+            const authUrl = new URL(login.authUrl)
+            oauthResult = {
+              authProtocol: authUrl.protocol,
+              authHost: authUrl.host,
+              cancelStatus: await coordinator.cancelLogin(login.loginId),
+            }
+          } finally {
+            coordinator.dispose()
+          }
+        }
+      } finally {
+        lease.release()
       }
-      lease.release()
       await supervisor.terminateProfile(profile.id)
       const processHandle = spawned.at(-1)
       if (!processHandle) throw new Error(`No Codex process was recorded at iteration ${iteration}`)
@@ -74,17 +100,25 @@ async function main(): Promise<void> {
     iterations: options.iterations,
     spawnedProcesses: spawned.length,
     orphanProcesses: 0,
+    oauthStartCancel: oauthResult,
   }, null, 2))
 }
 
 function parseArgs(args: string[]): CliOptions {
   const values = new Map<string, string>()
-  const allowed = new Set(['runtime-root', 'profile-root', 'log-root', 'iterations'])
+  const valueOptions = new Set(['runtime-root', 'profile-root', 'log-root', 'iterations'])
+  const flagOptions = new Set(['oauth-start-cancel'])
+  let oauthStartCancel = false
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index]
     if (!argument?.startsWith('--')) throw new Error(`Unknown argument: ${String(argument)}`)
     const key = argument.slice(2)
-    if (!allowed.has(key)) throw new Error(`Unknown argument: --${key}`)
+    if (flagOptions.has(key)) {
+      if (oauthStartCancel) throw new Error(`--${key} must be provided once`)
+      oauthStartCancel = true
+      continue
+    }
+    if (!valueOptions.has(key)) throw new Error(`Unknown argument: --${key}`)
     if (values.has(key)) throw new Error(`--${key} must be provided once`)
     const value = args[index + 1]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for --${key}`)
@@ -100,6 +134,7 @@ function parseArgs(args: string[]): CliOptions {
     profileRoot: requireOption(values, 'profile-root'),
     logRoot: requireOption(values, 'log-root'),
     iterations,
+    oauthStartCancel,
   }
 }
 
