@@ -7,7 +7,7 @@
 
 import { atom } from 'jotai'
 import { atomFamily, atomWithStorage } from 'jotai/utils'
-import type { AgentSessionMeta, AgentEvent, AgentWorkspace, AgentPendingFile, RetryAttempt, PromaPermissionMode, PermissionRequest, AskUserRequest, ExitPlanModeRequest, ThinkingConfig, AgentEffort, SDKMessage, UnstagedChangesResult } from '@proma/shared'
+import type { AgentSessionMeta, AgentEvent, AgentWorkspace, AgentPendingFile, RetryAttempt, PromaPermissionMode, PermissionRequest, AskUserRequest, ExitPlanModeRequest, ThinkingConfig, AgentEffort, SDKMessage, AgentPresentationItem, UnstagedChangesResult } from '@proma/shared'
 import { PROMA_DEFAULT_PERMISSION_MODE } from '@proma/shared'
 import { calculateDockBadgeCount, countPendingRequests } from '@/lib/dock-badge-count'
 import type { AgentQueuedMessage } from '@/lib/agent-message-queue'
@@ -970,6 +970,32 @@ export function setSessionMessagesCache(
   const next = new Map(prev)
   next.delete(sessionId)
   next.set(sessionId, messages)
+  while (next.size > AGENT_MSG_CACHE_MAX) {
+    const oldest = next.keys().next().value
+    if (oldest === undefined) break
+    next.delete(oldest)
+  }
+  return next
+}
+
+/**
+ * Phase 5 的派生展示缓存，以 sessionId 为 key。
+ * null 是有效命中，表示当前 flag 或会话没有可用的 Presentation 数据；
+ * SDKMessage 缓存继续保留，作为迁移期间的 fallback。
+ */
+export const agentPresentationItemsCacheAtom = atom<
+  Map<string, AgentPresentationItem[] | null>
+>(new Map())
+
+/** 写入派生展示缓存并沿用会话消息缓存的 Map LRU 与容量上限。 */
+export function setSessionPresentationItemsCache(
+  prev: Map<string, AgentPresentationItem[] | null>,
+  sessionId: string,
+  items: AgentPresentationItem[] | null,
+): Map<string, AgentPresentationItem[] | null> {
+  const next = new Map(prev)
+  next.delete(sessionId)
+  next.set(sessionId, items)
   while (next.size > AGENT_MSG_CACHE_MAX) {
     const oldest = next.keys().next().value
     if (oldest === undefined) break
