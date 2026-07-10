@@ -26,6 +26,7 @@ const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
 const SMOKE_USER_TEXT = 'Presentation renderer smoke user'
 const SMOKE_ASSISTANT_TEXT = 'Presentation renderer smoke assistant'
+const SMOKE_DURATION_TEXT = '1.3s'
 const UI_TIMEOUT_MS = 20_000
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 
@@ -185,9 +186,7 @@ async function runScenario(enabled: boolean): Promise<void> {
             SMOKE_USER_TEXT,
             SMOKE_ASSISTANT_TEXT,
           )
-          || !presentation.every(item => (
-            (item as { kind?: unknown }).kind === 'message'
-          ))) {
+          || !hasPresentationCompletedRound(presentation)) {
           throw new Error('enabled scenario returned invalid Presentation items')
         }
       } else if (presentation !== null) {
@@ -254,6 +253,25 @@ function createSDKMessages(
       uuid: 'presentation-smoke-assistant-message',
       _createdAt: timestamp + 2,
     },
+    {
+      type: 'result',
+      subtype: 'success',
+      session_id: providerSessionId,
+      usage: {
+        input_tokens: 10,
+        output_tokens: 4,
+        cache_read_input_tokens: 2,
+        cache_creation_input_tokens: 1,
+      },
+      _durationMs: 1_250,
+      total_cost_usd: 0.0125,
+      modelUsage: {
+        'claude-sonnet-4-5': {
+          contextWindow: 200_000,
+        },
+      },
+      _createdAt: timestamp + 3,
+    },
   ]
 }
 
@@ -282,18 +300,29 @@ function hasPresentationTextRound(
   })
 }
 
+function hasPresentationCompletedRound(value: unknown[]): boolean {
+  const kinds = value.map(item => (item as { kind?: unknown }).kind)
+  return kinds.filter(kind => kind === 'message').length === 2
+    && kinds.filter(kind => kind === 'usage').length === 1
+    && kinds.filter(kind => kind === 'status').length === 1
+    && value.some(item => {
+      const record = item as { kind?: unknown; state?: unknown }
+      return record.kind === 'status' && record.state === 'completed'
+    })
+}
+
 function assertSidecar(filePath: string, sessionId: string): void {
   const lines = readFileSync(filePath, 'utf8').split('\n').filter(Boolean)
-  if (lines.length !== 3) throw new Error('Presentation sidecar has an unexpected line count')
+  if (lines.length !== 5) throw new Error('Presentation sidecar has an unexpected line count')
   const header = JSON.parse(lines[0]!) as Record<string, unknown>
   const items = lines.slice(1).map(line => JSON.parse(line) as Record<string, unknown>)
   const sources = items.map(item => item.source as Record<string, unknown> | undefined)
   if (header.schemaVersion !== 1
     || header.sourceKind !== 'claude-sdk-message'
-    || header.sourceRecordCount !== 2
+    || header.sourceRecordCount !== 3
     || header.projectionVersion !== 1
     || !hasPresentationTextRound(items, SMOKE_USER_TEXT, SMOKE_ASSISTANT_TEXT)
-    || !items.every(item => item.kind === 'message')
+    || !hasPresentationCompletedRound(items)
     || sources.some(source => source?.sessionId !== sessionId)
     || sources.some(source => source?.runtime !== 'claude-sdk')) {
     throw new Error('Presentation sidecar content is invalid')
@@ -444,6 +473,7 @@ class CdpClient {
 interface AgentHistoryUiSnapshot {
   readonly userVisible: boolean
   readonly assistantVisible: boolean
+  readonly durationVisible: boolean
   readonly presentationGroupIds: string[]
   readonly presentationKinds: string[]
   readonly presentationGroupTexts: string[]
@@ -457,6 +487,7 @@ async function readAgentHistoryUiSnapshot(client: CdpClient): Promise<AgentHisto
     return {
       userVisible: bodyText.includes(${JSON.stringify(SMOKE_USER_TEXT)}),
       assistantVisible: bodyText.includes(${JSON.stringify(SMOKE_ASSISTANT_TEXT)}),
+      durationVisible: bodyText.includes(${JSON.stringify(SMOKE_DURATION_TEXT)}),
       presentationGroupIds: groups
         .map((node) => node.getAttribute('data-presentation-group-id') || '')
         .filter(Boolean)
@@ -480,7 +511,7 @@ function matchesAgentHistoryUiMode(
   snapshot: AgentHistoryUiSnapshot,
   enabled: boolean,
 ): boolean {
-  if (!snapshot.userVisible || !snapshot.assistantVisible) return false
+  if (!snapshot.userVisible || !snapshot.assistantVisible || !snapshot.durationVisible) return false
   if (!enabled) {
     return snapshot.presentationGroupIds.length === 0
       && snapshot.presentationKinds.length === 0
