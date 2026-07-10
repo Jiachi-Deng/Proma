@@ -3,6 +3,7 @@ import {
   canRollbackHostApp,
   canUpdateHostApp,
   getHostAppResourcePackLabel,
+  getHostAppRuntimePackLabel,
   getHostAppUpdateActionLabel,
   getHostAppVersionLabel,
   HOST_APP_IFRAME_REFERRER_POLICY,
@@ -177,6 +178,21 @@ describe('Host App update affordance', () => {
         source: 'downloadable',
       },
     }))).toBeNull()
+  })
+
+  test('given managed runtime changes state when rendering metadata then label explains it', () => {
+    const app = createHostAppState({
+      id: 'open-design',
+      status: 'missing',
+      installation: {
+        state: 'not-installed', source: 'downloadable',
+        runtimeDependencyStatuses: [{ id: 'node', required: true, available: false, runtimePackId: 'node24' }],
+      },
+    })
+    expect(getHostAppRuntimePackLabel(app)).toBe('Runtime 缺失')
+    expect(getHostAppRuntimePackLabel(app, true)).toBe('Runtime 下载中')
+    expect(getHostAppRuntimePackLabel({ ...app, installation: { ...app.installation!, action: 'repair' } })).toBe('Runtime 需要修复')
+    expect(getHostAppRuntimePackLabel({ ...app, installation: { ...app.installation!, runtimeDependencyStatuses: [{ id: 'node', required: true, available: true }] } })).toBe('Runtime 1/1')
   })
 })
 

@@ -562,6 +562,7 @@ function HostAppCard({
   const installLabel = getInstallLabel(app)
   const versionLabel = getHostAppVersionLabel(app)
   const resourcePackLabel = getHostAppResourcePackLabel(app)
+  const runtimePackLabel = getHostAppRuntimePackLabel(app, installProgress != null)
 
   return (
     <div
@@ -603,6 +604,11 @@ function HostAppCard({
           {resourcePackLabel && (
             <div className="mt-1 truncate text-[11px] text-foreground/38">
               {resourcePackLabel}
+            </div>
+          )}
+          {runtimePackLabel && (
+            <div className="mt-1 truncate text-[11px] text-foreground/38">
+              {runtimePackLabel}
             </div>
           )}
         </div>
@@ -1013,6 +1019,17 @@ export function getHostAppResourcePackLabel(app: HostAppState): string | null {
 
   const available = statuses.filter((item) => item.available).length
   return `资源包 ${available}/${statuses.length}`
+}
+
+export function getHostAppRuntimePackLabel(app: HostAppState, downloading = false): string | null {
+  const statuses = app.installation?.runtimeDependencyStatuses
+  if (!statuses || statuses.length === 0) return null
+  if (downloading) return 'Runtime 下载中'
+  if (statuses.some((item) => item.required && !item.available)) {
+    return app.installation?.action === 'repair' ? 'Runtime 需要修复' : 'Runtime 缺失'
+  }
+  const available = statuses.filter((item) => item.available).length
+  return `Runtime ${available}/${statuses.length}`
 }
 
 function formatHostAppVersion(version: string | undefined): string | null {
