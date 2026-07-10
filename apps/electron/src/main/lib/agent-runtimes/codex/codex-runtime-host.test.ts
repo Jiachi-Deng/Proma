@@ -71,6 +71,7 @@ describe('Codex runtime host composition', () => {
     })
     expect(snapshot).not.toHaveProperty('entrypointPath')
     expect(snapshot).not.toHaveProperty('transport')
+    expect(host.mcp.toJSON()).toEqual({ type: 'codex-runtime-mcp-service' })
 
     const firstDispose = host.dispose()
     expect(host.dispose()).toBe(firstDispose)
@@ -209,7 +210,7 @@ describe('Codex runtime host composition', () => {
     )
   })
 
-  test('disposes controller before coordinator without taking ownership of the service', async () => {
+  test('releases MCP leases before controller and coordinator without taking ownership of the service', async () => {
     const interactionService = createInteractionService()
     const { host } = createHost({}, {
       hostInteractionsEnabled: true,
@@ -218,9 +219,11 @@ describe('Codex runtime host composition', () => {
     const coordinator = requireHostInteractionCoordinator(host)
     const order: string[] = []
     let controllerDisposeCount = 0
+    let mcpDisposeCount = 0
     let coordinatorDisposeCount = 0
     let serviceDisposeCount = 0
     const originalControllerDispose = host.controller.dispose.bind(host.controller)
+    const originalMcpDispose = host.mcp.dispose.bind(host.mcp)
     const originalCoordinatorDispose = coordinator.dispose.bind(coordinator)
     const originalServiceDispose = interactionService.dispose.bind(interactionService)
 
@@ -228,6 +231,11 @@ describe('Codex runtime host composition', () => {
       controllerDisposeCount += 1
       order.push('controller')
       await originalControllerDispose()
+    }
+    host.mcp.dispose = () => {
+      mcpDisposeCount += 1
+      order.push('mcp')
+      originalMcpDispose()
     }
     coordinator.dispose = () => {
       coordinatorDisposeCount += 1
@@ -243,7 +251,8 @@ describe('Codex runtime host composition', () => {
     expect(host.dispose()).toBe(firstDispose)
     await firstDispose
 
-    expect(order).toEqual(['controller', 'coordinator'])
+    expect(order).toEqual(['mcp', 'controller', 'coordinator'])
+    expect(mcpDisposeCount).toBe(1)
     expect(controllerDisposeCount).toBe(1)
     expect(coordinatorDisposeCount).toBe(1)
     expect(serviceDisposeCount).toBe(0)

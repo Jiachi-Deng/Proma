@@ -28,6 +28,7 @@ import {
   type CodexRuntimeHostConfig,
 } from './runtime-config'
 import { CodexRuntimeSetupService } from './runtime-setup-service'
+import { CodexRuntimeMcpService } from './runtime-mcp-service'
 
 export interface CodexRuntimeHostOptions {
   clientInfo: Readonly<ClientInfo>
@@ -54,6 +55,7 @@ export interface CodexRuntimeHost {
   eventStore: RuntimeEventStore
   controller: CodexRuntimeController
   setup: CodexRuntimeSetupService
+  mcp: CodexRuntimeMcpService
   recoverSession(sessionId: string): Promise<CodexRuntimeRecoveryResult>
   dispose(): Promise<void>
 }
@@ -125,6 +127,10 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     profileStore,
     supervisor,
   })
+  const mcp = new CodexRuntimeMcpService({
+    profileStore,
+    supervisor,
+  })
   let disposePromise: Promise<void> | undefined
 
   return {
@@ -134,6 +140,7 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     eventStore,
     controller,
     setup,
+    mcp,
     recoverSession(sessionId) {
       return recovery.recoverSession(sessionId)
     },
@@ -144,12 +151,16 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
           await setup.dispose()
         } finally {
           try {
-            await controller.dispose()
+            mcp.dispose()
           } finally {
             try {
-              hostInteractionCoordinator?.dispose()
+              await controller.dispose()
             } finally {
-              compatibilityBridge.dispose()
+              try {
+                hostInteractionCoordinator?.dispose()
+              } finally {
+                compatibilityBridge.dispose()
+              }
             }
           }
         }
