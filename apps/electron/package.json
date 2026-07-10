@@ -46,6 +46,7 @@
     "smoke:codex-runtime": "bun run scripts/smoke-codex-runtime.ts",
     "smoke:codex-runtime:install": "bun run scripts/smoke-codex-runtime-install.ts",
     "smoke:codex-runtime:write": "bun run scripts/smoke-codex-runtime-write.ts",
+    "smoke:codex-runtime:mcp": "bun run scripts/smoke-codex-runtime-mcp.ts",
     "package:host-app:open-design": "bun run scripts/package-open-design-host-app.ts",
     "package:host-app:openscience": "bun run scripts/package-openscience-host-app.ts",
     "package:host-app:runtime-pack": "bun run scripts/package-host-app-runtime-pack.ts",

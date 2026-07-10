@@ -35,6 +35,8 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/runtime-config.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/runtime-event-translator.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/auth-coordinator.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/codex-mcp-config.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/codex-mcp-coordinator.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/redacting-log-sink.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/catalog.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/release-trust.test.ts',
@@ -69,6 +71,15 @@ const steps = [
       'apps/electron/scripts/package-codex-runtime.test.ts',
       'apps/electron/scripts/sign-codex-runtime.test.ts',
       'apps/electron/scripts/smoke-codex-runtime-write.test.ts',
+      'apps/electron/scripts/smoke-codex-runtime-mcp.test.ts',
+    ],
+  },
+  {
+    label: 'trusted Codex runtime IPC tests',
+    command: 'bun',
+    args: [
+      'test',
+      'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-ipc.test.ts',
     ],
   },
   {
