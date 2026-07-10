@@ -20,6 +20,7 @@ import type {
   CodexHostInteractionRunInput,
   CodexHostInteractionRunLifecycle,
 } from './codex-host-interaction-coordinator'
+import type { CodexMcpServersConfig } from './codex-mcp-config'
 import { CodexCompatProjector } from './codex-compat-projector'
 import {
   CODEX_RUNTIME_CAPABILITIES,
@@ -327,6 +328,138 @@ describe('CodexRuntimeController', () => {
     expect(result.runtimeBinding).toEqual(binding)
     expect(result.status).toBe('completed')
     expect(harness.persistedBindings).toEqual([])
+  })
+
+  test('injects the exact frozen MCP snapshot into thread/start', async () => {
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const mcpServers = createMcpServersSnapshot('start-secret')
+    const harness = createHarness({
+      ...workspaceWriteV2HarnessOptions(lifecycle),
+      resolveRunConfig: async () => ({
+        cwd: '/workspace/project',
+        model: 'gpt-5-codex',
+        mcpServers,
+      }),
+    })
+
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    harness.transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+
+    expect(harness.transport.requestParams('thread/start')).toEqual({
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      config: { mcp_servers: mcpServers },
+    })
+    expect((harness.transport.requestParams('thread/start') as {
+      config: { mcp_servers: CodexMcpServersConfig }
+    }).config.mcp_servers).toBe(mcpServers)
+  })
+
+  test('injects the exact frozen MCP snapshot into thread/resume', async () => {
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const mcpServers = createMcpServersSnapshot('resume-secret')
+    const binding = {
+      ...workspaceWriteV2Binding,
+      providerSessionId: 'thread-existing',
+    }
+    const harness = createHarness({
+      ...workspaceWriteV2HarnessOptions(lifecycle),
+      binding,
+      resolveRunConfig: async () => ({
+        cwd: '/workspace/project',
+        model: 'gpt-5-codex',
+        mcpServers,
+      }),
+    })
+
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    harness.transport.complete('completed', 'thread-existing')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+
+    expect(harness.transport.requestParams('thread/resume')).toEqual({
+      threadId: 'thread-existing',
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      config: { mcp_servers: mcpServers },
+    })
+    expect((harness.transport.requestParams('thread/resume') as {
+      config: { mcp_servers: CodexMcpServersConfig }
+    }).config.mcp_servers).toBe(mcpServers)
+  })
+
+  test('rejects MCP config for old capability sets before profile acquisition without leaking secrets', async () => {
+    const secret = 'mcp-old-v1-secret-value'
+    const operationTrace: string[] = []
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const mcpServers = createMcpServersSnapshot(secret)
+    const harness = createHarness({
+      ...workspaceWriteHarnessOptions(lifecycle),
+      operationTrace,
+      resolveRunConfig: async () => ({
+        cwd: '/workspace/project',
+        model: 'gpt-5-codex',
+        mcpServers,
+      }),
+    })
+
+    const result = await harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'Codex MCP configuration requires an MCP-capable binding',
+    })
+    expect(operationTrace).toEqual(['resolve-run-config'])
+    expect(harness.supervisor.profiles).toEqual([])
+    expect(harness.transport.requests).toEqual([])
+    expect(JSON.stringify({ result, events: harness.store.events })).not.toContain(secret)
+  })
+
+  test('rejects mutable MCP snapshots before profile acquisition', async () => {
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const mutableTopLevel = {
+      docs: Object.freeze({
+        url: 'https://mcp.example.test',
+        required: false,
+        default_tools_approval_mode: 'prompt' as const,
+      }),
+    } as CodexMcpServersConfig
+    const frozenTopLevelWithMutableEntry = Object.freeze({
+      docs: {
+        url: 'https://mcp.example.test',
+        required: false,
+        default_tools_approval_mode: 'prompt' as const,
+      },
+    }) as CodexMcpServersConfig
+
+    for (const [mcpServers, expectedError] of [
+      [mutableTopLevel, 'Codex MCP configuration must be a frozen object snapshot'],
+      [frozenTopLevelWithMutableEntry, 'Codex MCP server entries must be frozen object snapshots'],
+    ] as const) {
+      const harness = createHarness({
+        ...workspaceWriteV2HarnessOptions(lifecycle),
+        resolveRunConfig: async () => ({ cwd: '/workspace/project', mcpServers }),
+      })
+
+      const result = await harness.controller.run(input, () => undefined)
+      expect(result).toMatchObject({ status: 'failed', error: expectedError })
+      expect(harness.supervisor.profiles).toEqual([])
+      expect(harness.transport.requests).toEqual([])
+    }
   })
 
   test('fails instead of accepting a different resumed thread', async () => {
@@ -939,6 +1072,17 @@ interface HarnessOptions {
   hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   workspaceWriteEnabled?: boolean
   maxBufferedNotifications?: number
+}
+
+function createMcpServersSnapshot(secret: string): CodexMcpServersConfig {
+  const headers = Object.freeze({ Authorization: `Bearer ${secret}` })
+  const server = Object.freeze({
+    url: 'https://mcp.example.test',
+    http_headers: headers,
+    required: false as const,
+    default_tools_approval_mode: 'prompt' as const,
+  })
+  return Object.freeze({ docs: server })
 }
 
 function createHarness(options: HarnessOptions = {}) {

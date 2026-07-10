@@ -17,6 +17,7 @@ import type {
 import type {
   CodexHostInteractionRunLifecycle,
 } from './codex-host-interaction-coordinator'
+import type { CodexMcpServersConfig } from './codex-mcp-config'
 import type {
   CodexAppServerProfile,
   CodexAppServerProfileLease,
@@ -73,6 +74,7 @@ const CODEX_QUEUE_INPUT_FIELDS: ReadonlySet<string> = new Set([
 export interface CodexRuntimeRunConfig {
   cwd: string
   model?: string
+  mcpServers?: CodexMcpServersConfig
 }
 
 export type CodexRuntimeProfileResolver = Pick<CodexProfileStore, 'getRuntimeProfile'>
@@ -257,10 +259,13 @@ export class CodexRuntimeController implements AgentRuntimeController {
       await this.emitLifecycle(state, 'run.started', { status: 'started' })
       state.startedDelivered = true
 
-      const runConfig = this.requireRunConfig(await this.guarded(
-        state,
-        Promise.resolve().then(() => this.resolveRunConfig(input)),
-      ))
+      const runConfig = this.requireRunConfig(
+        await this.guarded(
+          state,
+          Promise.resolve().then(() => this.resolveRunConfig(input)),
+        ),
+        executionPolicy,
+      )
       const profile = this.requireRuntimeProfile(
         binding.profileId,
         await this.guarded(
@@ -504,6 +509,9 @@ export class CodexRuntimeController implements AgentRuntimeController {
     const approval = state.executionPolicy.approvalsReviewer === undefined
       ? {}
       : { approvalsReviewer: state.executionPolicy.approvalsReviewer }
+    const mcpConfig = runConfig.mcpServers === undefined
+      ? {}
+      : { config: { mcp_servers: runConfig.mcpServers } }
 
     if (state.binding.providerSessionId === undefined) {
       const params: ThreadStartParams = {
@@ -512,6 +520,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
         sandbox: state.executionPolicy.sandboxMode,
         ...approval,
         ...model,
+        ...mcpConfig,
       }
       const response = await this.guarded(
         state,
@@ -527,6 +536,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
       sandbox: state.executionPolicy.sandboxMode,
       ...approval,
       ...model,
+      ...mcpConfig,
     }
     const response = await this.guarded(
       state,
@@ -896,7 +906,10 @@ export class CodexRuntimeController implements AgentRuntimeController {
     }
   }
 
-  private requireRunConfig(value: CodexRuntimeRunConfig): CodexRuntimeRunConfig {
+  private requireRunConfig(
+    value: CodexRuntimeRunConfig,
+    executionPolicy: Readonly<CodexExecutionPolicy>,
+  ): CodexRuntimeRunConfig {
     if (
       !isRecord(value)
       || typeof value.cwd !== 'string'
@@ -915,6 +928,19 @@ export class CodexRuntimeController implements AgentRuntimeController {
       )
     ) {
       throw new Error('Codex runtime model must be a non-empty string when provided')
+    }
+    if (value.mcpServers !== undefined) {
+      if (!executionPolicy.capabilities.mcp) {
+        throw new Error('Codex MCP configuration requires an MCP-capable binding')
+      }
+      if (!isRecord(value.mcpServers) || !Object.isFrozen(value.mcpServers)) {
+        throw new Error('Codex MCP configuration must be a frozen object snapshot')
+      }
+      for (const server of Object.values(value.mcpServers)) {
+        if (!isRecord(server) || !Object.isFrozen(server)) {
+          throw new Error('Codex MCP server entries must be frozen object snapshots')
+        }
+      }
     }
     return value
   }
