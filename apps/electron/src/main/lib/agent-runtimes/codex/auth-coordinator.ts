@@ -327,7 +327,7 @@ export class CodexAuthCoordinator {
     )
     const status = parseCancelResponse(response)
 
-    if (!this.completedLogins.has(validLoginId)) {
+    if (status === 'canceled' && !this.completedLogins.has(validLoginId)) {
       this.recordCompletion(createCompletion(validLoginId, 'canceled'))
     }
     return status

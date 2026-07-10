@@ -247,6 +247,28 @@ describe('CodexAuthCoordinator', () => {
     })
   })
 
+  test('does not turn a not-found cancel response into a false canceled completion', async () => {
+    const { coordinator, transport } = createHarness()
+    transport.onRequest = () => ({ status: 'notFound' })
+    const wait = coordinator.waitForLogin('late-completion')
+    let settled = false
+    void wait.then(() => { settled = true })
+
+    expect(await coordinator.cancelLogin('late-completion')).toBe('notFound')
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    transport.emit('account/login/completed', {
+      loginId: 'late-completion',
+      success: true,
+      error: null,
+    })
+    expect(await wait).toEqual({
+      loginId: 'late-completion',
+      status: 'succeeded',
+    })
+  })
+
   test('maps account responses and updates without retaining identity data', async () => {
     const { coordinator, transport } = createHarness()
     const states: unknown[] = []
