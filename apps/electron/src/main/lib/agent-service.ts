@@ -10,9 +10,9 @@
  * 所有业务逻辑已委托给 AgentOrchestrator。
  */
 
-import { join, dirname } from 'node:path'
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
-import { BrowserWindow } from 'electron'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow } from 'electron'
 import type { WebContents } from 'electron'
 import {
   AGENT_IPC_CHANNELS,
@@ -33,19 +33,33 @@ import type {
   AgentMessage,
   AgentRuntimeBinding,
   AgentRuntimeController,
+  AgentRunResult,
 } from '@proma/shared'
 import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
 import { AgentEventBus } from './agent-event-bus'
 import { AgentOrchestrator, type SessionCallbacks } from './agent-orchestrator'
-import { getAgentSessionWorkspacePath, getWorkspaceFilesDir } from './config-paths'
 import {
+  getAgentSessionWorkspacePath,
+  getAgentWorkspacesDir,
+  getWorkspaceFilesDir,
+} from './config-paths'
+import {
+  appendSDKMessages,
+  attachAgentSessionProviderSessionId,
   bindAgentSessionRuntimeBinding,
+  getAgentSessionMessages,
   getAgentSessionMeta,
   resolveAgentSessionRuntimeBinding,
   updateAgentSessionMeta,
 } from './agent-session-manager'
+import { getAgentWorkspace } from './agent-workspace-manager'
 import { setAgentStopper, setHeadlessAgentRunner } from './agent-headless-runner-registry'
 import { ClaudeRuntimeController } from './agent-runtimes/claude/claude-runtime-controller'
+import {
+  CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+} from './agent-runtimes/codex/codex-runtime-controller'
+import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
+import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
 import { RuntimeRouter } from './agent-runtimes/runtime-router'
 
@@ -58,8 +72,25 @@ const runtimeFeaturePolicy = resolveAgentRuntimeFeaturePolicy()
 const claudeRuntimeController = new ClaudeRuntimeController(orchestrator, {
   bindingForSession: resolveRuntimeBindingForController,
 })
+const codexRuntimeHost = runtimeFeaturePolicy.codexRuntime
+  ? createCodexRuntimeHost({
+      clientInfo: {
+        name: 'proma',
+        title: 'Proma',
+        version: app.getVersion(),
+      },
+      bindingForSession: resolveCodexRuntimeBinding,
+      persistProviderSessionBinding: persistCodexProviderSessionBinding,
+      resolveRunConfig: resolveCodexRunConfig,
+      persistMessages: appendSDKMessages,
+      emit: (sessionId, payload) => eventBus.emit(sessionId, payload),
+    })
+  : null
 const runtimeRouter = new RuntimeRouter({
-  controllers: [claudeRuntimeController],
+  controllers: [
+    claudeRuntimeController,
+    ...(codexRuntimeHost ? [codexRuntimeHost.controller] : []),
+  ],
   resolveBinding: (sessionId) => getAgentSessionMeta(sessionId)?.runtimeBinding,
   bindBinding: bindAgentSessionRuntimeBinding,
   createDefaultBinding: resolveDefaultRuntimeBinding,
@@ -80,6 +111,85 @@ function resolveRuntimeBindingForController(sessionId: string): AgentRuntimeBind
   return resolveDefaultRuntimeBinding(sessionId)
 }
 
+function resolveCodexRuntimeBinding(sessionId: string): AgentRuntimeBinding {
+  const meta = getAgentSessionMeta(sessionId)
+  if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
+
+  const binding = resolveAgentSessionRuntimeBinding(meta)
+  if (binding.kind !== 'codex-app-server') {
+    throw new Error(`Agent 会话未绑定 Codex Runtime: ${sessionId}`)
+  }
+  return binding
+}
+
+function persistCodexProviderSessionBinding(
+  sessionId: string,
+  binding: AgentRuntimeBinding,
+): AgentRuntimeBinding {
+  if (binding.kind !== 'codex-app-server' || !binding.providerSessionId) {
+    throw new Error(`Codex provider session binding 无效: ${sessionId}`)
+  }
+  return attachAgentSessionProviderSessionId(sessionId, binding.providerSessionId)
+}
+
+function resolveCodexRunConfig(input: AgentSendInput): { cwd: string; model?: string } {
+  const session = getAgentSessionMeta(input.sessionId)
+  if (!session) throw new Error(`Agent 会话不存在: ${input.sessionId}`)
+  const workspaceId = session.workspaceId
+  if (!workspaceId) throw new Error(`Agent 会话未绑定工作区: ${input.sessionId}`)
+  if (input.workspaceId !== undefined && input.workspaceId !== workspaceId) {
+    throw new Error(`Codex Runtime 不接受与会话不一致的 workspaceId: ${input.sessionId}`)
+  }
+
+  const workspace = getAgentWorkspace(workspaceId)
+  if (!workspace) throw new Error(`Agent 工作区不存在: ${workspaceId}`)
+
+  const workspacesRoot = resolve(getAgentWorkspacesDir())
+  const workspaceRoot = resolve(workspacesRoot, workspace.slug)
+  assertStrictDescendant(workspacesRoot, workspaceRoot, 'Codex workspace')
+
+  const expectedSessionRoot = resolve(workspaceRoot, session.id)
+  assertStrictDescendant(workspaceRoot, expectedSessionRoot, 'Codex session workspace')
+
+  const createdSessionRoot = resolve(
+    getAgentSessionWorkspacePath(workspace.slug, session.id),
+  )
+  if (createdSessionRoot !== expectedSessionRoot) {
+    throw new Error('Codex session workspace path resolution changed unexpectedly')
+  }
+
+  const canonicalWorkspacesRoot = realpathSync(workspacesRoot)
+  const canonicalWorkspaceRoot = realpathSync(workspaceRoot)
+  const canonicalSessionRoot = realpathSync(createdSessionRoot)
+  assertStrictDescendant(
+    canonicalWorkspacesRoot,
+    canonicalWorkspaceRoot,
+    'Codex canonical workspace',
+  )
+  assertStrictDescendant(
+    canonicalWorkspaceRoot,
+    canonicalSessionRoot,
+    'Codex canonical session workspace',
+  )
+
+  return {
+    cwd: canonicalSessionRoot,
+    ...(input.modelId ? { model: input.modelId } : {}),
+  }
+}
+
+function assertStrictDescendant(root: string, candidate: string, label: string): void {
+  const pathFromRoot = relative(root, candidate)
+  if (
+    pathFromRoot.length === 0
+    || pathFromRoot === '..'
+    || pathFromRoot.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)
+    || isAbsolute(pathFromRoot)
+  ) {
+    throw new Error(`${label} 必须位于受信任目录内`)
+  }
+}
+
 function assertLegacyClaudePathAllowed(sessionId: string): void {
   const binding = getAgentSessionMeta(sessionId)?.runtimeBinding
   if (!binding || binding.kind === 'claude-sdk') return
@@ -98,9 +208,59 @@ function requireClaudeController(
   throw new Error(`当前 Proma 版本尚未启用 ${binding.kind} Runtime controller`)
 }
 
+function requireCodexController(
+  controller: AgentRuntimeController,
+  binding: AgentRuntimeBinding,
+): NonNullable<typeof codexRuntimeHost>['controller'] {
+  if (
+    binding.kind === 'codex-app-server'
+    && codexRuntimeHost
+    && controller === codexRuntimeHost.controller
+  ) {
+    return codexRuntimeHost.controller
+  }
+  throw new Error(`当前 Proma 版本尚未启用 ${binding.kind} Runtime controller`)
+}
+
+async function runCodexWithCallbacks(
+  controller: NonNullable<typeof codexRuntimeHost>['controller'],
+  input: AgentSendInput,
+  callbacks: SessionCallbacks,
+): Promise<AgentRunResult> {
+  const startedAt = input.startedAt ?? Date.now()
+  let runStarted = false
+  try { updateAgentSessionMeta(input.sessionId, { stoppedByUser: false }) } catch { /* 会话可能已删除 */ }
+
+  const result = await controller.run(input, (event) => {
+    if (!runStarted && event.type === 'user.message') {
+      runStarted = true
+      callbacks.onRunStarted?.({ startedAt })
+    }
+  })
+
+  const stoppedByUser = result.status === 'stopped'
+  try { updateAgentSessionMeta(input.sessionId, { stoppedByUser }) } catch { /* 会话可能已删除 */ }
+  if (result.status === 'failed') {
+    callbacks.onError(result.error ?? 'Codex Runtime 执行失败')
+  }
+  callbacks.onComplete(getAgentSessionMessages(input.sessionId), {
+    stoppedByUser,
+    startedAt,
+    ...(result.status === 'completed' ? { resultSubtype: 'success' } : {}),
+    ...(result.status === 'failed'
+      ? {
+          resultSubtype: 'error_during_execution',
+          resultErrors: result.error ? [result.error] : undefined,
+        }
+      : {}),
+  })
+  return result
+}
+
 async function runAgentWithCallbacks(
   input: AgentSendInput,
   callbacks: SessionCallbacks,
+  requiredCapability?: 'headless',
 ): Promise<void> {
   if (!runtimeFeaturePolicy.agentRuntimeRouter) {
     assertLegacyClaudePathAllowed(input.sessionId)
@@ -108,9 +268,45 @@ async function runAgentWithCallbacks(
     return
   }
 
-  await runtimeRouter.runWithController(input, (controller, binding) => (
-    requireClaudeController(controller, binding).runWithCallbacks(input, callbacks)
-  ))
+  await runtimeRouter.runWithController(input, (controller, binding) => {
+    if (requiredCapability && !controller.capabilities(binding)[requiredCapability]) {
+      throw new Error(`${binding.kind} Runtime 不支持 ${requiredCapability}`)
+    }
+    if (binding.kind === 'claude-sdk') {
+      return requireClaudeController(controller, binding).runWithCallbacks(input, callbacks)
+    }
+    return runCodexWithCallbacks(requireCodexController(controller, binding), input, callbacks)
+  })
+}
+
+/** 内部 dogfood 入口；公开 UI 不得按模型名称隐式调用。 */
+export async function bindInternalCodexRuntimeSession(
+  sessionId: string,
+  profileId: string,
+): Promise<AgentRuntimeBinding> {
+  if (!codexRuntimeHost) throw new Error('Codex Runtime 内部开关未启用')
+  await codexRuntimeHost.profileStore.getRuntimeProfile(profileId)
+
+  const meta = getAgentSessionMeta(sessionId)
+  if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
+  if (meta.runtimeBinding !== undefined) {
+    const existing = resolveAgentSessionRuntimeBinding(meta)
+    if (existing.kind === 'codex-app-server' && existing.profileId === profileId) {
+      return existing
+    }
+    throw new Error(`Agent 会话 runtime binding 已锁定，不能更改: ${sessionId}`)
+  }
+
+  return bindAgentSessionRuntimeBinding(sessionId, {
+    schemaVersion: 1,
+    kind: 'codex-app-server',
+    profileId,
+    binaryVersion: CODEX_APP_SERVER_PROTOCOL.codexVersion,
+    protocolVersion: CODEX_APP_SERVER_PROTOCOL.protocolVersion,
+    adapterVersion: CODEX_APP_SERVER_PROTOCOL.adapterVersion,
+    capabilitySetVersion: CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+    boundAt: Date.now(),
+  })
 }
 
 function isRuntimeSessionActive(sessionId: string): boolean {
@@ -372,7 +568,7 @@ export async function runAgentHeadless(
           },
         })
       },
-    })
+    }, 'headless')
   } catch (err) {
     console.error('[Agent 服务] runAgentHeadless 未处理异常:', err)
     const errorMessage = err instanceof Error ? err.message : '未知错误'
@@ -448,9 +644,19 @@ export function stopAllAgents(): void {
     orchestrator.stopAll()
     return
   }
-  void runtimeRouter.dispose().catch((error) => {
-    console.error('[Agent 服务] Runtime dispose 失败', error)
+  // Claude 的退出清理必须同步启动；Codex setup 则先取消 OAuth，再关闭 app-server。
+  void claudeRuntimeController.dispose().catch((error) => {
+    console.error('[Agent 服务] Claude Runtime dispose 失败', error)
   })
+  void (async () => {
+    try {
+      await codexRuntimeHost?.setup.dispose()
+      await runtimeRouter.dispose()
+      await codexRuntimeHost?.dispose()
+    } catch (error) {
+      console.error('[Agent 服务] Runtime dispose 失败', error)
+    }
+  })()
 }
 
 /**
@@ -474,9 +680,12 @@ export async function updateAgentPermissionMode(sessionId: string, mode: PromaPe
     await orchestrator.updateSessionPermissionMode(sessionId, mode)
     return
   }
-  await runtimeRouter.withController(sessionId, (controller, binding) => (
-    requireClaudeController(controller, binding).updateSessionPermissionMode(sessionId, mode)
-  ))
+  await runtimeRouter.withController(sessionId, (controller, binding) => {
+    if (!controller.capabilities(binding).approvals) {
+      throw new Error(`${binding.kind} Runtime 不支持权限模式切换`)
+    }
+    return requireClaudeController(controller, binding).updateSessionPermissionMode(sessionId, mode)
+  })
 }
 
 // ===== 流式追加消息 =====
