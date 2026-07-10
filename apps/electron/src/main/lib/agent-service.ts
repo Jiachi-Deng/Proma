@@ -71,6 +71,7 @@ import {
 } from './agent-runtimes/codex/codex-runtime-controller'
 import { adaptWorkspaceMcpConfigToCodexMcpServers } from './agent-runtimes/codex/codex-mcp-config'
 import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
+import type { CodexRuntimeMcpThreadResumeContext } from './agent-runtimes/codex/runtime-mcp-service'
 import { needsProjectionRebuild } from './agent-runtimes/codex/codex-runtime-recovery'
 import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifacts'
 import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
@@ -439,6 +440,7 @@ export async function logoutCodexAccount(): Promise<CodexRuntimeSetupSnapshot> {
 function resolveCodexRuntimeMcpContext(sessionId: string): {
   readonly profileId: string
   readonly providerSessionId: string
+  readonly resumeContext: CodexRuntimeMcpThreadResumeContext
 } {
   const host = requireCodexRuntimeHost()
   const binding = resolveCodexRuntimeBinding(sessionId)
@@ -449,9 +451,21 @@ function resolveCodexRuntimeMcpContext(sessionId: string): {
   if (!binding.providerSessionId) {
     throw new Error(`Codex MCP 需要已创建的 provider session: ${sessionId}`)
   }
+  const runConfig = resolveCodexRunConfig({
+    sessionId,
+    channelId: 'codex-runtime-mcp',
+    userMessage: '',
+  })
+  if (!runConfig.mcpServers) {
+    throw new Error(`Codex MCP 会话缺少 v2 配置快照: ${sessionId}`)
+  }
   return {
     profileId: binding.profileId,
     providerSessionId: binding.providerSessionId,
+    resumeContext: Object.freeze({
+      cwd: runConfig.cwd,
+      mcpServers: runConfig.mcpServers,
+    }),
   }
 }
 
@@ -486,6 +500,7 @@ export async function getCodexRuntimeMcpStatus(
   const statuses = await host.mcp.listStatus(
     context.profileId,
     context.providerSessionId,
+    context.resumeContext,
   )
   return Object.freeze(statuses.map(status => Object.freeze({
     name: status.name,
@@ -509,6 +524,7 @@ export async function startCodexRuntimeMcpOAuth(
   const started = await host.mcp.startOAuth(
     context.profileId,
     context.providerSessionId,
+    context.resumeContext,
     serverName,
   )
   const owner: CodexRuntimeMcpFlowOwner = {
