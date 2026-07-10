@@ -29,6 +29,7 @@ export {
   resolveActiveCodexRuntime,
   resolveCodexRuntimeRoot,
   resolveCodexRuntimeVersionPath,
+  resolveVerifiedActiveCodexRuntime,
   rollbackCodexRuntimeArtifact,
 } from './installer'
 export type {

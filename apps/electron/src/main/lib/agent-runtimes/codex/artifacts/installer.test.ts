@@ -22,6 +22,7 @@ import {
   installCodexRuntimeArtifact as installCodexRuntimeArtifactWithTrust,
   readCodexRuntimeInstallState,
   resolveCodexRuntimeVersionPath,
+  resolveVerifiedActiveCodexRuntime,
   rollbackCodexRuntimeArtifact,
   type InstallCodexRuntimeArtifactOptions,
   type InstallCodexRuntimeArtifactResult,
@@ -107,6 +108,26 @@ describe('Codex managed runtime installer', () => {
 
       expect(readFileSync(path.join(olderPath, 'keep.txt'), 'utf-8')).toBe('older side-by-side runtime')
       expect(existsSync(resolveCodexRuntimeVersionPath(runtimeRoot))).toBe(true)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given an installed entrypoint is modified When resolved for execution Then refuses to spawn it', async () => {
+    const root = makeTempRoot()
+    try {
+      const runtimeRoot = path.join(root, 'managed-codex')
+      const archivePath = createRuntimeArchive(root, 'trusted-release')
+      const result = await installCodexRuntimeArtifact({
+        artifact: createArtifact(archivePath),
+        trustedPublicKeys: TEST_TRUSTED_PUBLIC_KEYS,
+        rootDir: runtimeRoot,
+      })
+      writeFileSync(result.active.entrypointPath, '#!/bin/sh\necho tampered\n')
+
+      await expect(resolveVerifiedActiveCodexRuntime(runtimeRoot)).rejects.toMatchObject({
+        code: 'STATE_INVALID',
+      })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

@@ -299,6 +299,19 @@ export function resolveActiveCodexRuntime(rootDir?: string): CodexRuntimeInstall
   return readCodexRuntimeInstallState(rootDir).active
 }
 
+export async function resolveVerifiedActiveCodexRuntime(
+  rootDir?: string,
+  signal?: AbortSignal,
+): Promise<CodexRuntimeInstallationRecord> {
+  const active = resolveActiveCodexRuntime(rootDir)
+  if (!active) {
+    throw new CodexRuntimeArtifactError('STATE_INVALID', 'No active Codex runtime is installed')
+  }
+  assertRecordDirectoryExists(active, 'active')
+  await assertEntrypointIntegrity(active, signal, 'STATE_INVALID', 'Active')
+  return active
+}
+
 export function hasCodexRuntimeRollback(rootDir?: string): boolean {
   return readCodexRuntimeInstallState(rootDir).lastKnownGood != null
 }
@@ -620,10 +633,12 @@ async function pruneUnreferencedRollbackBackups(
 async function assertEntrypointIntegrity(
   record: CodexRuntimeInstallationRecord,
   signal?: AbortSignal,
+  errorCode: 'ROLLBACK_UNAVAILABLE' | 'STATE_INVALID' = 'ROLLBACK_UNAVAILABLE',
+  label = 'Last-known-good',
 ): Promise<void> {
   assertRuntimeInstallNotAborted(signal)
   if (!existsSync(record.entrypointPath) || !lstatSync(record.entrypointPath).isFile()) {
-    throw new CodexRuntimeArtifactError('ROLLBACK_UNAVAILABLE', 'Last-known-good Codex entrypoint is missing')
+    throw new CodexRuntimeArtifactError(errorCode, `${label} Codex entrypoint is missing`)
   }
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(record.entrypointPath)) {
@@ -631,7 +646,7 @@ async function assertEntrypointIntegrity(
     hash.update(chunk as Buffer)
   }
   if (hash.digest('hex') !== record.entrypointSha256) {
-    throw new CodexRuntimeArtifactError('ROLLBACK_UNAVAILABLE', 'Last-known-good Codex entrypoint was modified')
+    throw new CodexRuntimeArtifactError(errorCode, `${label} Codex entrypoint was modified`)
   }
 }
 
