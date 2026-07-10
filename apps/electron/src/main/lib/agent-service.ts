@@ -12,7 +12,7 @@
 
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import type { WebContents } from 'electron'
 import {
   AGENT_IPC_CHANNELS,
@@ -59,6 +59,7 @@ import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
 } from './agent-runtimes/codex/codex-runtime-controller'
 import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
+import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifacts'
 import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
 import { RuntimeRouter } from './agent-runtimes/runtime-router'
@@ -86,6 +87,7 @@ const codexRuntimeHost = runtimeFeaturePolicy.codexRuntime
       emit: (sessionId, payload) => eventBus.emit(sessionId, payload),
     })
   : null
+let codexRuntimeInstallAbortController: AbortController | undefined
 const runtimeRouter = new RuntimeRouter({
   controllers: [
     claudeRuntimeController,
@@ -279,13 +281,111 @@ async function runAgentWithCallbacks(
   })
 }
 
+function requireCodexRuntimeHost(): NonNullable<typeof codexRuntimeHost> {
+  if (!codexRuntimeHost) throw new Error('Codex Runtime 内部开关未启用')
+  return codexRuntimeHost
+}
+
+function publicCodexRuntimeSetupSnapshot(
+  snapshot: Awaited<ReturnType<NonNullable<typeof codexRuntimeHost>['setup']['snapshot']>>,
+) {
+  return {
+    enabled: true as const,
+    installed: snapshot.installed,
+    ...(snapshot.runtimeVersion ? { runtimeVersion: snapshot.runtimeVersion } : {}),
+    ...(snapshot.protocolVersion ? { protocolVersion: snapshot.protocolVersion } : {}),
+    rollbackAvailable: snapshot.rollbackAvailable,
+    profileId: snapshot.profileId,
+    loginStatus: snapshot.loginStatus,
+    installAvailable: snapshot.installAvailable,
+  }
+}
+
+/** 返回 renderer-safe 的隐藏 Runtime setup 状态，不暴露路径、transport 或凭据。 */
+export async function getCodexRuntimeSetupSnapshot() {
+  if (!codexRuntimeHost) {
+    return {
+      enabled: false as const,
+      installed: false,
+      rollbackAvailable: false,
+      loginStatus: 'unknown' as const,
+      installAvailable: false,
+    }
+  }
+  return publicCodexRuntimeSetupSnapshot(await codexRuntimeHost.setup.snapshot())
+}
+
+export async function installCodexRuntime(
+  onProgress?: (progress: CodexRuntimeInstallProgress) => void,
+) {
+  const host = requireCodexRuntimeHost()
+  if (codexRuntimeInstallAbortController) {
+    throw new Error('Codex Runtime 正在下载安装')
+  }
+
+  const abortController = new AbortController()
+  codexRuntimeInstallAbortController = abortController
+  try {
+    const snapshot = await host.setup.install({
+      signal: abortController.signal,
+      onProgress,
+    })
+    return publicCodexRuntimeSetupSnapshot(snapshot)
+  } finally {
+    if (codexRuntimeInstallAbortController === abortController) {
+      codexRuntimeInstallAbortController = undefined
+    }
+  }
+}
+
+export function cancelCodexRuntimeInstall(): void {
+  codexRuntimeInstallAbortController?.abort()
+}
+
+export async function startCodexChatgptLogin() {
+  const host = requireCodexRuntimeHost()
+  const started = await host.setup.startChatgptLogin()
+  try {
+    await shell.openExternal(started.authUrl)
+  } catch (error) {
+    await host.setup.cancelLogin(started.loginId).catch(() => undefined)
+    throw error
+  }
+  return { loginId: started.loginId, profileId: started.profileId }
+}
+
+export async function waitForCodexChatgptLogin(loginId: string) {
+  const completion = await requireCodexRuntimeHost().setup.waitForLogin(loginId)
+  return { loginId: completion.loginId, status: completion.status }
+}
+
+export function cancelCodexChatgptLogin(loginId: string): Promise<void> {
+  return requireCodexRuntimeHost().setup.cancelLogin(loginId)
+}
+
+export async function refreshCodexAccount() {
+  const host = requireCodexRuntimeHost()
+  await host.setup.readAccount()
+  return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
+}
+
+export async function logoutCodexAccount() {
+  const host = requireCodexRuntimeHost()
+  await host.setup.logout()
+  return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
+}
+
 /** 内部 dogfood 入口；公开 UI 不得按模型名称隐式调用。 */
 export async function bindInternalCodexRuntimeSession(
   sessionId: string,
   profileId: string,
 ): Promise<AgentRuntimeBinding> {
-  if (!codexRuntimeHost) throw new Error('Codex Runtime 内部开关未启用')
-  await codexRuntimeHost.profileStore.getRuntimeProfile(profileId)
+  const host = requireCodexRuntimeHost()
+  const setup = await host.setup.snapshot()
+  if (!setup.installed) throw new Error('Codex Runtime 尚未安装')
+  if (setup.loginStatus !== 'signed-in') throw new Error('Codex Runtime 尚未登录 ChatGPT')
+  if (setup.profileId !== profileId) throw new Error('Codex Runtime profile 与当前 setup 不一致')
+  await host.profileStore.getRuntimeProfile(profileId)
 
   const meta = getAgentSessionMeta(sessionId)
   if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
@@ -644,6 +744,7 @@ export function stopAllAgents(): void {
     orchestrator.stopAll()
     return
   }
+  cancelCodexRuntimeInstall()
   // Claude 的退出清理必须同步启动；Codex setup 则先取消 OAuth，再关闭 app-server。
   void claudeRuntimeController.dispose().catch((error) => {
     console.error('[Agent 服务] Claude Runtime dispose 失败', error)
