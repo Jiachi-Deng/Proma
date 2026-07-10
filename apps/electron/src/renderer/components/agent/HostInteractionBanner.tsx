@@ -152,6 +152,45 @@ export function createHostUserInputDrafts(
   )
 }
 
+export function toggleHostUserInputOption(
+  question: AgentHostUserInputQuestion,
+  draft: HostUserInputQuestionDraft,
+  label: string,
+): HostUserInputQuestionDraft {
+  if (question.options === null
+    || !question.options.some((option) => option.label === label)) {
+    return draft
+  }
+
+  const selected = draft.selected.includes(label)
+  if (!question.multiple) {
+    return {
+      ...draft,
+      selected: selected ? [] : [label],
+      other: selected ? draft.other : '',
+    }
+  }
+
+  return {
+    ...draft,
+    selected: selected
+      ? draft.selected.filter((selectedLabel) => selectedLabel !== label)
+      : [...draft.selected, label],
+  }
+}
+
+export function updateHostUserInputOther(
+  question: AgentHostUserInputQuestion,
+  draft: HostUserInputQuestionDraft,
+  other: string,
+): HostUserInputQuestionDraft {
+  return {
+    ...draft,
+    other,
+    selected: !question.multiple && other.length > 0 ? [] : draft.selected,
+  }
+}
+
 function isValidAnswerText(value: string): boolean {
   return value.length <= MAX_ANSWER_LENGTH
     && value.trim().length > 0
@@ -171,6 +210,7 @@ export function validateHostUserInputForm(
     if (!draft) return { valid: false }
 
     if (question.options === null) {
+      if (draft.text.length === 0 && !question.required) continue
       if (!isValidAnswerText(draft.text)) return { valid: false }
       answers[question.id] = [draft.text]
       continue
@@ -188,14 +228,20 @@ export function validateHostUserInputForm(
       questionAnswers.push(selected)
     }
 
+    if (!question.multiple && questionAnswers.length > 1) return { valid: false }
+
     if (draft.other.length > 0) {
       if (!question.allowsOther || !isValidAnswerText(draft.other)) {
         return { valid: false }
       }
+      if (!question.multiple && questionAnswers.length > 0) return { valid: false }
       if (!seenAnswers.has(draft.other)) questionAnswers.push(draft.other)
     }
 
-    if (questionAnswers.length === 0) return { valid: false }
+    if (questionAnswers.length === 0) {
+      if (question.required) return { valid: false }
+      continue
+    }
     answers[question.id] = questionAnswers
   }
 
@@ -600,20 +646,18 @@ function UserInputQuestionField({
   const inputId = `${fieldPrefix}-question-${index}`
 
   const toggleOption = (label: string): void => {
-    onChange((current) => ({
-      ...current,
-      selected: current.selected.includes(label)
-        ? current.selected.filter((selected) => selected !== label)
-        : [...current.selected, label],
-    }))
+    onChange((current) => toggleHostUserInputOption(question, current, label))
   }
 
   return (
     <fieldset className="min-w-0 border-t border-border/50 py-2.5 first:border-t-0">
       <legend className="sr-only">{question.header}</legend>
       <div className="mb-2 min-w-0">
-        <div className="text-[11px] font-medium text-muted-foreground break-words [overflow-wrap:anywhere]">
-          {question.header}
+        <div className="flex min-w-0 items-baseline gap-1.5 text-[11px] text-muted-foreground">
+          <span className="min-w-0 font-medium break-words [overflow-wrap:anywhere]">
+            {question.header}
+          </span>
+          {!question.required && <span className="shrink-0 font-normal">可选</span>}
         </div>
         <label
           htmlFor={question.options === null ? inputId : undefined}
@@ -687,10 +731,9 @@ function UserInputQuestionField({
                 placeholder="其他"
                 value={draft.other}
                 disabled={disabled}
-                onChange={(event) => onChange((current) => ({
-                  ...current,
-                  other: event.target.value,
-                }))}
+                onChange={(event) => onChange((current) => (
+                  updateHostUserInputOther(question, current, event.target.value)
+                ))}
               />
             </div>
           )}

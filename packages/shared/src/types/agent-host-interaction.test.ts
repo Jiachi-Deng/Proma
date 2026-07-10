@@ -70,6 +70,8 @@ const userInputRequest = request({
       id: 'detail-level',
       header: 'Detail',
       question: 'How much detail should be included?',
+      required: true,
+      multiple: true,
       allowsOther: false,
       isSecret: false,
       options: [
@@ -81,8 +83,39 @@ const userInputRequest = request({
       id: 'access-token',
       header: 'Token',
       question: 'Provide the temporary token',
+      required: true,
+      multiple: false,
       allowsOther: true,
       isSecret: true,
+      options: null,
+    },
+  ],
+})
+
+const optionalSingleInputRequest = request({
+  kind: 'user_input',
+  questions: [
+    {
+      id: 'format',
+      header: 'Format',
+      question: 'Choose an output format',
+      required: false,
+      multiple: false,
+      allowsOther: true,
+      isSecret: false,
+      options: [
+        { label: 'Markdown', description: 'A Markdown document' },
+        { label: 'HTML', description: 'An HTML document' },
+      ],
+    },
+    {
+      id: 'notes',
+      header: 'Notes',
+      question: 'Add any optional notes',
+      required: false,
+      multiple: false,
+      allowsOther: true,
+      isSecret: false,
       options: null,
     },
   ],
@@ -509,6 +542,38 @@ describe('Agent Host interaction request contract', () => {
     })).toBeNull()
   })
 
+  test('requires exact boolean choice semantics and rejects multiple free text', () => {
+    const firstQuestion = userInputRequest.interaction.questions[0]!
+
+    for (const field of ['required', 'multiple'] as const) {
+      const malformed = { ...firstQuestion } as Record<string, unknown>
+      delete malformed[field]
+      expect(parseAgentHostInteractionRequest({
+        ...userInputRequest,
+        interaction: { kind: 'user_input', questions: [malformed] },
+      })).toBeNull()
+
+      expect(parseAgentHostInteractionRequest({
+        ...userInputRequest,
+        interaction: {
+          kind: 'user_input',
+          questions: [{ ...firstQuestion, [field]: { valueOf: () => true } }],
+        },
+      })).toBeNull()
+    }
+
+    expect(parseAgentHostInteractionRequest({
+      ...userInputRequest,
+      interaction: {
+        kind: 'user_input',
+        questions: [{
+          ...userInputRequest.interaction.questions[1],
+          multiple: true,
+        }],
+      },
+    })).toBeNull()
+  })
+
   test('fails closed instead of throwing on hostile unknown objects', () => {
     const hostile = new Proxy({}, {
       ownKeys() {
@@ -563,6 +628,55 @@ describe('Agent Host interaction response contract', () => {
 
     expect(parseAgentHostInteractionResponse(submitResponse, userInputRequest)).toBe(submitResponse)
     expect(parseAgentHostInteractionResponse(cancelResponse, userInputRequest)).toBe(cancelResponse)
+  })
+
+  test('omits unanswered optional questions and still validates supplied answers', () => {
+    const emptyResponse = {
+      type: 'user_input' as const,
+      action: 'submit' as const,
+      ...responseIdentity,
+      answers: {},
+    }
+    const suppliedResponse = {
+      ...emptyResponse,
+      answers: { format: ['Markdown'] },
+    }
+
+    expect(isAgentHostInteractionResponse(emptyResponse)).toBe(true)
+    expect(parseAgentHostInteractionResponse(emptyResponse, optionalSingleInputRequest))
+      .toBe(emptyResponse)
+    expect(parseAgentHostInteractionResponse(suppliedResponse, optionalSingleInputRequest))
+      .toBe(suppliedResponse)
+    expect(parseAgentHostInteractionResponse(emptyResponse, userInputRequest)).toBeNull()
+  })
+
+  test('enforces single and multiple option cardinality from the pending request', () => {
+    const singleResponse = {
+      type: 'user_input' as const,
+      action: 'submit' as const,
+      ...responseIdentity,
+      answers: { format: ['Markdown'] },
+    }
+    const multipleResponse = {
+      ...singleResponse,
+      answers: { format: ['Markdown', 'HTML'] },
+    }
+
+    expect(parseAgentHostInteractionResponse(singleResponse, optionalSingleInputRequest))
+      .toBe(singleResponse)
+    expect(parseAgentHostInteractionResponse(multipleResponse, optionalSingleInputRequest))
+      .toBeNull()
+
+    const requiredMultipleRequest = request({
+      kind: 'user_input',
+      questions: [{
+        ...optionalSingleInputRequest.interaction.questions[0]!,
+        required: true,
+        multiple: true,
+      }],
+    })
+    expect(parseAgentHostInteractionResponse(multipleResponse, requiredMultipleRequest))
+      .toBe(multipleResponse)
   })
 
   test('requires all four correlation identifiers to match the pending request', () => {

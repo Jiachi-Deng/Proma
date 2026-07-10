@@ -15,6 +15,8 @@ import {
   claimHostInteractionResponse,
   createHostUserInputDrafts,
   summarizeHostUnifiedDiff,
+  toggleHostUserInputOption,
+  updateHostUserInputOther,
   validateHostUserInputForm,
   type HostUserInputDrafts,
 } from './HostInteractionBanner'
@@ -87,6 +89,8 @@ const userInputRequest = hostRequest({
       id: 'detail-level',
       header: 'Detail',
       question: 'How much detail should be included?',
+      required: true,
+      multiple: true,
       allowsOther: true,
       isSecret: false,
       options: [
@@ -98,8 +102,39 @@ const userInputRequest = hostRequest({
       id: 'access-token',
       header: 'Token',
       question: 'Provide the temporary token',
+      required: true,
+      multiple: false,
       allowsOther: true,
       isSecret: true,
+      options: null,
+    },
+  ],
+})
+
+const optionalSingleInputRequest = hostRequest({
+  kind: 'user_input',
+  questions: [
+    {
+      id: 'format',
+      header: 'Format',
+      question: 'Choose an output format',
+      required: false,
+      multiple: false,
+      allowsOther: true,
+      isSecret: false,
+      options: [
+        { label: 'Markdown', description: 'A Markdown document' },
+        { label: 'HTML', description: 'An HTML document' },
+      ],
+    },
+    {
+      id: 'notes',
+      header: 'Notes',
+      question: 'Add any optional notes',
+      required: false,
+      multiple: false,
+      allowsOther: true,
+      isSecret: false,
       options: null,
     },
   ],
@@ -174,6 +209,15 @@ describe('HostInteractionBanner rendering', () => {
     expect(html).not.toContain('data-secret')
     expect(html).not.toContain('data-answer')
     expect(html).not.toContain('isSecret')
+  })
+
+  test('marks only optional questions with lightweight text', () => {
+    const optionalHtml = renderBanner(optionalSingleInputRequest)
+    const requiredHtml = renderBanner(userInputRequest)
+
+    expect(optionalHtml).toContain('可选')
+    expect(optionalHtml).toContain('flex min-w-0 items-baseline gap-1.5')
+    expect(requiredHtml).not.toContain('可选')
   })
 })
 
@@ -270,6 +314,57 @@ describe('HostInteractionBanner response builders', () => {
     expect(buildHostUserInputSubmitResponse(commandRequest, {})).toBeNull()
     expect(buildHostUserInputCancelResponse(commandRequest)).toBeNull()
   })
+
+  test('omits unanswered optional questions and rejects invalid supplied optional text', () => {
+    const initialDrafts = createHostUserInputDrafts(optionalSingleInputRequest)
+
+    expect(validateHostUserInputForm(optionalSingleInputRequest, initialDrafts)).toEqual({
+      valid: true,
+      answers: {},
+    })
+    expect(buildHostUserInputSubmitResponse(optionalSingleInputRequest, initialDrafts))
+      .toMatchObject({ answers: {} })
+    expect(validateHostUserInputForm(optionalSingleInputRequest, {
+      format: { selected: [], text: '', other: '   ' },
+      notes: { selected: [], text: '', other: '' },
+    })).toEqual({ valid: false })
+  })
+
+  test('replaces single selections while multiple selections continue to toggle', () => {
+    const singleQuestion = optionalSingleInputRequest.interaction.questions[0]!
+    const emptyDraft = { selected: [], text: '', other: '' }
+    const markdownDraft = toggleHostUserInputOption(singleQuestion, emptyDraft, 'Markdown')
+    const htmlDraft = toggleHostUserInputOption(singleQuestion, markdownDraft, 'HTML')
+
+    expect(markdownDraft.selected).toEqual(['Markdown'])
+    expect(htmlDraft.selected).toEqual(['HTML'])
+    expect(toggleHostUserInputOption(singleQuestion, htmlDraft, 'HTML').selected).toEqual([])
+    expect(toggleHostUserInputOption(singleQuestion, htmlDraft, 'Unknown')).toBe(htmlDraft)
+
+    const multipleQuestion = userInputRequest.interaction.questions[0]!
+    const conciseDraft = toggleHostUserInputOption(multipleQuestion, emptyDraft, 'Concise')
+    const detailedDraft = toggleHostUserInputOption(multipleQuestion, conciseDraft, 'Detailed')
+    expect(detailedDraft.selected).toEqual(['Concise', 'Detailed'])
+    expect(toggleHostUserInputOption(multipleQuestion, detailedDraft, 'Concise').selected)
+      .toEqual(['Detailed'])
+  })
+
+  test('keeps single-select custom answers mutually exclusive with listed options', () => {
+    const question = optionalSingleInputRequest.interaction.questions[0]!
+    const selectedDraft = { selected: ['Markdown'], text: '', other: '' }
+    const customDraft = updateHostUserInputOther(question, selectedDraft, 'Plain text')
+
+    expect(customDraft).toEqual({ selected: [], text: '', other: 'Plain text' })
+    expect(toggleHostUserInputOption(question, customDraft, 'HTML')).toEqual({
+      selected: ['HTML'],
+      text: '',
+      other: '',
+    })
+    expect(validateHostUserInputForm(optionalSingleInputRequest, {
+      format: { selected: ['Markdown'], text: '', other: 'Plain text' },
+      notes: { selected: [], text: '', other: '' },
+    })).toEqual({ valid: false })
+  })
 })
 
 describe('HostInteractionBanner response locking and bounds', () => {
@@ -346,6 +441,8 @@ describe('HostInteractionBanner response locking and bounds', () => {
         id: 'long-option',
         header: 'Choice',
         question: 'Select one',
+        required: true,
+        multiple: false,
         allowsOther: false,
         isSecret: false,
         options: [{ label: 'L'.repeat(500), description: 'D'.repeat(1_000) }],

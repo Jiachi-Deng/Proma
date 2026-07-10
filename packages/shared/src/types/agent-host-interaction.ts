@@ -95,6 +95,8 @@ export interface AgentHostUserInputQuestion {
   readonly id: string
   readonly header: string
   readonly question: string
+  readonly required: boolean
+  readonly multiple: boolean
   readonly allowsOther: boolean
   readonly isSecret: boolean
   readonly options: readonly AgentHostUserInputOption[] | null
@@ -330,6 +332,8 @@ function isUserInputQuestion(value: unknown): value is AgentHostUserInputQuestio
       'id',
       'header',
       'question',
+      'required',
+      'multiple',
       'allowsOther',
       'isSecret',
       'options',
@@ -340,12 +344,14 @@ function isUserInputQuestion(value: unknown): value is AgentHostUserInputQuestio
   if (!isQuestionId(value.id)
     || !isDisplayText(value.header, MAX_HEADER_LENGTH)
     || !isDisplayText(value.question, MAX_QUESTION_LENGTH)
+    || typeof value.required !== 'boolean'
+    || typeof value.multiple !== 'boolean'
     || typeof value.allowsOther !== 'boolean'
     || typeof value.isSecret !== 'boolean') {
     return false
   }
 
-  if (value.options === null) return true
+  if (value.options === null) return value.multiple === false
   if (value.isSecret || !isDenseArray(value.options, MAX_OPTIONS, false)) return false
 
   const labels = new Set<string>()
@@ -508,8 +514,7 @@ function isAnswerMap(value: unknown): value is Readonly<Record<string, readonly 
   if (!isPlainRecord(value)) return false
 
   const questionIds = Reflect.ownKeys(value)
-  if (questionIds.length === 0
-    || questionIds.length > MAX_QUESTIONS
+  if (questionIds.length > MAX_QUESTIONS
     || questionIds.some((key) => typeof key !== 'string' || !isQuestionId(key))) {
     return false
   }
@@ -595,10 +600,15 @@ function answersMatchQuestions(
   questions: readonly AgentHostUserInputQuestion[],
 ): boolean {
   const answerIds = Object.keys(answers)
-  if (answerIds.length !== questions.length) return false
+  const questionsById = new Map(questions.map((question) => [question.id, question]))
+
+  if (answerIds.some((answerId) => !questionsById.has(answerId))) return false
 
   for (const question of questions) {
-    if (!Object.prototype.hasOwnProperty.call(answers, question.id)) return false
+    if (!Object.prototype.hasOwnProperty.call(answers, question.id)) {
+      if (question.required) return false
+      continue
+    }
 
     const questionAnswers = answers[question.id]
     if (!questionAnswers) return false
@@ -607,6 +617,8 @@ function answersMatchQuestions(
       if (questionAnswers.length !== 1) return false
       continue
     }
+
+    if (!question.multiple && questionAnswers.length !== 1) return false
 
     const optionLabels = new Set(question.options.map((option) => option.label))
     if (!question.allowsOther
