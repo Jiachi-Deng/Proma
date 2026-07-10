@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import {
   CODEX_APP_SERVER_ARGS,
   CODEX_APP_SERVER_IDLE_TIMEOUT_MS,
   CodexAppServerSupervisor,
+  codexHomesReferToSameDirectory,
   type CodexAppServerClock,
   type CodexAppServerProcess,
   type CodexAppServerProcessExit,
@@ -91,6 +95,16 @@ describe('CodexAppServerSupervisor', () => {
 
     first.release()
     second.release()
+  })
+
+  test('treats macOS lexical and canonical temp paths as the same CODEX_HOME', () => {
+    const lexicalPath = mkdtempSync(path.join(tmpdir(), 'proma-codex-home-alias-'))
+    try {
+      expect(codexHomesReferToSameDirectory(lexicalPath, realpathSync(lexicalPath))).toBe(true)
+      expect(codexHomesReferToSameDirectory(lexicalPath, `${lexicalPath}-other`)).toBe(false)
+    } finally {
+      rmSync(lexicalPath, { recursive: true, force: true })
+    }
   })
 
   test('keeps one isolated process per profile and rejects CODEX_HOME reuse', async () => {

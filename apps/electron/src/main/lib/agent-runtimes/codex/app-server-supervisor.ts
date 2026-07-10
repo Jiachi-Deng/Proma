@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { realpathSync } from 'node:fs'
 import type { Readable, Writable } from 'node:stream'
 import type { AppServerTransport } from './app-server-transport'
 import type { ClientInfo } from './protocol/0.139.0/ClientInfo'
@@ -466,7 +467,7 @@ export class CodexAppServerSupervisor {
         requestAttestation: false,
       },
     })
-    if (path.normalize(response.codexHome) !== generation.profile.codexHome) {
+    if (!codexHomesReferToSameDirectory(response.codexHome, generation.profile.codexHome)) {
       throw new Error(`Codex app-server initialized with an unexpected CODEX_HOME`)
     }
 
@@ -857,6 +858,15 @@ export class CodexAppServerSupervisor {
       'disposed',
       'Codex app-server supervisor has been disposed',
     )
+  }
+}
+
+export function codexHomesReferToSameDirectory(left: string, right: string): boolean {
+  if (path.normalize(left) === path.normalize(right)) return true
+  try {
+    return realpathSync(left) === realpathSync(right)
+  } catch {
+    return false
   }
 }
 
