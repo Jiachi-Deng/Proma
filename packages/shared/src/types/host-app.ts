@@ -192,6 +192,23 @@ export interface HostAppModuleCatalogEntry {
 export interface HostAppModuleCatalog {
   schemaVersion: 'host-app-module-catalog-v0'
   packages: HostAppModuleCatalogEntry[]
+  runtimePacks?: HostAppRuntimePackCatalogEntry[]
+}
+
+export interface HostAppRuntimePackArtifact {
+  downloadUrl: string
+  fallbackUrl?: string
+  archiveType: 'zip'
+  sha256: string
+  sizeBytes: number
+}
+
+export interface HostAppRuntimePackCatalogEntry {
+  id: string
+  version: string
+  resourceDirectoryName: string
+  manifestFileName: string
+  artifacts: Record<string, HostAppRuntimePackArtifact>
 }
 
 export interface HostAppManifestMetadata {
@@ -229,6 +246,19 @@ export interface HostAppInstallationInfo {
   updateAvailable?: boolean
   rollbackAvailable?: boolean
   resourceDependencyStatuses?: HostAppResourceDependencyInfo[]
+  runtimeDependencyStatuses?: HostAppRuntimeDependencyInfo[]
+}
+
+export interface HostAppRuntimeDependencyInfo {
+  id: string
+  name?: string
+  required: boolean
+  requestedVersion?: string
+  available: boolean
+  runtimePackId?: string
+  installedVersion?: string
+  runtimeRoot?: string
+  reason?: string
 }
 
 export interface HostAppResourceDependencyInfo {

@@ -9,7 +9,7 @@ import AdmZip from 'adm-zip'
 import type { HostAppManifest, HostAppModuleCatalog } from '@proma/shared'
 import { HostAppRuntimeManager } from './runtime-manager'
 import { listHostApps } from './registry'
-import { loadHostAppModuleCatalog, refreshHostAppModuleCatalog } from './catalog'
+import { loadHostAppModuleCatalog, parseHostAppModuleCatalog, refreshHostAppModuleCatalog } from './catalog'
 
 let tempDir: string | null = null
 
@@ -20,6 +20,45 @@ afterEach(() => {
 })
 
 describe('host app module catalog', () => {
+  test('Given catalog v0 runtime packs When parsing Then it preserves strict platform artifacts', () => {
+    const catalog = parseHostAppModuleCatalog({
+      schemaVersion: 'host-app-module-catalog-v0',
+      packages: [],
+      runtimePacks: [{
+        id: 'bun',
+        version: '1.3.5',
+        resourceDirectoryName: 'bun',
+        manifestFileName: 'RUNTIME_PACK_MANIFEST.json',
+        artifacts: {
+          'darwin-arm64': {
+            downloadUrl: 'https://example.com/bun.zip',
+            fallbackUrl: 'https://mirror.example.com/bun.zip',
+            archiveType: 'zip',
+            sha256: 'a'.repeat(64),
+            sizeBytes: 1024,
+          },
+        },
+      }],
+    })
+    expect(catalog.runtimePacks?.[0]?.artifacts['darwin-arm64']).toMatchObject({
+      archiveType: 'zip', sha256: 'a'.repeat(64), sizeBytes: 1024,
+    })
+  })
+
+  test('Given malformed runtime pack metadata When parsing Then it rejects missing integrity and unknown fields', () => {
+    expect(() => parseHostAppModuleCatalog({
+      schemaVersion: 'host-app-module-catalog-v0', packages: [],
+      runtimePacks: [{ id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json', artifacts: {
+        'darwin-arm64': { downloadUrl: 'https://example.com/bun.zip', archiveType: 'zip', sha256: 'bad', sizeBytes: 1 },
+      } }],
+    })).toThrow('SHA-256')
+    expect(() => parseHostAppModuleCatalog({
+      schemaVersion: 'host-app-module-catalog-v0', packages: [],
+      runtimePacks: [{ id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json', unexpected: true, artifacts: {
+        'darwin-arm64': { downloadUrl: 'https://example.com/bun.zip', archiveType: 'zip', sha256: 'a'.repeat(64), sizeBytes: 1 },
+      } }],
+    })).toThrow('未知字段')
+  })
   test('Given catalog JSON file When load catalog Then parses package metadata', () => {
     const root = makeTempRoot()
     const catalogPath = path.join(root, 'host-app-catalog.json')

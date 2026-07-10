@@ -11,6 +11,7 @@ import type {
   HostAppManifest,
   HostAppModuleCatalog,
   HostAppResourceDependencyInfo,
+  HostAppRuntimeDependencyInfo,
   HostAppRuntimeInfo,
   HostAppState,
 } from '@proma/shared'
@@ -36,6 +37,16 @@ import { resolveInstalledPackageLaunchManifest } from './package-metadata'
 import { isHostAppCatalogVersionNewer } from './version-policy'
 import { installResourcePackDependency, readResourcePackInstalledRecord } from './resource-pack-installer'
 import { resolveResourcePackDependencies } from './resource-packs'
+import {
+  installRuntimePack,
+  readRuntimePackInstalledRecord,
+  repairRuntimePackFromLastKnownGood,
+} from './runtime-pack-installer'
+import {
+  findRuntimePackDefinitionForDependency,
+  resolveRuntimePackDependencies,
+  selectRuntimePackCatalogArtifact,
+} from './runtime-packs'
 
 interface ManagedHostApp {
   state: HostAppState
@@ -358,15 +369,6 @@ export class HostAppRuntimeManager {
       }
       return { ok: false, app: this.applyInstallError(id, current, error), error }
     }
-    const runtimeDependencyError = this.runtimeDependencyErrors[id]
-    if (runtimeDependencyError) {
-      return {
-        ok: false,
-        app: this.applyInstallError(id, current, runtimeDependencyError),
-        error: runtimeDependencyError,
-      }
-    }
-
     const manifest = current.manifest
     if (!manifest) return this.errorResult(id, 'HOST_APP_MANIFEST_MISSING', `模块缺少 manifest: ${id}`)
 
@@ -383,6 +385,18 @@ export class HostAppRuntimeManager {
     const abortController = new AbortController()
     try {
       this.installControllers.set(id, abortController)
+      const runtimeDependencyError = await this.installRequiredRuntimePackDependencies(
+        manifest,
+        options.onProgress,
+        abortController.signal,
+      )
+      if (runtimeDependencyError) {
+        return {
+          ok: false,
+          app: this.applyInstallError(id, current, runtimeDependencyError),
+          error: runtimeDependencyError,
+        }
+      }
       const resourceDependencyError = await this.installRequiredResourcePackDependencies(
         manifest,
         options.onProgress,
@@ -655,6 +669,7 @@ export class HostAppRuntimeManager {
     const installedRecord = readHostAppInstalledPackageRecord(this.hostStateDir, app.id)
     const rollbackAvailable = hasHostAppRollbackBackup(this.hostStateDir, app.id)
     const resourceDependencyStatuses = this.resourceDependencyStatusesFor(app.manifest)
+    const runtimeDependencyStatuses = this.runtimeDependencyStatusesFor(app.manifest)
     const catalogVersion = app.installation.catalogVersion
     const catalogChannel = app.installation.catalogChannel
     const installedVersion = installedRecord?.version
@@ -673,8 +688,37 @@ export class HostAppRuntimeManager {
         }),
         rollbackAvailable,
         resourceDependencyStatuses,
+        runtimeDependencyStatuses,
       },
     }
+  }
+
+  private runtimeDependencyStatusesFor(
+    manifest: HostAppManifest | undefined,
+  ): HostAppRuntimeDependencyInfo[] | undefined {
+    const dependencies = manifest?.installation?.runtimeDependencies
+    if (!dependencies || dependencies.length === 0) return undefined
+    const resolution = resolveRuntimePackDependencies(dependencies, {
+      resourcesDirs: this.resourcePackResourcesDirs,
+    })
+    const platformArch = `${process.platform}-${process.arch}`
+    return resolution.dependencies.map((item) => {
+      const definition = findRuntimePackDefinitionForDependency(item.dependency)
+      const record = definition
+        ? readRuntimePackInstalledRecord(this.hostStateDir, definition.id, platformArch)
+        : null
+      return {
+        id: item.dependency.id,
+        name: item.dependency.name ?? item.pack?.name,
+        required: item.required,
+        requestedVersion: item.dependency.version,
+        available: item.available,
+        runtimePackId: definition?.id,
+        installedVersion: record?.version ?? item.pack?.version,
+        runtimeRoot: record?.runtimeRoot,
+        reason: item.reason ?? item.pack?.reason,
+      }
+    })
   }
 
   private resourceDependencyStatusesFor(
@@ -803,6 +847,88 @@ export class HostAppRuntimeManager {
     return null
   }
 
+  private async installRequiredRuntimePackDependencies(
+    manifest: HostAppManifest,
+    onProgress?: (payload: HostAppInstallProgressPayload) => void,
+    signal?: AbortSignal,
+  ): Promise<HostAppErrorInfo | null> {
+    const dependencies = manifest.installation?.runtimeDependencies ?? []
+    if (dependencies.length === 0) return this.runtimeDependencyErrors[manifest.id] ?? null
+    const resolutionOptions = { resourcesDirs: this.resourcePackResourcesDirs }
+    const before = resolveRuntimePackDependencies(dependencies, resolutionOptions)
+    if (before.missingRequired.length === 0) {
+      this.clearRuntimeDependencyError(manifest.id)
+      return null
+    }
+
+    const handledPackIds = new Set<string>()
+    for (const item of before.missingRequired) {
+      const definition = findRuntimePackDefinitionForDependency(item.dependency)
+      if (!definition) return runtimeDependencyErrorFor(manifest, before.missingRequired)
+      if (handledPackIds.has(definition.id)) continue
+      handledPackIds.add(definition.id)
+      const platformArch = `${process.platform}-${process.arch}`
+      const repairedRoot = repairRuntimePackFromLastKnownGood(
+        this.hostStateDir,
+        definition.id,
+        platformArch,
+      )
+      if (repairedRoot) {
+        const repaired = resolveRuntimePackDependencies([item.dependency], resolutionOptions)
+        if (repaired.missingRequired.length === 0) continue
+      }
+      const selection = selectRuntimePackCatalogArtifact(this.registryOptions.moduleCatalog, definition.id)
+      if (!selection) {
+        return runtimeDependencyErrorFor(manifest, before.missingRequired)
+      }
+      onProgress?.({
+        id: manifest.id,
+        stage: 'downloading',
+        message: `下载 runtime ${selection.pack.id}`,
+      })
+      try {
+        await installRuntimePack({
+          hostStateDir: this.hostStateDir,
+          pack: selection.pack,
+          artifact: selection.artifact,
+          platformArch: selection.platformArch,
+          signal,
+          onDownloadProgress: (downloaded, total) => onProgress?.({
+            id: manifest.id,
+            stage: 'downloading',
+            downloaded,
+            total,
+            message: `下载 runtime ${selection.pack.id}`,
+          }),
+        })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        return toHostAppError(
+          'HOST_APP_RUNTIME_PACK_INSTALL_FAILED',
+          `runtime pack 安装失败: ${selection.pack.id}`,
+          error,
+        )
+      }
+      onProgress?.({ id: manifest.id, stage: 'installing', message: `安装 runtime ${selection.pack.id}` })
+    }
+
+    const after = resolveRuntimePackDependencies(dependencies, resolutionOptions)
+    if (after.missingRequired.length > 0) {
+      const error = runtimeDependencyErrorFor(manifest, after.missingRequired)
+      this.runtimeDependencyErrors = { ...this.runtimeDependencyErrors, [manifest.id]: error }
+      return error
+    }
+    this.runtimePathPrefixes = {
+      ...this.runtimePathPrefixes,
+      [manifest.id]: uniqueStrings([
+        ...(this.runtimePathPrefixes[manifest.id] ?? []),
+        ...after.pathPrefixes,
+      ]),
+    }
+    this.clearRuntimeDependencyError(manifest.id)
+    return null
+  }
+
   private resourcePackInstallDir(): string {
     return this.resourcePackResourcesDirs[0] ?? path.join(this.hostStateDir, 'resources')
   }
@@ -812,6 +938,13 @@ export class HostAppRuntimeManager {
     const next = { ...this.resourceDependencyErrors }
     delete next[id]
     this.resourceDependencyErrors = next
+  }
+
+  private clearRuntimeDependencyError(id: HostAppId): void {
+    if (!this.runtimeDependencyErrors[id]) return
+    const next = { ...this.runtimeDependencyErrors }
+    delete next[id]
+    this.runtimeDependencyErrors = next
   }
 
   private createAdapterContext(manifest: HostAppManifest, projectDir?: string): HostAppAdapterContext {
@@ -1149,6 +1282,7 @@ export class HostAppRuntimeManager {
 }
 
 type MissingResourceDependencies = ReturnType<typeof resolveResourcePackDependencies>['missingRequired']
+type MissingRuntimeDependencies = ReturnType<typeof resolveRuntimePackDependencies>['missingRequired']
 
 function normalizeResourcePackResourcesDirs(resourcesDirs: string[] | undefined, hostStateDir: string): string[] {
   const candidates = resourcesDirs?.length ? resourcesDirs : [path.join(hostStateDir, 'resources')]
@@ -1167,6 +1301,25 @@ function resourceDependencyErrorFor(
     message: `${manifest.name} 缺少必需 resource pack`,
     details: missingRequired.map(formatMissingResourceDependency).join('\n'),
   }
+}
+
+function runtimeDependencyErrorFor(
+  manifest: HostAppManifest,
+  missingRequired: MissingRuntimeDependencies,
+): HostAppErrorInfo {
+  return {
+    code: 'HOST_APP_RUNTIME_PACK_MISSING',
+    message: `${manifest.name} 缺少必需 runtime pack`,
+    details: missingRequired.map((item) => {
+      const name = item.dependency.name ?? item.dependency.id
+      const version = item.dependency.version ? ` ${item.dependency.version}` : ''
+      return `${name}${version}: ${item.reason ?? item.pack?.reason ?? 'runtime pack unavailable'}`
+    }).join('\n'),
+  }
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return [...new Set(values)]
 }
 
 function formatMissingResourceDependency(item: MissingResourceDependencies[number]): string {

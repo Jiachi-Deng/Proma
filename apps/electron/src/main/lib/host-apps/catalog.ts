@@ -14,6 +14,8 @@ import type {
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
   HostAppReleaseChannel,
+  HostAppRuntimePackArtifact,
+  HostAppRuntimePackCatalogEntry,
 } from '@proma/shared'
 
 const HOST_APP_IDS = new Set<HostAppId>(['proma', 'open-design', 'openscience'])
@@ -26,6 +28,7 @@ export interface HostAppModuleCatalogLoadOptions {
   expectedSha256?: string
   signaturePath?: string
   publicKeyPath?: string
+  publicKeyPem?: string
 }
 
 export interface HostAppModuleCatalogRefreshOptions extends HostAppModuleCatalogLoadOptions {
@@ -47,6 +50,7 @@ export function loadHostAppModuleCatalog(
     assertCatalogSha256(content, options.expectedSha256)
     assertCatalogSignature(content, {
       publicKeyPath: options.publicKeyPath,
+      publicKeyPem: options.publicKeyPem,
       signaturePath: options.signaturePath,
     })
     return parseHostAppModuleCatalog(JSON.parse(content))
@@ -65,6 +69,7 @@ export async function refreshHostAppModuleCatalog(
     const signatureContent = await fetchCatalogSignatureContent(options)
     assertCatalogSignature(content, {
       publicKeyPath: options.publicKeyPath,
+      publicKeyPem: options.publicKeyPem,
       signatureContent,
     })
     const catalog = parseHostAppModuleCatalog(JSON.parse(content))
@@ -80,6 +85,7 @@ export async function refreshHostAppModuleCatalog(
           expectedSha256: options.expectedSha256,
           signaturePath: options.signatureCachePath,
           publicKeyPath: options.publicKeyPath,
+          publicKeyPem: options.publicKeyPem,
         })
       : null
   }
@@ -88,7 +94,7 @@ export async function refreshHostAppModuleCatalog(
 async function fetchCatalogSignatureContent(
   options: HostAppModuleCatalogRefreshOptions,
 ): Promise<string | null> {
-  if (!options.publicKeyPath) return null
+  if (!options.publicKeyPath && !options.publicKeyPem) return null
   if (!options.signatureUrl) throw new Error('模块 catalog signatureUrl 缺失')
   return fetchCatalogContent(options.signatureUrl, options.timeoutMs)
 }
@@ -151,7 +157,83 @@ export function parseHostAppModuleCatalog(value: unknown): HostAppModuleCatalog 
   return {
     schemaVersion: 'host-app-module-catalog-v0',
     packages: value.packages.map(parseCatalogEntry),
+    runtimePacks: optionalRuntimePacks(value.runtimePacks),
   }
+}
+
+function optionalRuntimePacks(value: unknown): HostAppRuntimePackCatalogEntry[] | undefined {
+  if (value == null) return undefined
+  if (!Array.isArray(value)) throw new Error('模块 catalog runtimePacks 必须是数组')
+  const packs = value.map((item, index) => parseRuntimePack(item, `runtimePacks[${index}]`))
+  if (new Set(packs.map((item) => item.id)).size !== packs.length) {
+    throw new Error('模块 catalog runtimePacks id 不得重复')
+  }
+  return packs
+}
+
+function parseRuntimePack(value: unknown, field: string): HostAppRuntimePackCatalogEntry {
+  if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
+  assertOnlyKeys(value, ['id', 'version', 'resourceDirectoryName', 'manifestFileName', 'artifacts'], field)
+  const id = requiredSafeIdentifier(value.id, `${field}.id`)
+  const version = requiredNonEmptyString(value.version, `${field}.version`)
+  const resourceDirectoryName = requiredSafeIdentifier(value.resourceDirectoryName, `${field}.resourceDirectoryName`)
+  const manifestFileName = requiredSafeFileName(value.manifestFileName, `${field}.manifestFileName`)
+  if (!isRecord(value.artifacts) || Object.keys(value.artifacts).length === 0) {
+    throw new Error(`模块 catalog ${field}.artifacts 必须是非空对象`)
+  }
+  const artifacts: Record<string, HostAppRuntimePackArtifact> = {}
+  for (const [platformArch, artifact] of Object.entries(value.artifacts)) {
+    if (!/^[a-z0-9]+-[a-z0-9_]+$/.test(platformArch)) {
+      throw new Error(`模块 catalog ${field}.artifacts platformArch 无效: ${platformArch}`)
+    }
+    artifacts[platformArch] = parseRuntimePackArtifact(artifact, `${field}.artifacts.${platformArch}`)
+  }
+  return { id, version, resourceDirectoryName, manifestFileName, artifacts }
+}
+
+function parseRuntimePackArtifact(value: unknown, field: string): HostAppRuntimePackArtifact {
+  if (!isRecord(value)) throw new Error(`模块 catalog ${field} 必须是对象`)
+  assertOnlyKeys(value, ['downloadUrl', 'fallbackUrl', 'archiveType', 'sha256', 'sizeBytes'], field)
+  const downloadUrl = requiredNonEmptyString(value.downloadUrl, `${field}.downloadUrl`)
+  const archiveType = optionalArchiveType(value.archiveType)
+  if (!archiveType) throw new Error(`模块 catalog ${field}.archiveType 必须是 zip`)
+  const sha256 = requiredNonEmptyString(value.sha256, `${field}.sha256`)
+  if (!/^(?:sha256:)?[a-fA-F0-9]{64}$/.test(sha256)) {
+    throw new Error(`模块 catalog ${field}.sha256 必须是 SHA-256`)
+  }
+  const sizeBytes = optionalPositiveNumber(value.sizeBytes, `${field}.sizeBytes`)
+  if (sizeBytes == null || !Number.isInteger(sizeBytes)) {
+    throw new Error(`模块 catalog ${field}.sizeBytes 必须是正整数`)
+  }
+  return {
+    downloadUrl,
+    fallbackUrl: optionalString(value.fallbackUrl, `${field}.fallbackUrl`),
+    archiveType,
+    sha256,
+    sizeBytes,
+  }
+}
+
+function requiredSafeIdentifier(value: unknown, field: string): string {
+  const result = requiredNonEmptyString(value, field)
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(result)) {
+    throw new Error(`模块 catalog ${field} 必须是安全标识符`)
+  }
+  return result
+}
+
+function requiredSafeFileName(value: unknown, field: string): string {
+  const result = requiredNonEmptyString(value, field)
+  if (result === '.' || result === '..' || result.includes('/') || result.includes('\\')) {
+    throw new Error(`模块 catalog ${field} 必须是安全文件名`)
+  }
+  return result
+}
+
+function assertOnlyKeys(value: Record<string, unknown>, keys: readonly string[], field: string): void {
+  const allowed = new Set(keys)
+  const unknown = Object.keys(value).find((key) => !allowed.has(key))
+  if (unknown) throw new Error(`模块 catalog ${field}.${unknown} 是未知字段`)
 }
 
 function parseCatalogEntry(value: unknown): HostAppModuleCatalogEntry {
@@ -336,14 +418,15 @@ function assertCatalogSignature(
   content: string,
   options: {
     publicKeyPath?: string
+    publicKeyPem?: string
     signaturePath?: string
     signatureContent?: string | null
   },
 ): void {
-  if (!options.publicKeyPath) return
+  if (!options.publicKeyPath && !options.publicKeyPem) return
 
   const signatureContent = options.signatureContent ?? readSignatureFile(options.signaturePath)
-  const publicKey = createPublicKey(fs.readFileSync(options.publicKeyPath, 'utf-8'))
+  const publicKey = createPublicKey(options.publicKeyPem ?? fs.readFileSync(options.publicKeyPath!, 'utf-8'))
   const signature = Buffer.from(signatureContent.trim(), 'base64')
   if (signature.length === 0) throw new Error('模块 catalog signature 为空')
 

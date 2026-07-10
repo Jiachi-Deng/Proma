@@ -3,7 +3,11 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { HostAppPackageDependency } from '@proma/shared'
-import { RUNTIME_VERSION_PROBE_TIMEOUT_MS, resolveRuntimePackDependencies } from './runtime-packs'
+import {
+  RUNTIME_VERSION_PROBE_TIMEOUT_MS,
+  resolveRuntimePackDependencies,
+  selectRuntimePackCatalogArtifact,
+} from './runtime-packs'
 
 let tempDir: string | null = null
 
@@ -14,6 +18,21 @@ afterEach(() => {
 })
 
 describe('host app runtime pack resolver contract', () => {
+  test('Given runtime artifacts for multiple platforms When selecting Then it uses the exact platformArch', () => {
+    const artifact = {
+      downloadUrl: 'https://example.com/bun.zip', archiveType: 'zip' as const,
+      sha256: 'a'.repeat(64), sizeBytes: 42,
+    }
+    const selection = selectRuntimePackCatalogArtifact({
+      schemaVersion: 'host-app-module-catalog-v0', packages: [],
+      runtimePacks: [{ id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json', artifacts: { 'darwin-arm64': artifact } }],
+    }, 'bun', { platform: 'darwin', arch: 'arm64' })
+    expect(selection).toEqual({ pack: expect.any(Object), artifact, platformArch: 'darwin-arm64' })
+    expect(selectRuntimePackCatalogArtifact({
+      schemaVersion: 'host-app-module-catalog-v0', packages: [],
+      runtimePacks: [{ id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json', artifacts: { 'darwin-arm64': artifact } }],
+    }, 'bun', { platform: 'linux', arch: 'x64' })).toBeNull()
+  })
   test('Given runtime version probing When configuring runtime discovery Then it allows a bounded first-run window', () => {
     expect(RUNTIME_VERSION_PROBE_TIMEOUT_MS).toBe(15_000)
   })

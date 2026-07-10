@@ -1,7 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { HostAppPackageDependency } from '@proma/shared'
+import type {
+  HostAppModuleCatalog,
+  HostAppPackageDependency,
+  HostAppRuntimePackArtifact,
+  HostAppRuntimePackCatalogEntry,
+} from '@proma/shared'
 
 export const RUNTIME_VERSION_PROBE_TIMEOUT_MS = 15_000
 
@@ -48,6 +53,12 @@ export interface RuntimePackDependencyResolution {
   missingRequired: RuntimePackDependencyStatus[]
 }
 
+export interface RuntimePackCatalogSelection {
+  pack: HostAppRuntimePackCatalogEntry
+  artifact: HostAppRuntimePackArtifact
+  platformArch: string
+}
+
 export const DEFAULT_HOST_APP_RUNTIME_PACKS: readonly RuntimePackDefinition[] = [
   {
     id: 'node24',
@@ -71,6 +82,25 @@ export const DEFAULT_HOST_APP_RUNTIME_PACKS: readonly RuntimePackDefinition[] = 
     minVersion: '1.3.5',
   },
 ] as const
+
+export function selectRuntimePackCatalogArtifact(
+  catalog: HostAppModuleCatalog | null | undefined,
+  runtimePackId: string,
+  options: Pick<RuntimePackResolutionOptions, 'platform' | 'arch'> = {},
+): RuntimePackCatalogSelection | null {
+  const pack = catalog?.runtimePacks?.find((item) => item.id === runtimePackId)
+  if (!pack) return null
+  const platformArch = `${options.platform ?? process.platform}-${options.arch ?? process.arch}`
+  const artifact = pack.artifacts[platformArch]
+  return artifact ? { pack, artifact, platformArch } : null
+}
+
+export function findRuntimePackDefinitionForDependency(
+  dependency: HostAppPackageDependency,
+  definitions: readonly RuntimePackDefinition[] = DEFAULT_HOST_APP_RUNTIME_PACKS,
+): RuntimePackDefinition | undefined {
+  return definitions.find((item) => item.dependencyIds.includes(dependency.id) || item.id === dependency.id)
+}
 
 export function resolveBundledRuntimePackPathPrefixes(
   runtimePackId: string,
@@ -223,9 +253,7 @@ function findRuntimePackForDependency(
   definitions: readonly RuntimePackDefinition[],
   statuses: Map<string, RuntimePackStatus>,
 ): RuntimePackStatus | undefined {
-  const definition = definitions.find((item) => (
-    item.dependencyIds.includes(dependency.id) || item.id === dependency.id
-  ))
+  const definition = findRuntimePackDefinitionForDependency(dependency, definitions)
   if (!definition) return undefined
   return statuses.get(definition.id)
 }

@@ -462,6 +462,60 @@ describe('HostAppRuntimeManager lifecycle', () => {
     expect(install.error?.details).toContain('Bun >=2.0.0')
   })
 
+  test('Given catalog runtime metadata When installing a module Then it installs runtime first and reports dependency status', async () => {
+    const root = makeTempRoot()
+    const hostStateDir = path.join(root, '.state')
+    const resourcesDir = path.join(hostStateDir, 'resources')
+    const moduleArchive = createZipArchive(root, { 'openscience/package.json': '{"name":"openscience"}' })
+    const runtimeArchive = createExecutableZipArchive(root, 'bin/bun', '#!/bin/sh\necho 1.3.5\n')
+    const platformArch = `${process.platform}-${process.arch}`
+    const manifest = createLongRunningNativeManifest()
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+      resourcePackResourcesDirs: [resourcesDir],
+      manifests: [{
+        ...manifest,
+        installation: {
+          source: 'downloadable',
+          downloadUrl: pathToFileURL(moduleArchive).toString(),
+          archiveType: 'zip',
+          expectedRootMarkers: ['package.json'],
+          runtimeDependencies: [{ id: 'bun', name: 'Bun', version: '>=1.3.5', required: true }],
+        },
+      }],
+      moduleCatalog: {
+        schemaVersion: 'host-app-module-catalog-v0',
+        packages: [],
+        runtimePacks: [{
+          id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json', artifacts: {
+            [platformArch]: {
+              downloadUrl: pathToFileURL(runtimeArchive).toString(),
+              archiveType: 'zip',
+              sha256: sha256File(runtimeArchive),
+              sizeBytes: readFileSync(runtimeArchive).byteLength,
+            },
+          },
+        }],
+      },
+      runtimeDependencyErrors: {
+        openscience: { code: 'HOST_APP_RUNTIME_PACK_MISSING', message: 'missing Bun' },
+      },
+    })
+
+    expect(manager.get('openscience')?.installation?.runtimeDependencyStatuses?.[0]).toMatchObject({
+      id: 'bun', required: true, available: false, runtimePackId: 'bun',
+    })
+    const result = await manager.install('openscience')
+    expect(result.ok).toBe(true)
+    expect(result.app?.installation?.runtimeDependencyStatuses?.[0]).toMatchObject({
+      id: 'bun', available: true, runtimePackId: 'bun', installedVersion: '1.3.5',
+      runtimeRoot: path.join(resourcesDir, 'runtimes', 'bun', platformArch),
+    })
+    expect(existsSync(path.join(root, 'vendor', 'openscience', 'package.json'))).toBe(true)
+  })
+
   test('Given a required external resource pack is unavailable When starting Then it fails before spawning', async () => {
     const root = makeTempRoot()
     const workspaceRoot = path.join(root, 'vendor', 'openscience')
@@ -1020,6 +1074,27 @@ function createZipArchive(root: string, entries: Record<string, string>): string
     zip.addFile(entryName, Buffer.from(content, 'utf-8'))
   }
   const archivePath = path.join(root, `archive-${createHash('sha1').update(JSON.stringify(entries)).digest('hex')}.zip`)
+  zip.writeZip(archivePath)
+  return archivePath
+}
+
+function createExecutableZipArchive(root: string, entryName: string, content: string): string {
+  const zip = new AdmZip()
+  const platformArch = `${process.platform}-${process.arch}`
+  const prefix = `runtimes/bun/${platformArch}`
+  const packagedEntryName = `${prefix}/${entryName}`
+  zip.addFile(packagedEntryName, Buffer.from(content, 'utf-8'))
+  zip.addFile(`${prefix}/RUNTIME_PACK_MANIFEST.json`, Buffer.from(JSON.stringify({
+    schemaVersion: 'host-app-runtime-pack-v0',
+    id: 'bun',
+    version: '1.3.5',
+    platformArch,
+    runtimeDirectoryName: 'bun',
+  }), 'utf-8'))
+  const entry = zip.getEntry(packagedEntryName)
+  if (!entry) throw new Error('failed to create executable zip entry')
+  entry.header.attr = 0o100755 * 65536
+  const archivePath = path.join(root, `runtime-${Date.now()}.zip`)
   zip.writeZip(archivePath)
   return archivePath
 }
