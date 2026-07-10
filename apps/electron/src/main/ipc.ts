@@ -119,6 +119,8 @@ import { registerPromaFilePath } from './lib/local-file-protocol'
 import { registerUpdaterIpc } from './lib/updater/updater-ipc'
 import { registerSimulatorHostAppIpc } from './lib/simulator-core/host-apps'
 import { registerCodexRuntimeIpc } from './lib/agent-runtimes/codex/codex-runtime-ipc'
+import { registerAgentHostInteractionIpc } from './lib/agent-host-interaction-ipc'
+import { isTrustedAgentHostInteractionSender } from './lib/agent-host-interaction-trust'
 import {
   listChannels,
   createChannel,
@@ -186,7 +188,7 @@ import {
   searchAgentSessionMessages,
   searchAgentSessionReferences,
 } from './lib/agent-session-manager'
-import { runAgent, stopAgent, generateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, rewindAgentSession, getAgentSessionRuntimeSDKMessages } from './lib/agent-service'
+import { agentHostInteractionService, runAgent, stopAgent, generateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, rewindAgentSession, getAgentSessionRuntimeSDKMessages } from './lib/agent-service'
 import { permissionService } from './lib/agent-permission-service'
 import { askUserService } from './lib/agent-ask-user-service'
 import { exitPlanService } from './lib/agent-exit-plan-service'
@@ -827,10 +829,22 @@ export function resolveAppIconPath(variantId: string): string | null {
   return join(resourcesDir, 'proma-logos', `proma-${variantId}.png`)
 }
 
-export function registerIpcHandlers(): void {
+export interface RegisterIpcHandlersOptions {
+  readonly getMainWindow: () => BrowserWindow | null
+}
+
+export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   console.log('[IPC] 正在注册 IPC 处理器...')
   registerSimulatorHostAppIpc()
   registerCodexRuntimeIpc()
+  registerAgentHostInteractionIpc({
+    ipcMain,
+    service: agentHostInteractionService,
+    isTrustedSender: (event) => isTrustedAgentHostInteractionSender(
+      event,
+      options.getMainWindow,
+    ),
+  })
 
   // ===== 运行时相关 =====
 

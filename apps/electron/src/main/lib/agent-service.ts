@@ -70,10 +70,16 @@ import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifac
 import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
 import { RuntimeRouter } from './agent-runtimes/runtime-router'
+import { AgentHostInteractionService } from './agent-host-interaction-service'
 
 // ===== 实例创建 =====
 
 const eventBus = new AgentEventBus()
+export const agentHostInteractionService = new AgentHostInteractionService({
+  publish: (sessionId, event) => {
+    eventBus.emit(sessionId, { kind: 'proma_event', event })
+  },
+})
 const adapter = new ClaudeAgentAdapter()
 const orchestrator = new AgentOrchestrator(adapter, eventBus)
 const runtimeFeaturePolicy = resolveAgentRuntimeFeaturePolicy()
@@ -779,6 +785,7 @@ export function isAgentSessionActive(sessionId: string): boolean {
 
 /** 中止所有活跃的 Agent 会话（应用退出时调用） */
 export function stopAllAgents(): void {
+  agentHostInteractionService.dispose()
   if (!runtimeFeaturePolicy.agentRuntimeRouter) {
     orchestrator.stopAll()
     return
