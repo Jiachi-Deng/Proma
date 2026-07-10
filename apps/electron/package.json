@@ -25,6 +25,8 @@
     "build": "bun run build:main && bun run build:preload && bun run build:renderer && bun run build:cli && bun run build:resources",
     "smoke:host-apps": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts",
     "smoke:host-apps-install": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts",
+    "smoke:host-apps-functional": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-functional.ts",
+    "smoke:host-apps-functional:real": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-functional.ts --real-packages",
     "smoke:host-apps-package-start:open-design": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-open-design-package",
     "smoke:host-apps-package-start:open-design:runtime-resource-pack": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-open-design-package --open-design-runtime-resource-pack",
     "smoke:host-apps-package-start:open-design:offline-runtime-pack": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps-install.ts --real-open-design-package --open-design-link-runtime-node-modules",

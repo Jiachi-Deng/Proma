@@ -51,6 +51,7 @@ const steps: GateStep[] = [
       'apps/electron/scripts/summarize-host-app-package-sizes.test.ts',
       'apps/electron/scripts/inspect-open-design-next-runtime.test.ts',
       'apps/electron/scripts/inspect-openscience-runtime-distribution.test.ts',
+      'apps/electron/scripts/host-apps-functional-smoke-helpers.test.ts',
       'apps/electron/src/main/lib/simulator-core/host-apps-config.test.ts',
       'apps/electron/src/main/lib/host-apps/catalog.test.ts',
       'apps/electron/src/main/lib/host-apps/installer.test.ts',
@@ -58,6 +59,7 @@ const steps: GateStep[] = [
       'apps/electron/src/main/lib/host-apps/resource-packs.test.ts',
       'apps/electron/src/main/lib/host-apps/runtime-manager.test.ts',
       'apps/electron/src/main/lib/host-apps/runtime-packs.test.ts',
+      'apps/electron/src/main/lib/host-apps/process.test.ts',
       'apps/electron/src/main/lib/host-apps/security.test.ts',
       'apps/electron/src/main/lib/host-apps/version-policy.test.ts',
     ],
@@ -73,6 +75,11 @@ const steps: GateStep[] = [
     command: 'bun',
     args: ['run', "--filter=@proma/electron", 'smoke:open-design:host-runtime:interop'],
     requireNode24: true,
+  },
+  {
+    label: 'functional fixture lifecycle and isolation smoke',
+    command: 'bun',
+    args: ['run', "--filter=@proma/electron", 'smoke:host-apps-functional'],
   },
   {
     label: 'openscience compiled runtime install/start smoke',
