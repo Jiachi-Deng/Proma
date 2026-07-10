@@ -116,6 +116,7 @@ import type { AgentSendInput, AgentPendingFile, FileDialogLargeFile, ModelOption
 import { inferContextWindow, MAX_ATTACHMENT_SIZE } from '@proma/shared'
 import { fileToBase64, formatFileNames, getFileParentPath } from '@/lib/file-utils'
 import { buildQuotedSelectionBlock } from '@/lib/quoted-selection'
+import { resolveAgentRuntimeUiPolicy } from '@/lib/agent-runtime-ui-policy'
 import { createClipboardPendingFile, createClipboardTextDraft, makeUniqueAttachmentName } from '@/lib/clipboard-text-attachment'
 import {
   buildQueuedMessageSendPayload,
@@ -398,6 +399,10 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     () => sessions.find((s) => s.id === sessionId),
     [sessions, sessionId],
   )
+  const runtimeUiPolicy = React.useMemo(
+    () => resolveAgentRuntimeUiPolicy(sessionMeta?.runtimeBinding),
+    [sessionMeta?.runtimeBinding],
+  )
   const sessionMetaChannelId = sessionMeta?.channelId
   const sessionMetaModelId = sessionMeta?.modelId
   React.useEffect(() => {
@@ -432,12 +437,14 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   const streamErrors = useAtomValue(agentStreamErrorsAtom)
   const agentError = streamErrors.get(sessionId) ?? null
   const planModeSessions = useAtomValue(agentPlanModeSessionsAtom)
-  const isPlanMode = planModeSessions.has(sessionId)
+  const isPlanMode = runtimeUiPolicy.showClaudeInteractionBanners
+    && planModeSessions.has(sessionId)
   const permissionModeMap = useAtomValue(agentPermissionModeMapAtom)
   const defaultPermissionMode = useAtomValue(agentDefaultPermissionModeAtom)
   const persistedPermissionMode = useAtomValue(sessionPersistedPermissionModeAtom(sessionId))
   const permissionMode = permissionModeMap.get(sessionId) ?? persistedPermissionMode ?? defaultPermissionMode
-  const isPermissionPlanMode = permissionMode === 'plan'
+  const isPermissionPlanMode = runtimeUiPolicy.showPermissionModeSelector
+    && permissionMode === 'plan'
   const store = useStore()
   const currentQuotedSelection = useAtomValue(currentQuotedSelectionAtom)
   const setQuotedSelectionMap = useSetAtom(quotedSelectionMapAtom)
@@ -751,15 +758,21 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         rawUserMessage: rawText,
         uuid: message.id,
         interrupt: interruptCurrentTurn,
-        ...(mentions.mentionedSkills.length > 0 && { mentionedSkills: mentions.mentionedSkills }),
-        ...(mentions.mentionedMcpServers.length > 0 && { mentionedMcpServers: mentions.mentionedMcpServers }),
-        ...(mentions.mentionedSessionIds.length > 0 && { mentionedSessionIds: mentions.mentionedSessionIds }),
+        ...(runtimeUiPolicy.canMentionSkills
+          && mentions.mentionedSkills.length > 0
+          && { mentionedSkills: mentions.mentionedSkills }),
+        ...(runtimeUiPolicy.canMentionMcp
+          && mentions.mentionedMcpServers.length > 0
+          && { mentionedMcpServers: mentions.mentionedMcpServers }),
+        ...(runtimeUiPolicy.canMentionSessions
+          && mentions.mentionedSessionIds.length > 0
+          && { mentionedSessionIds: mentions.mentionedSessionIds }),
       })
     } catch (error) {
       removeLiveUserMessage(message.id)
       throw error
     }
-  }, [appendLiveUserMessage, removeLiveUserMessage, sessionId])
+  }, [appendLiveUserMessage, removeLiveUserMessage, runtimeUiPolicy, sessionId])
 
   const startQueuedMessageRun = React.useCallback(async (
     text: string,
@@ -768,9 +781,13 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     queuedAdditionalDirectories: string[] = [],
   ): Promise<void> => {
     const streamStartedAt = Date.now()
-    const additionalDirectoriesForRun = createBaseAdditionalDirectories()
-    for (const dir of queuedAdditionalDirectories) {
-      additionalDirectoriesForRun.add(dir)
+    const additionalDirectoriesForRun = runtimeUiPolicy.canUseAdditionalDirectories
+      ? createBaseAdditionalDirectories()
+      : new Set<string>()
+    if (runtimeUiPolicy.canUseAdditionalDirectories) {
+      for (const dir of queuedAdditionalDirectories) {
+        additionalDirectoriesForRun.add(dir)
+      }
     }
     setStreamingStates((prev) => {
       const map = new Map(prev)
@@ -797,13 +814,21 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         modelId: agentModelId || undefined,
         workspaceId: currentWorkspaceId || undefined,
         startedAt: streamStartedAt,
-        permissionModeOverride: permissionMode,
+        ...(runtimeUiPolicy.includePermissionModeOverride
+          ? { permissionModeOverride: permissionMode }
+          : {}),
         ...(additionalDirectoriesForRun.size > 0 && {
           additionalDirectories: Array.from(additionalDirectoriesForRun),
         }),
-        ...(mentions.mentionedSkills.length > 0 && { mentionedSkills: mentions.mentionedSkills }),
-        ...(mentions.mentionedMcpServers.length > 0 && { mentionedMcpServers: mentions.mentionedMcpServers }),
-        ...(mentions.mentionedSessionIds.length > 0 && { mentionedSessionIds: mentions.mentionedSessionIds }),
+        ...(runtimeUiPolicy.canMentionSkills
+          && mentions.mentionedSkills.length > 0
+          && { mentionedSkills: mentions.mentionedSkills }),
+        ...(runtimeUiPolicy.canMentionMcp
+          && mentions.mentionedMcpServers.length > 0
+          && { mentionedMcpServers: mentions.mentionedMcpServers }),
+        ...(runtimeUiPolicy.canMentionSessions
+          && mentions.mentionedSessionIds.length > 0
+          && { mentionedSessionIds: mentions.mentionedSessionIds }),
       })
     } catch (error) {
       setStreamingStates((prev) => {
@@ -821,6 +846,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     createBaseAdditionalDirectories,
     currentWorkspaceId,
     permissionMode,
+    runtimeUiPolicy,
     sessionId,
     setStreamingStates,
   ])
@@ -1042,8 +1068,12 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         modelId: snapshot.modelId,
         workspaceId: snapshot.workspaceId,
         startedAt: streamStartedAt,
-        permissionModeOverride: permissionMode,
-        ...(snapshot.additionalDirectories && snapshot.additionalDirectories.length > 0 && {
+        ...(runtimeUiPolicy.includePermissionModeOverride
+          ? { permissionModeOverride: permissionMode }
+          : {}),
+        ...(runtimeUiPolicy.canUseAdditionalDirectories
+          && snapshot.additionalDirectories
+          && snapshot.additionalDirectories.length > 0 && {
           additionalDirectories: snapshot.additionalDirectories,
         }),
       }
@@ -1058,7 +1088,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         })
       })
     })
-  }, [messagesLoaded, pendingPrompt, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setPendingPrompt, setStreamingStates, permissionMode, attachedDirs, attachedFileDirectories])
+  }, [messagesLoaded, pendingPrompt, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setPendingPrompt, setStreamingStates, permissionMode, runtimeUiPolicy, attachedDirs, attachedFileDirectories])
   // ===== 附件处理 =====
 
   /** 为文件生成唯一文件名（避免粘贴多张图片时文件名重复导致覆盖） */
@@ -1486,11 +1516,13 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
 
   /** 粘贴文件处理 */
   const handlePasteFiles = React.useCallback((files: File[]): void => {
+    if (!runtimeUiPolicy.canAttachFiles) return
     addFilesAsAttachments(files)
-  }, [addFilesAsAttachments])
+  }, [addFilesAsAttachments, runtimeUiPolicy.canAttachFiles])
 
   /** 粘贴超长文本时转为待发送附件，避免把大段内容直接塞进输入框 */
   const handlePasteLongText = React.useCallback((text: string): void => {
+    if (!runtimeUiPolicy.canAttachFiles) return
     addClipboardTextDraft(text)
       .then((file) => {
         toast.success('已将超长文本转为附件', {
@@ -1501,14 +1533,15 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         console.error('[AgentView] 超长文本转附件失败:', error)
         toast.error('超长文本转附件失败')
       })
-  }, [addClipboardTextDraft])
+  }, [addClipboardTextDraft, runtimeUiPolicy.canAttachFiles])
 
   /** 拖放处理 */
   const handleDragOver = React.useCallback((e: React.DragEvent): void => {
     e.preventDefault()
     e.stopPropagation()
+    if (!runtimeUiPolicy.canAttachFiles && !runtimeUiPolicy.canUseAdditionalDirectories) return
     setIsDragOver(true)
-  }, [])
+  }, [runtimeUiPolicy.canAttachFiles, runtimeUiPolicy.canUseAdditionalDirectories])
 
   const handleDragLeave = React.useCallback((e: React.DragEvent): void => {
     e.preventDefault()
@@ -1520,6 +1553,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     e.preventDefault()
     e.stopPropagation()
     setIsDragOver(false)
+    if (!runtimeUiPolicy.canAttachFiles && !runtimeUiPolicy.canUseAdditionalDirectories) return
 
     const droppedFiles = Array.from(e.dataTransfer.files)
     if (droppedFiles.length === 0) return
@@ -1543,7 +1577,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         const { directories, files: filePaths } = await window.electronAPI.checkPathsType(paths)
 
         // 拖拽的文件夹直接附加
-        for (const dirPath of directories) {
+        for (const dirPath of runtimeUiPolicy.canUseAdditionalDirectories ? directories : []) {
           try {
             const updated = await window.electronAPI.attachDirectory({
               sessionId,
@@ -1562,7 +1596,9 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         }
 
         // 普通文件作为附件
-        const regularFiles = filePaths.map((p) => pathMap.get(p)!).filter(Boolean)
+        const regularFiles = runtimeUiPolicy.canAttachFiles
+          ? filePaths.map((p) => pathMap.get(p)!).filter(Boolean)
+          : []
         if (regularFiles.length > 0) {
           const fileSourcePaths = new Map<File, string>()
           for (const path of filePaths) {
@@ -1573,13 +1609,19 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         }
       } catch (error) {
         console.error('[AgentView] 路径检测失败，回退处理:', error)
-        addFilesAsAttachments(droppedFiles)
+        if (runtimeUiPolicy.canAttachFiles) addFilesAsAttachments(droppedFiles)
       }
     } else {
       // 无路径信息：回退，所有项按普通文件处理
-      addFilesAsAttachments(droppedFiles)
+      if (runtimeUiPolicy.canAttachFiles) addFilesAsAttachments(droppedFiles)
     }
-  }, [sessionId, addFilesAsAttachments, setAttachedDirsMap])
+  }, [
+    sessionId,
+    addFilesAsAttachments,
+    setAttachedDirsMap,
+    runtimeUiPolicy.canAttachFiles,
+    runtimeUiPolicy.canUseAdditionalDirectories,
+  ])
 
   /** ModelSelector 选择回调 */
   const handleModelSelect = React.useCallback((option: ModelOption): void => {
@@ -1642,13 +1684,17 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     const effectiveText = text || suggestion || ''
     const pendingFilesSnapshot = pendingFilesRef.current
     if (!messagesLoaded || (!effectiveText && pendingFilesSnapshot.length === 0) || !agentChannelId || !hasAvailableModel) return
+    if ((streaming || backgroundWaiting) && !runtimeUiPolicy.canQueueWhileStreaming) return
+    if (pendingFilesSnapshot.length > 0 && !runtimeUiPolicy.canAttachFiles) return
     if (!streaming && messagesRefreshingRef.current) {
       toast.info('上一轮消息正在同步', {
         description: '请稍等片刻再发送；队列会在同步完成后继续。',
       })
       return
     }
-    const additionalDirectoriesForRun = createBaseAdditionalDirectories()
+    const additionalDirectoriesForRun = runtimeUiPolicy.canUseAdditionalDirectories
+      ? createBaseAdditionalDirectories()
+      : new Set<string>()
 
     if (streaming) {
       // Agent 正在输出时，用户消息默认进入 Proma 托管队列，不打断当前 turn。
@@ -1819,11 +1865,19 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
       modelId: agentModelId || undefined,
       workspaceId: currentWorkspaceId || undefined,
       startedAt: streamStartedAt,
-      permissionModeOverride: permissionMode,
+      ...(runtimeUiPolicy.includePermissionModeOverride
+        ? { permissionModeOverride: permissionMode }
+        : {}),
       ...(additionalDirectoriesForRun.size > 0 && { additionalDirectories: Array.from(additionalDirectoriesForRun) }),
-      ...(mentions.mentionedSkills.length > 0 && { mentionedSkills: mentions.mentionedSkills }),
-      ...(mentions.mentionedMcpServers.length > 0 && { mentionedMcpServers: mentions.mentionedMcpServers }),
-      ...(mentions.mentionedSessionIds.length > 0 && { mentionedSessionIds: mentions.mentionedSessionIds }),
+      ...(runtimeUiPolicy.canMentionSkills
+        && mentions.mentionedSkills.length > 0
+        && { mentionedSkills: mentions.mentionedSkills }),
+      ...(runtimeUiPolicy.canMentionMcp
+        && mentions.mentionedMcpServers.length > 0
+        && { mentionedMcpServers: mentions.mentionedMcpServers }),
+      ...(runtimeUiPolicy.canMentionSessions
+        && mentions.mentionedSessionIds.length > 0
+        && { mentionedSessionIds: mentions.mentionedSessionIds }),
     }
 
     // 清空输入框（仅当发送的是用户自己输入的内容，而非推荐建议时）
@@ -1844,7 +1898,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         return map
       })
     })
-  }, [inputContent, createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, permissionMode, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage])
+  }, [inputContent, createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, permissionMode, runtimeUiPolicy, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage])
 
   /** 停止生成 */
   const handleStop = React.useCallback((): void => {
@@ -1871,7 +1925,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
 
   /** 手动发送 /compact 命令 */
   const handleCompact = React.useCallback((): void => {
-    if (!agentChannelId || streaming) return
+    if (!runtimeUiPolicy.canCompact || !agentChannelId || streaming) return
 
     const streamStartedAt = Date.now()
     const localUuid = crypto.randomUUID()
@@ -1915,7 +1969,9 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
       modelId: agentModelId || undefined,
       workspaceId: currentWorkspaceId || undefined,
       startedAt: streamStartedAt,
-      permissionModeOverride: permissionMode,
+      ...(runtimeUiPolicy.includePermissionModeOverride
+        ? { permissionModeOverride: permissionMode }
+        : {}),
     }).catch((error) => {
       console.error('[AgentView] /compact 发送失败:', error)
       // 回滚：移除合成用户消息 + 清除 isCompacting flag
@@ -1935,7 +1991,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         return map
       })
     })
-  }, [sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setStreamingStates, store, permissionMode])
+  }, [sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setStreamingStates, store, permissionMode, runtimeUiPolicy])
 
   /** 复制错误信息到剪贴板 */
   const handleCopyError = React.useCallback(async (): Promise<void> => {
@@ -1993,9 +2049,11 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
       modelId: agentModelId || undefined,
       workspaceId: currentWorkspaceId || undefined,
       startedAt: streamStartedAt,
-      permissionModeOverride: permissionMode,
+      ...(runtimeUiPolicy.includePermissionModeOverride
+        ? { permissionModeOverride: permissionMode }
+        : {}),
     }).catch(console.error)
-  }, [persistedSDKMessages, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setAgentStreamErrors, setStreamingStates, permissionMode])
+  }, [persistedSDKMessages, sessionId, agentChannelId, agentModelId, currentWorkspaceId, streaming, setAgentStreamErrors, setStreamingStates, permissionMode, runtimeUiPolicy])
 
   /** 在新对话继续：创建新会话 + 切换 tab + 使用 &session 引用旧会话 */
   const handleRetryInNewSession = React.useCallback(async (): Promise<void> => {
@@ -2035,15 +2093,18 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         workspaceId: currentWorkspaceId || undefined,
         mentionedSessionIds: [sessionId],
         startedAt: streamStartedAt,
-        permissionModeOverride: permissionMode,
+        ...(runtimeUiPolicy.includePermissionModeOverride
+          ? { permissionModeOverride: permissionMode }
+          : {}),
       }).catch(console.error)
     } catch (error) {
       console.error('[AgentView] 在新会话中重试失败:', error)
     }
-  }, [sessionId, agentChannelId, agentModelId, currentWorkspaceId, openSession, setAgentSessions, setStreamingStates, permissionMode])
+  }, [sessionId, agentChannelId, agentModelId, currentWorkspaceId, openSession, setAgentSessions, setStreamingStates, permissionMode, runtimeUiPolicy])
 
   /** 分叉会话：从指定消息处创建新会话并自动切换 */
   const handleFork = React.useCallback(async (upToMessageUuid: string): Promise<void> => {
+    if (!runtimeUiPolicy.canFork) return
     if (agentModelId && agentChannelId && sessionMetaChannelId && agentChannelId !== sessionMetaChannelId) {
       toast.error('分叉会话失败', {
         description: '分叉只能使用源会话同一渠道下的模型，请切回当前会话渠道后再试。',
@@ -2078,17 +2139,18 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         description: friendlyDesc,
       })
     }
-  }, [sessionId, agentChannelId, agentModelId, sessionMetaChannelId, openSession, setAgentSessions])
+  }, [sessionId, agentChannelId, agentModelId, sessionMetaChannelId, openSession, setAgentSessions, runtimeUiPolicy.canFork])
 
   /** 快照回退：同一会话内回退到指定消息点，恢复文件 + 截断对话 */
   const [rewindTargetUuid, setRewindTargetUuid] = React.useState<string | null>(null)
 
   const handleRewindRequest = React.useCallback((assistantMessageUuid: string): void => {
+    if (!runtimeUiPolicy.canRewind) return
     setRewindTargetUuid(assistantMessageUuid)
-  }, [])
+  }, [runtimeUiPolicy.canRewind])
 
   const handleRewindConfirm = React.useCallback(async (): Promise<void> => {
-    if (!rewindTargetUuid) return
+    if (!runtimeUiPolicy.canRewind || !rewindTargetUuid) return
     const targetUuid = rewindTargetUuid
     setRewindTargetUuid(null)
 
@@ -2128,7 +2190,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         description: error instanceof Error ? error.message : '未知错误',
       })
     }
-  }, [rewindTargetUuid, sessionId, store])
+  }, [rewindTargetUuid, runtimeUiPolicy.canRewind, sessionId, store])
 
   // 监听快捷键系统分发的 stop-generation 事件
   React.useEffect(() => {
@@ -2153,12 +2215,22 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   const allPermissionRequests = useAtomValue(allPendingPermissionRequestsAtom)
   const allExitPlanRequests = useAtomValue(allPendingExitPlanRequestsAtom)
   const allHostInteractionRequests = useAtomValue(allPendingHostInteractionRequestsAtom)
-  const hasBannerOverlay =
-    (allAskUserRequests.get(sessionId)?.length ?? 0) > 0 ||
-    (allExitPlanRequests.get(sessionId)?.length ?? 0) > 0 ||
-    (allHostInteractionRequests.get(sessionId)?.length ?? 0) > 0
-  const hasBlockingRequests = hasBannerOverlay || (allPermissionRequests.get(sessionId)?.length ?? 0) > 0
-  const canSendQueuedNow = messagesLoaded && (streaming || !messagesRefreshing) && !!agentChannelId && hasAvailableModel && !hasBlockingRequests
+  const hasClaudeBannerOverlay = runtimeUiPolicy.showClaudeInteractionBanners && (
+    (allAskUserRequests.get(sessionId)?.length ?? 0) > 0
+    || (allExitPlanRequests.get(sessionId)?.length ?? 0) > 0
+  )
+  const hasHostBannerOverlay = (allHostInteractionRequests.get(sessionId)?.length ?? 0) > 0
+  const hasBannerOverlay = hasClaudeBannerOverlay || hasHostBannerOverlay
+  const hasBlockingRequests = hasBannerOverlay || (
+    runtimeUiPolicy.showClaudeInteractionBanners
+    && (allPermissionRequests.get(sessionId)?.length ?? 0) > 0
+  )
+  const canSendQueuedNow = runtimeUiPolicy.canQueueWhileStreaming
+    && messagesLoaded
+    && (streaming || !messagesRefreshing)
+    && !!agentChannelId
+    && hasAvailableModel
+    && !hasBlockingRequests
   const autoSendingQueuedRef = React.useRef(false)
   const queuedSendInFlightRef = React.useRef(false)
   const sendingQueuedMessageIdsRef = React.useRef<Set<string>>(new Set())
@@ -2231,6 +2303,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   }, [setQueuedMessages])
 
   React.useEffect(() => {
+    if (!runtimeUiPolicy.canQueueWhileStreaming) return
     if (autoSendingQueuedRef.current) return
     if (queuedSendInFlightRef.current) return
     if (queuedMessages.length === 0) return
@@ -2256,7 +2329,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         queuedSendInFlightRef.current = false
         autoSendingQueuedRef.current = false
       })
-  }, [canSendQueuedNow, queuedMessages, sendPlainTextAgentMessage, setQueuedMessages, stoppedByUser, streaming])
+  }, [canSendQueuedNow, queuedMessages, runtimeUiPolicy.canQueueWhileStreaming, sendPlainTextAgentMessage, setQueuedMessages, stoppedByUser, streaming])
 
   // ===== 预览面板状态（toggle 快捷键，分屏布局在 MainArea） =====
   const setPreviewOpenMap = useSetAtom(previewPanelOpenMapAtom)
@@ -2276,7 +2349,16 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   }, [togglePreviewPanel])
 
   const hasTextInput = inputContent.trim().length > 0
-  const canSend = messagesLoaded && (streaming || !messagesRefreshing) && (hasTextInput || pendingFiles.length > 0 || !!suggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput)
+  const hasSupportedPendingFiles = runtimeUiPolicy.canAttachFiles && pendingFiles.length > 0
+  const richTextMentionsEnabled = runtimeUiPolicy.canMentionSkills
+    || runtimeUiPolicy.canMentionMcp
+    || runtimeUiPolicy.canMentionSessions
+  const canSend = messagesLoaded
+    && (streaming || !messagesRefreshing)
+    && (hasTextInput || hasSupportedPendingFiles || !!suggestion)
+    && agentChannelId !== null
+    && hasAvailableModel
+    && (!streaming || (hasTextInput && runtimeUiPolicy.canQueueWhileStreaming))
 
   const inputToolbarItems = React.useMemo<ToolbarItem[]>(() => [
     {
@@ -2290,65 +2372,73 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         />
       ),
     },
-    { key: 'permission-mode', node: <PermissionModeSelector sessionId={sessionId} /> },
-    {
-      key: 'thinking',
-      node: (
-        <AgentThinkingPopover
-          agentThinking={agentThinking}
-          onToggle={() => {
-            const next = agentThinking?.type === 'adaptive'
-              ? { type: 'disabled' as const }
-              : { type: 'adaptive' as const }
-            setAgentThinking(next)
-            window.electronAPI.updateSettings({ agentThinking: next })
-          }}
-        />
-      ),
-    },
+    ...(runtimeUiPolicy.showPermissionModeSelector
+      ? [{ key: 'permission-mode', node: <PermissionModeSelector sessionId={sessionId} /> }]
+      : []),
+    ...(runtimeUiPolicy.showClaudeThinkingControl
+      ? [{
+          key: 'thinking',
+          node: (
+            <AgentThinkingPopover
+              agentThinking={agentThinking}
+              onToggle={() => {
+                const next = agentThinking?.type === 'adaptive'
+                  ? { type: 'disabled' as const }
+                  : { type: 'adaptive' as const }
+                setAgentThinking(next)
+                window.electronAPI.updateSettings({ agentThinking: next })
+              }}
+            />
+          ),
+        }]
+      : []),
     { key: 'speech', node: <SpeechButton className={inputToolbarButtonClass} /> },
-    {
-      key: 'attach-file',
-      node: (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={inputToolbarButtonClass}
-              onClick={handleOpenFileDialog}
-            >
-              <Paperclip className="size-5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            <p>添加附件</p>
-          </TooltipContent>
-        </Tooltip>
-      ),
-    },
-    {
-      key: 'attach-folder',
-      node: (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={inputToolbarButtonClass}
-              onClick={handleAttachFolder}
-            >
-              <FolderPlus className="size-5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            <p>附加文件夹</p>
-          </TooltipContent>
-        </Tooltip>
-      ),
-    },
+    ...(runtimeUiPolicy.canAttachFiles
+      ? [{
+          key: 'attach-file',
+          node: (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={inputToolbarButtonClass}
+                  onClick={handleOpenFileDialog}
+                >
+                  <Paperclip className="size-5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <p>添加附件</p>
+              </TooltipContent>
+            </Tooltip>
+          ),
+        }]
+      : []),
+    ...(runtimeUiPolicy.canUseAdditionalDirectories
+      ? [{
+          key: 'attach-folder',
+          node: (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={inputToolbarButtonClass}
+                  onClick={handleAttachFolder}
+                >
+                  <FolderPlus className="size-5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <p>附加文件夹</p>
+              </TooltipContent>
+            </Tooltip>
+          ),
+        }]
+      : []),
     {
       key: 'context-usage',
       node: (
@@ -2362,7 +2452,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
           isCompacting={contextStatus.isCompacting}
           isProcessing={streaming}
           sessionId={sessionId}
-          onCompact={handleCompact}
+          onCompact={runtimeUiPolicy.canCompact ? handleCompact : undefined}
         />
       ),
     },
@@ -2395,9 +2485,11 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     handleCompact,
     processGroupsKeepExpanded,
     setProcessGroupsKeepExpanded,
+    runtimeUiPolicy,
   ])
 
-  const inputTrailingNode = streaming && !hasTextInput ? (
+  const inputTrailingNode = streaming
+    && (!hasTextInput || !runtimeUiPolicy.canQueueWhileStreaming) ? (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
@@ -2449,21 +2541,24 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
           attachedDirs={allAttachedDirs}
           stoppedByUser={stoppedByUser}
           onRetry={handleRetry}
-          onRetryInNewSession={handleRetryInNewSession}
-          onFork={handleFork}
-          onRewind={handleRewindRequest}
-          onCompact={handleCompact}
+          onRetryInNewSession={runtimeUiPolicy.canMentionSessions ? handleRetryInNewSession : undefined}
+          onFork={runtimeUiPolicy.canFork ? handleFork : undefined}
+          onRewind={runtimeUiPolicy.canRewind ? handleRewindRequest : undefined}
+          onCompact={runtimeUiPolicy.canCompact ? handleCompact : undefined}
         />
 
-        {/* 权限请求横幅 */}
-        <PermissionBanner sessionId={sessionId} />
+        {runtimeUiPolicy.showClaudeInteractionBanners && (
+          <>
+            {/* 权限请求横幅 */}
+            <PermissionBanner sessionId={sessionId} />
 
-        {/* AskUserQuestion 交互式问答横幅 */}
-        <AskUserBanner sessionId={sessionId} />
+            {/* AskUserQuestion 交互式问答横幅 */}
+            <AskUserBanner sessionId={sessionId} />
 
-
-        {/* ExitPlanMode 计划审批横幅 */}
-        <ExitPlanModeBanner sessionId={sessionId} />
+            {/* ExitPlanMode 计划审批横幅 */}
+            <ExitPlanModeBanner sessionId={sessionId} />
+          </>
+        )}
 
         {/* Runtime-neutral Host 审批/输入横幅（回答不进入 renderer state）。 */}
         <HostInteractionBannerContainer sessionId={sessionId} />
@@ -2498,9 +2593,9 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
             )}
 
             {/* 附件 + 引用选中文本 Chip（同排并排） */}
-            {(pendingFiles.length > 0 || currentQuotedSelection) && (
+            {((runtimeUiPolicy.canAttachFiles && pendingFiles.length > 0) || currentQuotedSelection) && (
               <div className="flex flex-wrap gap-2 px-3 pt-2.5 pb-1.5">
-                {pendingFiles.map((file) => (
+                {runtimeUiPolicy.canAttachFiles && pendingFiles.map((file) => (
                   <AttachmentPreviewItem
                     key={file.id}
                     filename={file.filename}
@@ -2522,14 +2617,16 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
               </div>
             )}
 
-            <AgentMessageQueue
-              items={queuedMessages}
-              canSendNow={canSendQueuedNow}
-              onSendNow={handleSendQueuedNow}
-              onRecall={handleRecallQueuedMessage}
-              onRemove={handleRemoveQueuedMessage}
-              onMove={handleMoveQueuedMessage}
-            />
+            {runtimeUiPolicy.canQueueWhileStreaming && (
+              <AgentMessageQueue
+                items={queuedMessages}
+                canSendNow={canSendQueuedNow}
+                onSendNow={handleSendQueuedNow}
+                onRecall={handleRecallQueuedMessage}
+                onRemove={handleRemoveQueuedMessage}
+                onMove={handleMoveQueuedMessage}
+              />
+            )}
 
             {/* Agent 建议提示 */}
             {suggestion && !streaming && (
@@ -2562,13 +2659,19 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
               onChange={setInputContent}
               onSubmit={handleSend}
               onPasteFiles={handlePasteFiles}
-              onPasteLongText={handlePasteLongText}
-              longTextPasteThreshold={longTextPasteAsAttachmentEnabled ? LONG_TEXT_ATTACHMENT_THRESHOLD : undefined}
+              onPasteLongText={runtimeUiPolicy.canAttachFiles ? handlePasteLongText : undefined}
+              longTextPasteThreshold={runtimeUiPolicy.canAttachFiles && longTextPasteAsAttachmentEnabled
+                ? LONG_TEXT_ATTACHMENT_THRESHOLD
+                : undefined}
               placeholder={
                 agentChannelId && hasAvailableModel
-                  ? sendWithCmdEnter
-                    ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
-                    : '输入消息... (Enter 发送，Shift+Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
+                  ? richTextMentionsEnabled
+                    ? sendWithCmdEnter
+                      ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
+                      : '输入消息... (Enter 发送，Shift+Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
+                    : sendWithCmdEnter
+                      ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行)'
+                      : '输入消息... (Enter 发送，Shift+Enter 换行)'
                   : !agentChannelId
                     ? '请先在设置中选择 Agent 供应商'
                     : '暂无可用模型，请先在设置中启用渠道'
@@ -2576,7 +2679,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
               disabled={!agentChannelId || !hasAvailableModel}
               autoFocusTrigger={sessionId}
               collapsible
-              enableMentions
+              enableMentions={richTextMentionsEnabled}
               workspacePath={sessionPath}
               workspaceId={currentWorkspaceId}
               workspaceSlug={workspaceSlug}
@@ -2597,28 +2700,30 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     </AgentSessionProvider>
 
     {/* 回退确认弹窗 */}
-    <AlertDialog
-      open={rewindTargetUuid !== null}
-      onOpenChange={(v) => { if (!v) setRewindTargetUuid(null) }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>确认回退</AlertDialogTitle>
-          <AlertDialogDescription>
-            回退将截断该消息之后的所有对话，并恢复文件到该时刻的状态。此操作不可撤销，确定要回退吗？
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={handleRewindConfirm}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-          >
-            回退
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    {runtimeUiPolicy.canRewind && (
+      <AlertDialog
+        open={rewindTargetUuid !== null}
+        onOpenChange={(v) => { if (!v) setRewindTargetUuid(null) }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认回退</AlertDialogTitle>
+            <AlertDialogDescription>
+              回退将截断该消息之后的所有对话，并恢复文件到该时刻的状态。此操作不可撤销，确定要回退吗？
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleRewindConfirm}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              回退
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    )}
     </>
   )
 }

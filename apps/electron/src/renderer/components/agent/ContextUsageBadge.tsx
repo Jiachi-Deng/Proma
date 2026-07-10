@@ -34,7 +34,7 @@ interface ContextUsageBadgeProps {
   usageUpdatedAt?: number
   isCompacting: boolean
   isProcessing: boolean
-  onCompact: () => void
+  onCompact?: () => void
   /**
    * 当前会话 ID，用于在切换会话时清空 stableRef，
    * 避免新会话尚未发消息时仍显示上一个会话的 token 数。
@@ -223,7 +223,7 @@ export function ContextUsageBadge({
   }
 
   const handleCompactClick = (): void => {
-    if (isProcessing) return
+    if (isProcessing || !onCompact) return
     onCompact()
     setOpen(false)
   }
@@ -287,21 +287,25 @@ export function ContextUsageBadge({
             </div>
           ) : null}
 
-          <div className="h-px bg-border my-0.5" />
-          <Button
-            type="button"
-            variant={isWarning ? 'default' : 'outline'}
-            size="sm"
-            className={cn(
-              'h-7 text-xs gap-1.5',
-              isWarning && 'bg-amber-500 hover:bg-amber-600 text-white',
-            )}
-            onClick={handleCompactClick}
-            disabled={isProcessing}
-          >
-            <Minimize2 className="size-3.5" />
-            {isProcessing ? '对话进行中' : '手动压缩'}
-          </Button>
+          {onCompact && (
+            <>
+              <div className="h-px bg-border my-0.5" />
+              <Button
+                type="button"
+                variant={isWarning ? 'default' : 'outline'}
+                size="sm"
+                className={cn(
+                  'h-7 text-xs gap-1.5',
+                  isWarning && 'bg-amber-500 hover:bg-amber-600 text-white',
+                )}
+                onClick={handleCompactClick}
+                disabled={isProcessing}
+              >
+                <Minimize2 className="size-3.5" />
+                {isProcessing ? '对话进行中' : '手动压缩'}
+              </Button>
+            </>
+          )}
         </div>
       </PopoverContent>
     </Popover>
