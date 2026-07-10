@@ -11,7 +11,7 @@ export const CODEX_RUNTIME_ARTIFACT_COMPATIBILITY = Object.freeze({
   adapterVersion: CODEX_APP_SERVER_PROTOCOL.adapterVersion,
   platform: 'darwin-arm64',
   archiveType: 'zip',
-  entrypoint: 'codex',
+  entrypoint: 'bin/codex',
   runtimeManifestPath: 'RUNTIME_MANIFEST.json',
   provenancePath: 'PROVENANCE.json',
   licensePath: 'LICENSE',
@@ -51,7 +51,7 @@ export interface RuntimeArtifactCatalogEntry {
   archiveType: 'zip'
   sha256: string
   sizeBytes: number
-  entrypoint: 'codex'
+  entrypoint: 'bin/codex'
   detachedSignature: RuntimeArtifactDetachedSignature
   provenance: RuntimeArtifactProvenance
   license: RuntimeArtifactLicense

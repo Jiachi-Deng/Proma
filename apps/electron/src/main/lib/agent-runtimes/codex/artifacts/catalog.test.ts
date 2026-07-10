@@ -49,7 +49,7 @@ describe('Codex runtime artifact catalog', () => {
       createEntry({ adapterVersion: '2' as '1' }),
       createEntry({ platform: 'darwin-x64' as 'darwin-arm64' }),
       createEntry({ archiveType: 'tar.gz' as 'zip' }),
-      createEntry({ entrypoint: 'bin/codex' as 'codex' }),
+      createEntry({ entrypoint: 'codex' as 'bin/codex' }),
     ]
 
     for (const entry of incompatibleEntries) {
@@ -129,7 +129,7 @@ function createEntry(
     archiveType: 'zip',
     sha256: 'a'.repeat(64),
     sizeBytes: 1024,
-    entrypoint: 'codex',
+    entrypoint: 'bin/codex',
     detachedSignature: {
       algorithm: 'ed25519',
       keyId: 'codex-release:test',

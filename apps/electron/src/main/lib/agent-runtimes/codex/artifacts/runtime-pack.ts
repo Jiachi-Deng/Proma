@@ -9,6 +9,8 @@ import {
   readdirSync,
   writeFileSync,
 } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import AdmZip from 'adm-zip'
 import {
@@ -462,7 +464,7 @@ function assertManifestCompatibility(
   }
 }
 
-export function probeCodexRuntimeEntrypoint(options: {
+export async function probeCodexRuntimeEntrypoint(options: {
   entrypointPath: string
   cwd: string
   runtimeVersion: string
@@ -471,46 +473,54 @@ export function probeCodexRuntimeEntrypoint(options: {
 }): Promise<void> {
   const limits = resolveValidationLimits(options.limits)
   assertRuntimeInstallNotAborted(options.signal)
-  return new Promise((resolve, reject) => {
-    execFile(options.entrypointPath, ['--version'], {
-      cwd: options.cwd,
-      encoding: 'utf-8',
-      env: {
-        HOME: options.cwd,
-        LANG: process.env.LANG,
-        LC_ALL: process.env.LC_ALL,
-        NO_COLOR: '1',
-        PATH: process.env.PATH,
-        TMPDIR: process.env.TMPDIR,
-      },
-      maxBuffer: limits.maxVersionOutputBytes,
-      shell: false,
-      signal: options.signal,
-      timeout: limits.versionProbeTimeoutMs,
-      windowsHide: true,
-    }, (error, stdout) => {
-      if (options.signal?.aborted) {
-        reject(runtimeInstallCancelled(error))
-        return
-      }
-      if (error) {
-        reject(new CodexRuntimeArtifactError('VERSION_MISMATCH', 'Codex runtime version probe failed', {
-          cause: error,
-        }))
-        return
-      }
-      const output = String(stdout).trim()
-      const expected = `codex-cli ${options.runtimeVersion}`
-      if (output !== expected) {
-        reject(new CodexRuntimeArtifactError(
-          'VERSION_MISMATCH',
-          `Codex runtime version mismatch: expected ${expected}, actual ${output || '<empty>'}`,
-        ))
-        return
-      }
-      resolve()
+  const probeRoot = await mkdtemp(path.join(tmpdir(), 'proma-codex-version-probe-'))
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile(options.entrypointPath, ['--version'], {
+        cwd: probeRoot,
+        encoding: 'utf-8',
+        env: {
+          CODEX_HOME: path.join(probeRoot, 'codex-home'),
+          HOME: probeRoot,
+          LANG: process.env.LANG,
+          LC_ALL: process.env.LC_ALL,
+          NO_COLOR: '1',
+          PATH: process.env.PATH,
+          TEMP: probeRoot,
+          TMP: probeRoot,
+          TMPDIR: probeRoot,
+        },
+        maxBuffer: limits.maxVersionOutputBytes,
+        shell: false,
+        signal: options.signal,
+        timeout: limits.versionProbeTimeoutMs,
+        windowsHide: true,
+      }, (error, stdout) => {
+        if (options.signal?.aborted) {
+          reject(runtimeInstallCancelled(error))
+          return
+        }
+        if (error) {
+          reject(new CodexRuntimeArtifactError('VERSION_MISMATCH', 'Codex runtime version probe failed', {
+            cause: error,
+          }))
+          return
+        }
+        const output = String(stdout).trim()
+        const expected = `codex-cli ${options.runtimeVersion}`
+        if (output !== expected) {
+          reject(new CodexRuntimeArtifactError(
+            'VERSION_MISMATCH',
+            `Codex runtime version mismatch: expected ${expected}, actual ${output || '<empty>'}`,
+          ))
+          return
+        }
+        resolve()
+      })
     })
-  })
+  } finally {
+    await rm(probeRoot, { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 function collectFilesFromDisk(root: string, relativeDirectory = ''): Map<string, ExtractedFile> {

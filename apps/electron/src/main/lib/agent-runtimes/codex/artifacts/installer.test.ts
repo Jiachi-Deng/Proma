@@ -48,7 +48,7 @@ describe('Codex managed runtime installer', () => {
         'darwin-arm64',
       )
       expect(result.active.installPath).toBe(expectedInstallPath)
-      expect(result.active.entrypointPath).toBe(path.join(expectedInstallPath, 'codex'))
+      expect(result.active.entrypointPath).toBe(path.join(expectedInstallPath, 'bin', 'codex'))
       expect(readFileSync(result.active.entrypointPath, 'utf-8')).toContain('release-one')
       expect(readFileSync(path.join(expectedInstallPath, 'LICENSE'), 'utf-8')).toContain('Apache')
       expect(result.lastKnownGood).toBeNull()
@@ -343,7 +343,9 @@ function createRuntimeArchive(
     '#!/bin/sh',
     `# ${marker}`,
     'if [ "${1:-}" = "--version" ]; then',
-    ...(versionProbeMutatesMetadata ? ["  printf '%s\\n' 'tampered' > PROVENANCE.json"] : []),
+    ...(versionProbeMutatesMetadata
+      ? ["  printf '%s\\n' 'tampered' > \"$(dirname \"$0\")/../PROVENANCE.json\""]
+      : []),
     `  printf '%s\\n' 'codex-cli ${reportedVersion}'`,
     '  exit 0',
     'fi',
@@ -356,13 +358,13 @@ function createRuntimeArchive(
     version: '0.139.0',
     target: 'aarch64-apple-darwin',
     variant: 'codex',
-    entrypoint: 'codex',
+    entrypoint: 'bin/codex',
     resourcesDir: '.',
     pathDir: '.',
   }, null, 2) + '\n'
   const payloads = [
     createPayload('LICENSE', license, 0o644),
-    createPayload('codex', entrypoint, 0o755),
+    createPayload('bin/codex', entrypoint, 0o755),
     createPayload('codex-package.json', packageLayout, 0o644),
   ]
   const manifest = {
@@ -376,7 +378,7 @@ function createRuntimeArchive(
       arch: 'arm64',
       target: 'aarch64-apple-darwin',
     },
-    entrypoint: 'codex',
+    entrypoint: 'bin/codex',
     packageLayout: JSON.parse(packageLayout),
     license: {
       spdx: 'Apache-2.0',
@@ -442,7 +444,7 @@ function createArtifact(
     archiveType: 'zip',
     sha256: sha256(archive),
     sizeBytes: archive.byteLength,
-    entrypoint: 'codex',
+    entrypoint: 'bin/codex',
     detachedSignature: {
       algorithm: 'ed25519',
       keyId: 'codex-release:test',

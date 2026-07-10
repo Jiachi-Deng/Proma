@@ -533,7 +533,7 @@ function parseInstallationRecord(
     throw new CodexRuntimeArtifactError('STATE_INVALID', 'Last-known-good runtime path is outside managed storage')
   }
   const entrypointPath = requireAbsoluteContainedPath(record.entrypointPath, installPath, `${field} entrypointPath`)
-  if (entrypointPath !== path.join(installPath, 'codex')) {
+  if (entrypointPath !== path.join(installPath, CODEX_RUNTIME_ARTIFACT_COMPATIBILITY.entrypoint)) {
     throw new CodexRuntimeArtifactError('STATE_INVALID', 'Runtime state entrypoint path is invalid')
   }
 
