@@ -98,6 +98,11 @@ import type {
   CodexRuntimeInstallProgressPayload,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
+  CodexRuntimeMcpOAuthCompletion,
+  CodexRuntimeMcpOAuthInput,
+  CodexRuntimeMcpOAuthStartResult,
+  CodexRuntimeMcpServerStatus,
+  CodexRuntimeMcpStatusInput,
   CodexRuntimeSetupSnapshot,
   DetachedPreviewWindowData,
   DetachedPreviewWindowInput,
@@ -514,6 +519,16 @@ export interface ElectronAPI {
   refreshCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
   logoutCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
   bindCodexRuntimeSession: (input: CodexRuntimeBindSessionInput) => Promise<AgentRuntimeBinding>
+  getCodexRuntimeMcpStatus: (
+    input: CodexRuntimeMcpStatusInput,
+  ) => Promise<readonly CodexRuntimeMcpServerStatus[]>
+  startCodexRuntimeMcpOAuth: (
+    input: CodexRuntimeMcpOAuthInput,
+  ) => Promise<CodexRuntimeMcpOAuthStartResult>
+  waitForCodexRuntimeMcpOAuth: (
+    input: CodexRuntimeMcpOAuthInput,
+  ) => Promise<CodexRuntimeMcpOAuthCompletion>
+  cancelCodexRuntimeMcpOAuth: (input: CodexRuntimeMcpOAuthInput) => Promise<void>
   onCodexRuntimeInstallProgress: (
     callback: (progress: CodexRuntimeInstallProgressPayload) => void,
   ) => () => void
@@ -1632,6 +1647,22 @@ const electronAPI: ElectronAPI = {
 
   bindCodexRuntimeSession: (input: CodexRuntimeBindSessionInput) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION, input)
+  },
+
+  getCodexRuntimeMcpStatus: (input: CodexRuntimeMcpStatusInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_STATUS, input)
+  },
+
+  startCodexRuntimeMcpOAuth: (input: CodexRuntimeMcpOAuthInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_START, input)
+  },
+
+  waitForCodexRuntimeMcpOAuth: (input: CodexRuntimeMcpOAuthInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_WAIT, input)
+  },
+
+  cancelCodexRuntimeMcpOAuth: (input: CodexRuntimeMcpOAuthInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_CANCEL, input)
   },
 
   onCodexRuntimeInstallProgress: (
