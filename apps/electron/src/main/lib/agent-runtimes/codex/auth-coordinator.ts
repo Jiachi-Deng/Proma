@@ -14,7 +14,9 @@ import type {
   LogoutAccountResponse,
 } from './protocol/0.139.0/v2'
 
-export const DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS = 5 * 60_000
+// Browser OAuth may include a user-driven MFA challenge. Keep the wait bounded,
+// but long enough that reading an authenticator and returning to Proma is realistic.
+export const DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS = 15 * 60_000
 export const DEFAULT_CODEX_AUTH_MAX_PENDING_WAITS = 32
 export const DEFAULT_CODEX_AUTH_MAX_COMPLETED_LOGINS = 64
 

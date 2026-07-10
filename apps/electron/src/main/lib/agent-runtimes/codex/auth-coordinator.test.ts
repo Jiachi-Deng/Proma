@@ -5,6 +5,7 @@ import type {
 } from './app-server-transport'
 import {
   CodexAuthCoordinator,
+  DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS,
   type CodexAuthClock,
   type CodexAuthCoordinatorOptions,
   type CodexAuthTransport,
@@ -189,6 +190,22 @@ describe('CodexAuthCoordinator', () => {
       },
     })
     expect(clock.pendingTimerCount()).toBe(0)
+  })
+
+  test('keeps the default browser wait open for a bounded MFA window', async () => {
+    const { coordinator, clock } = createHarness()
+    const outcome = captureOutcome(coordinator.waitForLogin('mfa-login'))
+
+    await clock.advance(DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS - 1)
+    expect(clock.pendingTimerCount()).toBe(1)
+    await clock.advance(1)
+    expect(await outcome).toMatchObject({
+      status: 'rejected',
+      error: {
+        code: 'wait_timeout',
+        loginId: 'mfa-login',
+      },
+    })
   })
 
   test('supports local AbortSignal cancellation without issuing a server request', async () => {
