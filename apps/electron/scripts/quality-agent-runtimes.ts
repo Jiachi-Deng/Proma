@@ -29,6 +29,8 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/auth-coordinator.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/redacting-log-sink.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/catalog.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/release-trust.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/release-catalog.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/signature.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/installer.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/runtime-event-store.test.ts',
