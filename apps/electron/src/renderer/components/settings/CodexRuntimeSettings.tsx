@@ -125,7 +125,7 @@ export function getCodexRuntimeMcpSessionTarget(
   const providerSessionId = binding.providerSessionId?.trim()
   if (
     binding.kind !== 'codex-app-server'
-    || binding.capabilitySetVersion !== 'codex-capabilities-v2'
+    || binding.capabilitySetVersion !== 'codex-workspace-write-v2'
     || !providerSessionId
   ) {
     return null

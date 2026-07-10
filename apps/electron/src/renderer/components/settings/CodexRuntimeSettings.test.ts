@@ -244,7 +244,7 @@ describe('Codex Runtime MCP capability gate', () => {
     profileId: 'profile-1',
     providerSessionId: 'thread-1',
     adapterVersion: '2',
-    capabilitySetVersion: 'codex-capabilities-v2',
+    capabilitySetVersion: 'codex-workspace-write-v2',
     boundAt: 1,
   }
 
@@ -274,6 +274,9 @@ describe('Codex Runtime MCP capability gate', () => {
     ], 'session-1')).toBeNull()
     expect(getCodexRuntimeMcpSessionTarget([
       createSession({ ...capableBinding, capabilitySetVersion: 'codex-workspace-write-v1' }),
+    ], 'session-1')).toBeNull()
+    expect(getCodexRuntimeMcpSessionTarget([
+      createSession({ ...capableBinding, capabilitySetVersion: 'codex-capabilities-v2' }),
     ], 'session-1')).toBeNull()
     expect(getCodexRuntimeMcpSessionTarget([
       createSession({ ...capableBinding, providerSessionId: undefined }),
@@ -317,7 +320,7 @@ describe('Codex Runtime MCP source boundary', () => {
   test('gates the section with the derived current-session target', () => {
     expect(source).toContain('getCodexRuntimeMcpSessionTarget(agentSessions, currentSessionId)')
     expect(source).toContain('{mcpTarget && (')
-    expect(source).toContain("binding.capabilitySetVersion !== 'codex-capabilities-v2'")
+    expect(source).toContain("binding.capabilitySetVersion !== 'codex-workspace-write-v2'")
     expect(source).toContain("binding.kind !== 'codex-app-server'")
     expect(source).toContain('binding.providerSessionId?.trim()')
   })
