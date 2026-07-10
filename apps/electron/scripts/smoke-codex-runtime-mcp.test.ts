@@ -27,6 +27,7 @@ import {
   snapshotCodexRuntimeMcpObservedRoots,
   validateCodexRuntimeMcpInventory,
   validateCodexRuntimeMcpObservedRootsUnchanged,
+  validateCodexRuntimeMcpServiceStatus,
   type CodexRuntimeMcpSmokeErrorCode,
 } from './smoke-codex-runtime-mcp'
 
@@ -266,6 +267,39 @@ describe('Codex MCP inventory validation', () => {
       () => validateCodexRuntimeMcpInventory(tooManyTools, validToolResult()),
       'mcp_status_invalid',
     )
+  })
+})
+
+describe('Codex MCP runtime service validation', () => {
+  test('accepts the renderer-safe fixed-version status summary', () => {
+    expect(validateCodexRuntimeMcpServiceStatus([{
+      name: CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME,
+      connected: false,
+      authStatus: 'unsupported',
+      toolNames: [],
+    }])).toBeUndefined()
+  })
+
+  test('fails closed for missing, duplicate, augmented, or malformed summaries', () => {
+    const valid = {
+      name: CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME,
+      connected: true,
+      authStatus: 'oAuth',
+      toolNames: [CODEX_RUNTIME_MCP_SMOKE_TOOL_NAME],
+    }
+    for (const value of [
+      [],
+      [valid, { ...valid }],
+      [{ ...valid, authorizationUrl: 'https://secret.example.test' }],
+      [{ ...valid, connected: 'yes' }],
+      [{ ...valid, authStatus: 'provider-secret-status' }],
+      [{ ...valid, toolNames: [`bad\nname`] }],
+    ]) {
+      expectSmokeCode(
+        () => validateCodexRuntimeMcpServiceStatus(value),
+        'mcp_status_invalid',
+      )
+    }
   })
 })
 

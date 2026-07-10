@@ -25,6 +25,7 @@ import {
   type NodeCodexAppServerProcess,
 } from '../src/main/lib/agent-runtimes/codex/node-process-adapter'
 import { CodexProfileStore } from '../src/main/lib/agent-runtimes/codex/profile-store'
+import { CodexRuntimeMcpService } from '../src/main/lib/agent-runtimes/codex/runtime-mcp-service'
 import { CODEX_APP_SERVER_PROTOCOL } from '../src/main/lib/agent-runtimes/codex/protocol-metadata'
 import type {
   ListMcpServerStatusParams,
@@ -520,6 +521,20 @@ export async function runCodexRuntimeMcpSmoke(
     )
     const threadId = readThreadId(thread)
     inventory = await pollMcpInventory(lease.transport, threadId)
+    const runtimeMcpService = new CodexRuntimeMcpService({
+      profileStore,
+      supervisor,
+    })
+    try {
+      const statuses = await withHardTimeout(
+        runtimeMcpService.listStatus(profile.id, threadId),
+        'mcp_status_invalid',
+        REQUEST_TIMEOUT_MS,
+      )
+      validateCodexRuntimeMcpServiceStatus(statuses)
+    } finally {
+      runtimeMcpService.dispose()
+    }
     composition.mcpPid = readMcpPid(fixture.serverPidPath)
     if (!isProcessAlive(composition.mcpPid)) {
       throw new CodexRuntimeMcpSmokeError('mcp_server_invalid')
@@ -552,6 +567,36 @@ export async function runCodexRuntimeMcpSmoke(
     throw new CodexRuntimeMcpSmokeError('internal_error')
   }
   return createCodexRuntimeMcpSmokeResult(activeRuntime, inventory, cleanupResult)
+}
+
+export function validateCodexRuntimeMcpServiceStatus(value: unknown): void {
+  if (!Array.isArray(value) || value.length > MAX_STATUS_ENTRIES) {
+    throw new CodexRuntimeMcpSmokeError('mcp_status_invalid')
+  }
+  const matches = value.filter((entry) => (
+    isPlainRecord(entry)
+    && entry.name === CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME
+  ))
+  if (matches.length !== 1) {
+    throw new CodexRuntimeMcpSmokeError('mcp_status_invalid')
+  }
+  const match = matches[0]!
+  if (Object.keys(match).sort().join('\0')
+      !== ['authStatus', 'connected', 'name', 'toolNames'].join('\0')
+    || typeof match.connected !== 'boolean'
+    || !['unsupported', 'notLoggedIn', 'bearerToken', 'oAuth'].includes(
+      String(match.authStatus),
+    )
+    || !Array.isArray(match.toolNames)
+    || match.toolNames.length > MAX_TOOL_ENTRIES
+    || match.toolNames.some(toolName => (
+      typeof toolName !== 'string'
+      || toolName.length === 0
+      || toolName.length > 256
+      || /[\u0000-\u001f\u007f]/u.test(toolName)
+    ))) {
+    throw new CodexRuntimeMcpSmokeError('mcp_status_invalid')
+  }
 }
 
 async function pollMcpInventory(
