@@ -96,6 +96,14 @@ export function getCodexRuntimeErrorMessage(error: unknown, fallback: string): s
   return fallback
 }
 
+export function getCodexRuntimeLoginWaitErrorMessage(error: unknown): string {
+  const message = getCodexRuntimeErrorMessage(error, '')
+  if (!message) return '无法确认 ChatGPT 登录结果，请重试'
+  return /timed?\s*out|timeout/i.test(message)
+    ? 'ChatGPT 登录超时，请重试'
+    : 'ChatGPT 登录失败，请重试'
+}
+
 export function formatCodexRuntimeByteCount(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB'] as const
@@ -275,7 +283,7 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
         && activeLoginRef.current === activeLogin
         && !activeLogin.cancelRequested
       ) {
-        setError(getCodexRuntimeErrorMessage(waitError, '等待 ChatGPT 登录结果失败'))
+        setError(getCodexRuntimeLoginWaitErrorMessage(waitError))
       }
     } finally {
       if (activeLoginRef.current === activeLogin) {

@@ -10,6 +10,7 @@ import {
   getCodexRuntimeErrorMessage,
   getCodexRuntimeInstallProgressPercent,
   getCodexRuntimeLoginCompletionError,
+  getCodexRuntimeLoginWaitErrorMessage,
   shouldRenderCodexRuntimeSettings,
 } from './CodexRuntimeSettings'
 
@@ -97,10 +98,45 @@ describe('Codex Runtime login and session binding affordances', () => {
     )
   })
 
-  test('given an Error, string, or unknown value when presenting failure then it chooses a useful message', () => {
-    expect(getCodexRuntimeErrorMessage(new Error('IPC failed'), 'fallback')).toBe('IPC failed')
-    expect(getCodexRuntimeErrorMessage('  canceled  ', 'fallback')).toBe('canceled')
-    expect(getCodexRuntimeErrorMessage({ code: 'UNKNOWN' }, 'fallback')).toBe('fallback')
+  test('given an IPC-wrapped login wait timeout when mapping it then internal details stay hidden', () => {
+    const error = new Error(
+      "Error invoking remote method 'codex-runtime:login-wait': CodexAuthCoordinatorError: Timed out waiting for Codex login completion at /Users/example/auth-coordinator.ts:305",
+    )
+
+    expect(getCodexRuntimeLoginWaitErrorMessage(error)).toBe('ChatGPT 登录超时，请重试')
+  })
+
+  test('given a non-timeout login wait failure when mapping it then a generic failure is shown', () => {
+    expect(getCodexRuntimeLoginWaitErrorMessage(
+      new Error('CodexAuthCoordinatorError: Codex login wait limit reached'),
+    )).toBe('ChatGPT 登录失败，请重试')
+    expect(getCodexRuntimeLoginWaitErrorMessage('request failed')).toBe(
+      'ChatGPT 登录失败，请重试',
+    )
+  })
+
+  test('given an unknown login wait error when mapping it then a safe fallback is shown', () => {
+    expect(getCodexRuntimeLoginWaitErrorMessage({ code: 'UNKNOWN' })).toBe(
+      '无法确认 ChatGPT 登录结果，请重试',
+    )
+    expect(getCodexRuntimeLoginWaitErrorMessage(null)).toBe(
+      '无法确认 ChatGPT 登录结果，请重试',
+    )
+  })
+
+  test('given existing install or account errors when presenting them then their messages stay unchanged', () => {
+    expect(getCodexRuntimeErrorMessage(
+      new Error('下载失败：磁盘空间不足'),
+      'Codex Runtime 安装失败',
+    )).toBe('下载失败：磁盘空间不足')
+    expect(getCodexRuntimeErrorMessage(
+      '  账户刷新失败  ',
+      '刷新 ChatGPT 账户失败',
+    )).toBe('账户刷新失败')
+    expect(getCodexRuntimeErrorMessage(
+      { code: 'UNKNOWN' },
+      '退出 ChatGPT 账户失败',
+    )).toBe('退出 ChatGPT 账户失败')
   })
 })
 
