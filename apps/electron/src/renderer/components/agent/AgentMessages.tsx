@@ -43,6 +43,7 @@ import {
   selectPresentationHistoryForRenderer,
   type PresentationHistoryGroup,
 } from './agent-presentation-history'
+import { shouldFallbackToSDKHistory } from './presentation-sdk-fallback'
 import type {
   AgentEventUsage,
   AgentPresentationItem,
@@ -609,18 +610,20 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
     return ids
   }, [allSDKMessages])
 
-  // 首个 Presentation UI 切片只接管已完成的纯文本历史。任何实时消息、
-  // Claude 专属历史操作、复杂项目或失败恢复语义都会整段回退 SDKMessage，
-  // 从而避免重复渲染或能力缩水。
+  const sdkFallbackRequired = React.useMemo(() => {
+    return presentationItems?.[0]?.source.runtime === 'claude-sdk'
+      && shouldFallbackToSDKHistory(allSDKMessages)
+  }, [allSDKMessages, presentationItems])
+
+  // Presentation 必须整段接管；任何实时状态、失败恢复或公共协议尚未表达的
+  // Claude SDK 能力都会回退 SDKMessage，避免重复渲染或能力缩水。
   const presentationGroups = React.useMemo(() => {
     return selectPresentationHistoryForRenderer(presentationItems, {
       streaming,
       hasLiveMessages: (liveMessages?.length ?? 0) > 0,
-      hasForkAction: onFork !== undefined,
-      hasRewindAction: onRewind !== undefined,
-      hasCompactAction: onCompact !== undefined,
+      sdkFallbackRequired,
     })
-  }, [presentationItems, streaming, liveMessages, onFork, onRewind, onCompact])
+  }, [presentationItems, streaming, liveMessages, sdkFallbackRequired])
   const usingPresentationHistory = presentationGroups !== null
   const hasContent = usingPresentationHistory
     ? presentationGroups.length > 0

@@ -48,9 +48,7 @@ export type PresentationAssistantContentItem =
 export interface PresentationHistorySelectionOptions {
   readonly streaming: boolean
   readonly hasLiveMessages: boolean
-  readonly hasForkAction: boolean
-  readonly hasRewindAction: boolean
-  readonly hasCompactAction: boolean
+  readonly sdkFallbackRequired: boolean
 }
 
 export type PresentationHistoryGroup =
@@ -88,11 +86,14 @@ function collapseUpdates(items: readonly AgentPresentationItem[]): readonly Agen
   const collapsed: AgentPresentationItem[] = []
   const indexesById = new Map<string, number>()
   let sessionId: string | undefined
+  let runtime: AgentPresentationItem['source']['runtime'] | undefined
 
   for (const item of items) {
     if (!isAgentPresentationItem(item)) return null
     if (sessionId === undefined) sessionId = item.source.sessionId
     else if (item.source.sessionId !== sessionId) return null
+    if (runtime === undefined) runtime = item.source.runtime
+    else if (item.source.runtime !== runtime) return null
 
     const existingIndex = indexesById.get(item.id)
     if (existingIndex === undefined) {
@@ -256,9 +257,7 @@ export function selectPresentationHistoryForRenderer(
     !items
     || options.streaming
     || options.hasLiveMessages
-    || options.hasForkAction
-    || options.hasRewindAction
-    || options.hasCompactAction
+    || options.sdkFallbackRequired
   ) return null
 
   const groups = buildPresentationHistory(items)

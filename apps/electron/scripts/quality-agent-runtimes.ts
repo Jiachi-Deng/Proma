@@ -81,6 +81,7 @@ const steps = [
       'apps/electron/src/renderer/components/settings/CodexRuntimeSettings.test.ts',
       'apps/electron/src/renderer/components/agent/AgentView-runtime-policy.test.ts',
       'apps/electron/src/renderer/components/agent/agent-presentation-history.test.ts',
+      'apps/electron/src/renderer/components/agent/presentation-sdk-fallback.test.ts',
       'apps/electron/src/renderer/components/agent/PresentationMessageHistory.test.tsx',
       'apps/electron/src/renderer/components/agent/PresentationToolBlock.test.tsx',
       'apps/electron/src/renderer/components/agent/PresentationFileChangeBlock.test.tsx',

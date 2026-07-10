@@ -292,6 +292,15 @@ describe('buildPresentationHistory', () => {
     ])).toBeNull()
   })
 
+  test('rejects a mixed Runtime history even when the session ID matches', () => {
+    expect(buildPresentationHistory([
+      message('user-1', 'user', 'Question'),
+      message('assistant-1', 'assistant', 'Answer', {
+        source: { ...source(), runtime: 'claude-sdk' },
+      }),
+    ])).toBeNull()
+  })
+
   test('rejects orphaned assistant records', () => {
     const user = message('user-1', 'user', 'Question')
     const answer = message('assistant-1', 'assistant', 'Answer')
@@ -338,9 +347,7 @@ describe('selectPresentationHistoryForRenderer', () => {
   const idleOptions: PresentationHistorySelectionOptions = {
     streaming: false,
     hasLiveMessages: false,
-    hasForkAction: false,
-    hasRewindAction: false,
-    hasCompactAction: false,
+    sdkFallbackRequired: false,
   }
   const completedHistory = [
     message('user-1', 'user', 'Question'),
@@ -357,9 +364,7 @@ describe('selectPresentationHistoryForRenderer', () => {
   test.each([
     'streaming',
     'hasLiveMessages',
-    'hasForkAction',
-    'hasRewindAction',
-    'hasCompactAction',
+    'sdkFallbackRequired',
   ] as const)('falls back when %s is active', (option) => {
     expect(selectPresentationHistoryForRenderer(completedHistory, {
       ...idleOptions,
@@ -389,7 +394,9 @@ describe('getPresentationAssistantActionId', () => {
       source: { ...source(), runtime: 'claude-sdk', eventId: 'uuid-2' },
     })
     const result = buildPresentationHistory([
-      message('user-1', 'user', 'Question'),
+      message('user-1', 'user', 'Question', {
+        source: { ...source(), runtime: 'claude-sdk', eventId: 'user-uuid' },
+      }),
       first,
       second,
     ])
