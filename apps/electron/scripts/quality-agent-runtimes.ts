@@ -18,6 +18,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-presentation/presentation-id.test.ts',
       'apps/electron/src/main/lib/agent-presentation/agent-presentation-boundary.test.ts',
       'apps/electron/src/main/lib/agent-presentation/claude-presentation-projector.test.ts',
+      'apps/electron/src/main/lib/agent-presentation/claude-presentation-source.test.ts',
       'apps/electron/src/main/lib/agent-presentation/codex-presentation-projector.test.ts',
       'apps/electron/src/main/lib/agent-presentation/codex-presentation-source.test.ts',
       'apps/electron/src/main/lib/agent-presentation/presentation-source-fingerprint.test.ts',

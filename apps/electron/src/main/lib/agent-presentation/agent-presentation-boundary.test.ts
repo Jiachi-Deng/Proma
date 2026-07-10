@@ -11,6 +11,7 @@ const productionRoots = [
 const dormantModuleNames = [
   'presentation-id',
   'claude-presentation-projector',
+  'claude-presentation-source',
   'codex-presentation-projector',
   'presentation-source-fingerprint',
   'presentation-sidecar-store',
