@@ -41,6 +41,7 @@
     "smoke:host-apps-start:openscience": "bun run build:main && bun run build:preload && bun run build:resources && bun run scripts/smoke-host-apps.ts --start-openscience",
     "quality:agent-runtimes": "bun run scripts/quality-agent-runtimes.ts",
     "quality:host-apps": "bun run scripts/quality-host-apps.ts",
+    "package:codex-runtime": "bun run scripts/package-codex-runtime.ts",
     "package:host-app:open-design": "bun run scripts/package-open-design-host-app.ts",
     "package:host-app:openscience": "bun run scripts/package-openscience-host-app.ts",
     "package:host-app:runtime-pack": "bun run scripts/package-host-app-runtime-pack.ts",

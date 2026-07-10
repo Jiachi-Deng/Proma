@@ -20,6 +20,8 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/feature-policy.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/claude/claude-runtime-env.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/claude/claude-runtime-controller.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/protocol-metadata.test.ts',
+      'apps/electron/scripts/package-codex-runtime.test.ts',
     ],
   },
   {
