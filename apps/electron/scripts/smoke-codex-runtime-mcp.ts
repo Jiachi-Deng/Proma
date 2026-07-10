@@ -26,6 +26,7 @@ import {
 } from '../src/main/lib/agent-runtimes/codex/node-process-adapter'
 import { CodexProfileStore } from '../src/main/lib/agent-runtimes/codex/profile-store'
 import { CodexRuntimeMcpService } from '../src/main/lib/agent-runtimes/codex/runtime-mcp-service'
+import type { CodexMcpServersConfig } from '../src/main/lib/agent-runtimes/codex/codex-mcp-config'
 import { CODEX_APP_SERVER_PROTOCOL } from '../src/main/lib/agent-runtimes/codex/protocol-metadata'
 import type {
   ListMcpServerStatusParams,
@@ -420,7 +421,7 @@ export function createCodexRuntimeMcpThreadStartParams(
   }
   return Object.freeze({
     cwd,
-    ephemeral: true,
+    ephemeral: false,
     config: Object.freeze({
       mcp_servers: Object.freeze({
         [CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME]: Object.freeze({
@@ -505,15 +506,16 @@ export async function runCodexRuntimeMcpSmoke(
       REQUEST_TIMEOUT_MS,
     )
     composition.releaseLease = lease.release
+    const threadStartParams = createCodexRuntimeMcpThreadStartParams({
+      command: process.execPath,
+      cwd: fixture.workspaceRoot,
+      serverPath: fixture.serverPath,
+      serverPidPath: fixture.serverPidPath,
+    })
     const thread = await withHardTimeout(
       lease.transport.request<ThreadStartResponse>(
         'thread/start',
-        createCodexRuntimeMcpThreadStartParams({
-          command: process.execPath,
-          cwd: fixture.workspaceRoot,
-          serverPath: fixture.serverPath,
-          serverPidPath: fixture.serverPidPath,
-        }),
+        threadStartParams,
         { timeoutMs: REQUEST_TIMEOUT_MS },
       ),
       'mcp_server_invalid',
@@ -521,13 +523,54 @@ export async function runCodexRuntimeMcpSmoke(
     )
     const threadId = readThreadId(thread)
     inventory = await pollMcpInventory(lease.transport, threadId)
+    const injected = await withHardTimeout(
+      lease.transport.request<unknown>(
+        'thread/inject_items',
+        {
+          threadId,
+          items: [{
+            type: 'message',
+            role: 'user',
+            content: [{
+              type: 'input_text',
+              text: 'PROMA_MCP_RESUME_SMOKE_V1',
+            }],
+          }],
+        },
+        { timeoutMs: REQUEST_TIMEOUT_MS },
+      ),
+      'mcp_status_invalid',
+      REQUEST_TIMEOUT_MS,
+    )
+    if (!isPlainRecord(injected) || Object.keys(injected).length !== 0) {
+      throw new CodexRuntimeMcpSmokeError('mcp_status_invalid')
+    }
+
+    // Reproduce the packaged-app restart boundary: the status service must load
+    // a persisted thread into a fresh app-server generation before querying MCP.
+    const initialMcpPid = readMcpPid(fixture.serverPidPath)
+    composition.releaseLease?.()
+    composition.releaseLease = undefined
+    await withHardTimeout(
+      supervisor.terminateProfile(profile.id),
+      'process_cleanup_failed',
+      CLEANUP_TIMEOUT_MS,
+    )
+    if (!await waitForProcessExit(initialMcpPid, PROCESS_EXIT_TIMEOUT_MS)) {
+      throw new CodexRuntimeMcpSmokeError('process_cleanup_failed')
+    }
+    rmSync(fixture.serverPidPath, { force: true })
+
     const runtimeMcpService = new CodexRuntimeMcpService({
       profileStore,
       supervisor,
     })
     try {
       const statuses = await withHardTimeout(
-        runtimeMcpService.listStatus(profile.id, threadId),
+        runtimeMcpService.listStatus(profile.id, threadId, Object.freeze({
+          cwd: fixture.workspaceRoot,
+          mcpServers: threadStartParams.config!.mcp_servers as CodexMcpServersConfig,
+        })),
         'mcp_status_invalid',
         REQUEST_TIMEOUT_MS,
       )
@@ -536,6 +579,9 @@ export async function runCodexRuntimeMcpSmoke(
       runtimeMcpService.dispose()
     }
     composition.mcpPid = readMcpPid(fixture.serverPidPath)
+    if (composition.spawned.length !== 2) {
+      throw new CodexRuntimeMcpSmokeError('mcp_status_invalid')
+    }
     if (!isProcessAlive(composition.mcpPid)) {
       throw new CodexRuntimeMcpSmokeError('mcp_server_invalid')
     }

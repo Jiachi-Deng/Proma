@@ -10,6 +10,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { CodexMcpServersConfig } from '../src/main/lib/agent-runtimes/codex/codex-mcp-config'
+import type { CodexRuntimeMcpThreadResumeContext } from '../src/main/lib/agent-runtimes/codex/runtime-mcp-service'
 import {
   CODEX_RUNTIME_MCP_SMOKE_RESULT_SCHEMA_VERSION,
   CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME,
@@ -23,6 +25,7 @@ import {
   createCodexRuntimeMcpThreadStartParams,
   parseCodexRuntimeMcpSmokeArgs,
   resolveCodexRuntimeMcpSmokeRoots,
+  runCodexRuntimeMcpSmoke,
   runCodexRuntimeMcpStdioServer,
   snapshotCodexRuntimeMcpObservedRoots,
   validateCodexRuntimeMcpInventory,
@@ -129,7 +132,7 @@ describe('Codex runtime MCP smoke root validation', () => {
 })
 
 describe('Codex runtime MCP thread configuration', () => {
-  test('builds a bounded, approval-gated stdio server config without env or headers', () => {
+  test('builds a persistent, approval-gated stdio server config without env or headers', () => {
     const root = createTempRoot()
     const input = {
       command: '/usr/bin/bun',
@@ -141,7 +144,7 @@ describe('Codex runtime MCP thread configuration', () => {
 
     expect(params).toEqual({
       cwd: input.cwd,
-      ephemeral: true,
+      ephemeral: false,
       config: {
         mcp_servers: {
           [CODEX_RUNTIME_MCP_SMOKE_SERVER_CONFIG_NAME]: {
@@ -156,6 +159,66 @@ describe('Codex runtime MCP thread configuration', () => {
     })
     expect(Object.isFrozen(params)).toBe(true)
     expect(JSON.stringify(params)).not.toMatch(/env|header|secret|token|authorization/i)
+  })
+
+  test('restarts the app-server before listing status with the exact thread/start context', () => {
+    const root = createTempRoot()
+    const input = {
+      command: '/usr/bin/bun',
+      cwd: path.join(root, 'workspace'),
+      serverPath: path.join(root, 'server.mjs'),
+      serverPidPath: path.join(root, 'server.pid'),
+    }
+    const params = createCodexRuntimeMcpThreadStartParams(input)
+    const resumeContext = Object.freeze({
+      cwd: params.cwd!,
+      mcpServers: params.config!.mcp_servers as CodexMcpServersConfig,
+    }) satisfies CodexRuntimeMcpThreadResumeContext
+
+    expect(resumeContext.cwd).toBe(input.cwd)
+    expect(resumeContext.mcpServers).toBe(params.config!.mcp_servers)
+    expect(Object.isFrozen(resumeContext)).toBe(true)
+
+    const source = runCodexRuntimeMcpSmoke.toString()
+    expect(source).toMatch(
+      /const threadStartParams = createCodexRuntimeMcpThreadStartParams\(\{\s*command: process\.execPath,\s*cwd: fixture\.workspaceRoot,\s*serverPath: fixture\.serverPath,\s*serverPidPath: fixture\.serverPidPath\s*\}\)/,
+    )
+    expect(source).toMatch(
+      /request\(\s*["']thread\/start["'],\s*threadStartParams,\s*\{\s*timeoutMs: REQUEST_TIMEOUT_MS\s*\}\s*\)/,
+    )
+    expect(source).toMatch(
+      /listStatus\(\s*profile\.id,\s*threadId,\s*Object\.freeze\(\{\s*cwd: fixture\.workspaceRoot,\s*mcpServers: threadStartParams\.config\.mcp_servers\s*\}\)\s*\)/,
+    )
+
+    const threadStartIndex = source.indexOf('request("thread/start", threadStartParams')
+    const inventoryIndex = source.indexOf('pollMcpInventory(lease.transport, threadId)')
+    const persistenceIndex = source.indexOf('thread/inject_items', inventoryIndex)
+    const firstMcpPidIndex = source.indexOf('readMcpPid(fixture.serverPidPath)', persistenceIndex)
+    const terminateProfileIndex = source.indexOf('terminateProfile(', firstMcpPidIndex)
+    const firstMcpExitIndex = source.indexOf('waitForProcessExit(', terminateProfileIndex)
+    const pidFileRemovalIndex = source.search(
+      /rmSync\(fixture\.serverPidPath,\s*\{\s*force:\s*(?:true|!0)\s*\}\)/,
+    )
+    const listStatusIndex = source.indexOf('runtimeMcpService.listStatus(', pidFileRemovalIndex)
+    const secondMcpPidIndex = source.indexOf(
+      'readMcpPid(fixture.serverPidPath)',
+      firstMcpPidIndex + 1,
+    )
+    expect(source).toContain('composition.spawned.length !== 2')
+
+    const restartSequence = [
+      threadStartIndex,
+      inventoryIndex,
+      persistenceIndex,
+      firstMcpPidIndex,
+      terminateProfileIndex,
+      firstMcpExitIndex,
+      pidFileRemovalIndex,
+      listStatusIndex,
+      secondMcpPidIndex,
+    ]
+    expect(restartSequence.every(index => index >= 0)).toBe(true)
+    expect(restartSequence).toEqual([...restartSequence].sort((left, right) => left - right))
   })
 
   test('rejects relative, malformed, aliased, and augmented config paths', () => {
