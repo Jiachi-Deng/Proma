@@ -52,6 +52,7 @@ import {
   getAgentSessionMessagesPath,
   getAgentSessionWorkspacePath,
   getAgentWorkspacesDir,
+  getConfigDir,
   getWorkspaceFilesDir,
 } from './config-paths'
 import {
@@ -85,6 +86,15 @@ import {
   type HostAgentRuntimeBridge,
 } from './host-agent-broker/runtime-executor'
 import { HostRuntimeSessionRegistry } from './host-agent-broker/runtime-session-registry'
+import { ModuleGrantService } from './host-agent-broker/module-grant'
+import {
+  HostAgentBrokerServer,
+  type HostAgentBrokerAddress,
+} from './host-agent-broker/server'
+import {
+  HostAppGrantCoordinator,
+  type HostAppGrantLaunchResult,
+} from './host-agent-broker/host-app-grant-coordinator'
 import { AgentHostInteractionService } from './agent-host-interaction-service'
 import { readClaudePresentationSourceSnapshot } from './agent-presentation/claude-presentation-source'
 import { readCodexPresentationSource } from './agent-presentation/codex-presentation-source'
@@ -173,6 +183,56 @@ export const agentHostRuntimeExecutor = hostAgentRuntimeBridge
   ? new HostAgentRuntimeExecutor({
       bridge: hostAgentRuntimeBridge,
       registry: hostRuntimeSessionRegistry,
+    })
+  : null
+const agentHostModuleGrantService = agentHostRuntimeExecutor
+  ? new ModuleGrantService({
+      rootDir: join(getConfigDir(), 'host-agent-grants'),
+    })
+  : null
+const agentHostBrokerServer = agentHostRuntimeExecutor && agentHostModuleGrantService
+  ? new HostAgentBrokerServer({
+      authenticator: agentHostModuleGrantService,
+      executor: agentHostRuntimeExecutor,
+    })
+  : null
+let agentHostBrokerAddress: HostAgentBrokerAddress | undefined
+const agentHostAppGrantCoordinator = agentHostBrokerServer && agentHostModuleGrantService
+  ? new HostAppGrantCoordinator({
+      grantService: agentHostModuleGrantService,
+      broker: agentHostBrokerServer,
+      getBrokerAddress: () => {
+        if (!agentHostBrokerAddress) throw new Error('Host Agent broker 尚未监听')
+        return agentHostBrokerAddress
+      },
+    })
+  : null
+
+export interface OpenDesignHostAgentLaunchInput {
+  readonly lifecycleId: string
+  readonly workspaceRoots: readonly string[]
+}
+
+export interface OpenDesignHostAgentAccess {
+  issueForLaunch(input: OpenDesignHostAgentLaunchInput): Promise<HostAppGrantLaunchResult>
+  revokeLifecycle(lifecycleId: string): Promise<void>
+}
+
+export const openDesignHostAgentAccess: OpenDesignHostAgentAccess | null = (
+  agentHostBrokerServer && agentHostAppGrantCoordinator
+)
+  ? Object.freeze({
+      issueForLaunch: async (input: OpenDesignHostAgentLaunchInput) => {
+        agentHostBrokerAddress = await agentHostBrokerServer.start()
+        return agentHostAppGrantCoordinator.issueForLaunch({
+          moduleId: 'open-design',
+          lifecycleId: input.lifecycleId,
+          workspaceRoots: input.workspaceRoots,
+        })
+      },
+      revokeLifecycle: (lifecycleId: string) => (
+        agentHostAppGrantCoordinator.revokeLifecycle(lifecycleId)
+      ),
     })
   : null
 const agentPresentationRebuildService = runtimeFeaturePolicy.agentPresentationV2
@@ -1164,6 +1224,21 @@ export function stopAllAgents(): void {
   void (async () => {
     let firstFailure: unknown
     try {
+      await agentHostAppGrantCoordinator?.dispose()
+    } catch (error) {
+      firstFailure = error
+    }
+    try {
+      await agentHostBrokerServer?.close()
+    } catch (error) {
+      firstFailure ??= error
+    }
+    try {
+      await agentHostModuleGrantService?.dispose()
+    } catch (error) {
+      firstFailure ??= error
+    }
+    try {
       await codexRuntimeHost?.setup.dispose()
     } catch (error) {
       firstFailure = error
@@ -1189,6 +1264,7 @@ export function stopAllAgents(): void {
     } catch (error) {
       firstFailure ??= error
     }
+    hostRuntimeSessionRegistry.dispose()
 
     if (firstFailure) throw firstFailure
   })().catch((error) => {

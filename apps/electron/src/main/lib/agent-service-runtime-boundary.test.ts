@@ -128,6 +128,16 @@ describe('Agent service runtime boundary', () => {
     expect(hostBinding).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
     expect(hostBinding).toContain('host.profileStore.getRuntimeProfile(setup.profileId)')
     expect(hostBinding).not.toContain('CODEX_READ_ONLY_CAPABILITY_SET_VERSION')
+
+    const broker = variableInitializer('agentHostBrokerServer').getText(sourceFile)
+    expect(broker).toContain('agentHostRuntimeExecutor && agentHostModuleGrantService')
+    expect(broker).toContain('new HostAgentBrokerServer')
+    expect(broker).not.toContain('.start(')
+
+    const access = variableInitializer('openDesignHostAgentAccess').getText(sourceFile)
+    expect(access).toContain('agentHostBrokerServer.start()')
+    expect(access).toContain("moduleId: 'open-design'")
+    expect(access).toContain('agentHostAppGrantCoordinator.revokeLifecycle(lifecycleId)')
   })
 
   test('rejects Codex headless runs before either runtime execution branch', () => {
@@ -248,13 +258,19 @@ describe('Agent service runtime boundary', () => {
 
   test('closes runtime interaction lifecycles before disposing the shared broker', () => {
     const shutdown = functionBody('stopAllAgents')
+    const hostGrantDispose = shutdown.indexOf('agentHostAppGrantCoordinator?.dispose()')
+    const hostBrokerClose = shutdown.indexOf('agentHostBrokerServer?.close()')
     const routerDispose = shutdown.indexOf('runtimeDisposal = runtimeRouter.dispose()')
     const brokerDispose = shutdown.indexOf('agentHostInteractionService.dispose()', routerDispose)
 
+    expect(hostGrantDispose).toBeGreaterThan(-1)
+    expect(hostBrokerClose).toBeGreaterThan(hostGrantDispose)
+    expect(routerDispose).toBeGreaterThan(hostBrokerClose)
     expect(routerDispose).toBeGreaterThan(-1)
     expect(brokerDispose).toBeGreaterThan(routerDispose)
     expect(shutdown).toContain('await codexRuntimeHost?.setup.dispose()')
     expect(shutdown).toContain('await runtimeDisposal')
+    expect(shutdown).toContain('hostRuntimeSessionRegistry.dispose()')
   })
 
   test('rebuilds inactive Codex SDKMessage cache from Runtime Events without fallback', () => {
