@@ -6,6 +6,7 @@ import type {
 } from './app-server-supervisor'
 import {
   createNodeProcessAdapter,
+  requireNodeChildProcess,
   type NodeCodexAppServerProcess,
   type NodeProcessKill,
   type NodeProcessSpawn,
@@ -232,6 +233,17 @@ describe('NodeProcessAdapter', () => {
     })
 
     expect(() => createProcess(createSpawnSpec())).toThrow(failure)
+  })
+
+  test('exposes the exact Node child only through the checked composition helper', () => {
+    const harness = createHarness()
+    const processHandle = harness.createProcess()
+
+    expect(requireNodeChildProcess(processHandle)).toBe(harness.child.asChildProcess())
+    expect(() => requireNodeChildProcess({
+      ...processHandle,
+      stdin: new PassThrough(),
+    })).toThrow('not backed by a Node child process')
   })
 })
 

@@ -119,6 +119,19 @@ export function createNodeProcessAdapter(
   }
 }
 
+export function requireNodeChildProcess(
+  processHandle: CodexAppServerProcess,
+): ChildProcessWithoutNullStreams {
+  const candidate = processHandle as Partial<NodeCodexAppServerProcess>
+  if (!candidate.childProcess
+    || candidate.childProcess.stdin !== processHandle.stdin
+    || candidate.childProcess.stdout !== processHandle.stdout
+    || candidate.childProcess.stderr !== processHandle.stderr) {
+    throw new TypeError('Codex process handle is not backed by a Node child process')
+  }
+  return candidate.childProcess
+}
+
 function observeExit(
   child: ChildProcessWithoutNullStreams,
   onSettled: () => void,
