@@ -32,6 +32,8 @@ import type {
   PresentationHistoryGroup,
 } from './agent-presentation-history'
 import { getPresentationAssistantActionId } from './agent-presentation-history'
+import { DurationBadge } from './AgentDurationBadge'
+import type { ClaudePresentationSDKFooter } from './presentation-sdk-footer'
 
 interface PresentationMessageHistoryProps {
   groups: readonly PresentationHistoryGroup[]
@@ -39,6 +41,7 @@ interface PresentationMessageHistoryProps {
   runtimeModelLabel?: string | null
   basePath?: string
   basePaths?: string[]
+  sdkFootersByAssistantEventId?: Readonly<Record<string, ClaudePresentationSDKFooter>>
   actionableAssistantEventIds?: ReadonlySet<string>
   onFork?: (eventId: string) => void
   onRewind?: (eventId: string) => void
@@ -115,6 +118,8 @@ function AssistantHistoryGroup({
   runtimeModelLabel,
   basePath,
   basePaths,
+  sdkFootersByAssistantEventId,
+  sdkFooterAssistantEventIds,
   actionableAssistantEventIds,
   onFork,
   onRewind,
@@ -124,6 +129,8 @@ function AssistantHistoryGroup({
   runtimeModelLabel?: string | null
   basePath?: string
   basePaths?: string[]
+  sdkFootersByAssistantEventId?: Readonly<Record<string, ClaudePresentationSDKFooter>>
+  sdkFooterAssistantEventIds?: ReadonlySet<string>
   actionableAssistantEventIds?: ReadonlySet<string>
   onFork?: (eventId: string) => void
   onRewind?: (eventId: string) => void
@@ -138,6 +145,13 @@ function AssistantHistoryGroup({
   const actionId = actionableAssistantEventIds
     ? getPresentationAssistantActionId(group, actionableAssistantEventIds)
     : null
+  const sdkFooterEventId = sdkFooterAssistantEventIds
+    ? getPresentationAssistantActionId(group, sdkFooterAssistantEventIds)
+    : null
+  const sdkFooter = sdkFooterEventId
+    ? sdkFootersByAssistantEventId?.[sdkFooterEventId]
+    : undefined
+  const showPresentationTokenBadge = totalTokens !== undefined && sdkFooter?.durationMs === undefined
 
   return (
     <Message
@@ -177,9 +191,12 @@ function AssistantHistoryGroup({
           <p className="text-sm text-destructive">{group.status.message}</p>
         )}
       </MessageContent>
-      {(text || totalTokens !== undefined || terminalLabel || (actionId && (onFork || onRewind))) && (
+      {(text || sdkFooter?.durationMs !== undefined || showPresentationTokenBadge || terminalLabel || (actionId && (onFork || onRewind))) && (
         <MessageActions className="min-h-[28px] justify-start pl-[46px] mt-0.5">
-          {totalTokens !== undefined && (
+          {sdkFooter?.durationMs !== undefined && (
+            <DurationBadge durationMs={sdkFooter.durationMs} usage={sdkFooter.usage} />
+          )}
+          {showPresentationTokenBadge && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="cursor-default text-[13px] tabular-nums text-muted-foreground/70">
@@ -233,11 +250,18 @@ export function PresentationMessageHistory({
   runtimeModelLabel,
   basePath,
   basePaths,
+  sdkFootersByAssistantEventId,
   actionableAssistantEventIds,
   onFork,
   onRewind,
 }: PresentationMessageHistoryProps): React.ReactElement {
   const userProfile = useAtomValue(userProfileAtom)
+  const sdkFooterAssistantEventIds = React.useMemo(
+    () => sdkFootersByAssistantEventId
+      ? new Set(Object.keys(sdkFootersByAssistantEventId))
+      : undefined,
+    [sdkFootersByAssistantEventId],
+  )
 
   return (
     <>
@@ -251,6 +275,8 @@ export function PresentationMessageHistory({
               runtimeModelLabel={runtimeModelLabel}
               basePath={basePath}
               basePaths={basePaths}
+              sdkFootersByAssistantEventId={sdkFootersByAssistantEventId}
+              sdkFooterAssistantEventIds={sdkFooterAssistantEventIds}
               actionableAssistantEventIds={actionableAssistantEventIds}
               onFork={onFork}
               onRewind={onRewind}

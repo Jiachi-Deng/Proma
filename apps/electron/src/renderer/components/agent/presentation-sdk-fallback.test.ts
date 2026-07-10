@@ -36,6 +36,23 @@ function commandHistory(result: unknown = 'ok'): SDKMessage[] {
   ]
 }
 
+function completedResultHistory(overrides: Record<string, unknown> = {}): SDKMessage[] {
+  return [
+    assistant([{ type: 'text', text: 'Done.' }], { uuid: 'assistant-1' }),
+    {
+      type: 'result',
+      subtype: 'success',
+      usage: {
+        input_tokens: 10,
+        output_tokens: 4,
+        cache_read_input_tokens: 2,
+        cache_creation_input_tokens: 1,
+      },
+      ...overrides,
+    } as SDKMessage,
+  ]
+}
+
 describe('shouldFallbackToSDKHistory', () => {
   test('allows empty and simple Claude text histories', () => {
     expect(shouldFallbackToSDKHistory([])).toBe(false)
@@ -94,17 +111,8 @@ describe('shouldFallbackToSDKHistory', () => {
     }
   })
 
-  test('allows a normal result and tool progress update', () => {
-    expect(shouldFallbackToSDKHistory([{
-      type: 'result',
-      subtype: 'success',
-      usage: {
-        input_tokens: 10,
-        output_tokens: 4,
-        cache_read_input_tokens: 2,
-        cache_creation_input_tokens: 1,
-      },
-    } as SDKMessage])).toBe(false)
+  test('allows a safely associated result and tool progress update', () => {
+    expect(shouldFallbackToSDKHistory(completedResultHistory())).toBe(false)
 
     expect(shouldFallbackToSDKHistory([{
       type: 'tool_progress',
@@ -113,6 +121,51 @@ describe('shouldFallbackToSDKHistory', () => {
       parent_tool_use_id: null,
       elapsed_time_seconds: 1.5,
     } as SDKMessage])).toBe(false)
+  })
+
+  test('allows result footer metadata only when the bridge can preserve it', () => {
+    expect(shouldFallbackToSDKHistory(completedResultHistory({
+      _durationMs: 1_250,
+      total_cost_usd: 0.0125,
+      modelUsage: {
+        'claude-sonnet-4-5': {
+          inputTokens: 10,
+          outputTokens: 4,
+          cacheReadInputTokens: 2,
+          cacheCreationInputTokens: 1,
+          webSearchRequests: 0,
+          costUSD: 0.0125,
+          contextWindow: 200_000,
+          maxOutputTokens: 64_000,
+        },
+      },
+    }))).toBe(false)
+
+    for (const overrides of [
+      { _durationMs: -1 },
+      { _durationMs: 1.5 },
+      { total_cost_usd: Number.NaN },
+      { modelUsage: { claude: { contextWindow: -1 } } },
+      { modelUsage: { claude: { contextWindow: 200_000, futureMetric: 1 } } },
+    ]) {
+      expect(shouldFallbackToSDKHistory(completedResultHistory(overrides))).toBe(true)
+    }
+  })
+
+  test('falls back for incomplete, unassociated, cross-turn, and duplicate results', () => {
+    expect(shouldFallbackToSDKHistory([completedResultHistory()[1]!])).toBe(true)
+    expect(shouldFallbackToSDKHistory(completedResultHistory({
+      usage: { input_tokens: 10 },
+    }))).toBe(true)
+    expect(shouldFallbackToSDKHistory([
+      assistant([{ type: 'text', text: 'first' }], { uuid: 'assistant-1' }),
+      completedResultHistory()[1]!,
+      assistant([{ type: 'text', text: 'second' }], { uuid: 'assistant-2' }),
+    ])).toBe(true)
+    expect(shouldFallbackToSDKHistory([
+      ...completedResultHistory(),
+      completedResultHistory()[1]!,
+    ])).toBe(true)
   })
 
   test('falls back for malformed blocks without invoking accessors', () => {

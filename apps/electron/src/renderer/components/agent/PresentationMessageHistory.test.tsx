@@ -266,6 +266,76 @@ describe('PresentationMessageHistory', () => {
     expect(withoutActions).not.toContain('lucide-split')
     expect(withoutActions).not.toContain('lucide-undo2')
   })
+
+  test('preserves the legacy Claude duration footer without duplicating token badges', () => {
+    const claudeGroups = buildPresentationHistory([
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'user:footer',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 1,
+        source: { runtime: 'claude-sdk', sessionId: 'session-footer', eventId: 'user-footer' },
+        role: 'user',
+        text: 'Question',
+        state: 'completed',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'assistant:footer',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 2,
+        source: { runtime: 'claude-sdk', sessionId: 'session-footer', eventId: 'assistant-footer' },
+        role: 'assistant',
+        text: 'Answer',
+        state: 'completed',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'usage:footer',
+        kind: 'usage',
+        durability: 'persistent',
+        timestamp: 3,
+        source: { runtime: 'claude-sdk', sessionId: 'session-footer' },
+        scope: 'turn',
+        total: {
+          totalTokens: 17,
+          inputTokens: 13,
+          cachedInputTokens: 3,
+          outputTokens: 4,
+          reasoningTokens: 0,
+        },
+      },
+    ])
+    expect(claudeGroups).not.toBeNull()
+    if (!claudeGroups) return
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <PresentationMessageHistory
+          groups={claudeGroups}
+          sdkFootersByAssistantEventId={{
+            'assistant-footer': {
+              durationMs: 1_250,
+              usage: {
+                inputTokens: 13,
+                outputTokens: 4,
+                cacheReadTokens: 2,
+                cacheCreationTokens: 1,
+              },
+            },
+          }}
+        />
+      </TooltipProvider>,
+    )
+
+    expect(html).toContain('1.3s')
+    expect(html).not.toContain('17 tokens')
+  })
 })
 
 describe('Presentation renderer integration contract', () => {
@@ -284,7 +354,11 @@ describe('Presentation renderer integration contract', () => {
     expect(agentMessages).toContain('const presentationGroups = React.useMemo')
     expect(agentMessages).toContain('selectPresentationHistoryForRenderer(presentationItems')
     expect(agentMessages).toContain('hasLiveMessages: (liveMessages?.length ?? 0) > 0')
-    expect(agentMessages).toContain('shouldFallbackToSDKHistory(allSDKMessages)')
+    expect(agentMessages).toContain(
+      'shouldFallbackToSDKHistory(allSDKMessages, claudePresentationSDKFooters)',
+    )
+    expect(agentMessages).toContain('extractClaudePresentationSDKFooters(allSDKMessages)')
+    expect(agentMessages).toContain('sdkFootersByAssistantEventId={')
     expect(agentMessages).toContain('sdkFallbackRequired,')
     expect(agentMessages).toContain('presentationGroups ? (')
     expect(agentMessages).toContain('<PresentationMessageHistory')

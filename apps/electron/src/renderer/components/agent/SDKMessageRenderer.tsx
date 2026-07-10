@@ -36,7 +36,7 @@ import {
 } from '@proma/session-core'
 export { groupIntoTurns, getGroupPreview, extractUserText } from '@proma/session-core'
 export type { MessageGroup, AssistantTurn } from '@proma/session-core'
-import { DurationBadge } from './AgentMessages'
+import { DurationBadge } from './AgentDurationBadge'
 import {
   Message,
   MessageHeader,

@@ -1,4 +1,8 @@
 import type { SDKMessage } from '@proma/shared'
+import {
+  extractClaudePresentationSDKFooters,
+  type ClaudePresentationSDKFooterIndex,
+} from './presentation-sdk-footer'
 
 const MAX_CONTAINER_SIZE = 50_000
 const MAX_GRAPH_DEPTH = 256
@@ -33,11 +37,19 @@ type DataRecord = Record<string, unknown>
  * Returns true unless the complete SDK history can be rendered from the
  * current AgentPresentationItem contract without dropping SDK-only behavior.
  */
-export function shouldFallbackToSDKHistory(messages: readonly SDKMessage[]): boolean {
+export function shouldFallbackToSDKHistory(
+  messages: readonly SDKMessage[],
+  footerIndex: ClaudePresentationSDKFooterIndex = extractClaudePresentationSDKFooters(messages),
+): boolean {
   // Descriptor inspection rejects accessors before structuredClone is used.
   // structuredClone then gives the browser renderer a Node-free Proxy check.
   if (!isSafeCloneableDataGraph(messages) || !Array.isArray(messages)) return true
   if (messages.length === 0) return false
+
+  // This full-history bridge is the capability boundary for result footer
+  // fields and their turn association. It preserves duration/token/cache data,
+  // plus cost/context metadata that the legacy tooltip currently does not show.
+  if (footerIndex.status !== 'ready') return true
 
   for (const message of messages) {
     if (!isPlainRecord(message) || envelopeNeedsSDK(message)) return true
@@ -160,26 +172,9 @@ function userNeedsSDK(message: DataRecord): boolean {
 
 function resultNeedsSDK(message: DataRecord): boolean {
   if (typeof message.subtype !== 'string' || !RESULT_SUBTYPES.has(message.subtype)) return true
-  if (!isPlainRecord(message.usage)) return true
 
-  const usage = message.usage
-  const input = usage.input_tokens
-  const output = usage.output_tokens
-  const cacheRead = hasOwn(usage, 'cache_read_input_tokens') ? usage.cache_read_input_tokens : 0
-  const cacheCreate = hasOwn(usage, 'cache_creation_input_tokens') ? usage.cache_creation_input_tokens : 0
-  if (![input, output, cacheRead, cacheCreate].every(isNonNegativeSafeInteger)) return true
-  if (!Number.isSafeInteger((input as number) + (cacheRead as number) + (cacheCreate as number))) return true
-  if (!Number.isSafeInteger(
-    (input as number) + (output as number) + (cacheRead as number) + (cacheCreate as number),
-  )) return true
-
-  // These fields are visible in the current SDK footer but are not represented
-  // by AgentPresentationUsageItem yet.
-  if (hasOwn(message, '_durationMs')
-    || hasOwn(message, 'total_cost_usd')
-    || hasOwn(message, 'modelUsage')) {
-    return true
-  }
+  // usage/_durationMs/total_cost_usd/modelUsage were already validated and
+  // associated with exactly one mainline turn by the footer bridge above.
 
   if (optionalArrayHasSDKOnlyContent(message, 'errors')) return true
   if (optionalStringHasSDKOnlyContent(message, 'terminal_reason')) return true

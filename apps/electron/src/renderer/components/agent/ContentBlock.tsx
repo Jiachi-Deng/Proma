@@ -27,7 +27,7 @@ import { ToolResultRenderer } from './tool-result-renderers'
 import { PreviewOpenButton } from './tool-result-renderers/preview-open-button'
 import { getTaskGetStatusLabel, parseTaskGetResult, type ParsedTaskGetResult } from './tool-result-renderers/task-get-result'
 import { parseTaskListResult, type ParsedTaskListItem } from './tool-result-renderers/task-list-result'
-import { formatDuration } from './AgentMessages'
+import { formatDuration } from './AgentDurationBadge'
 import type {
   SDKContentBlock,
   SDKMessage,
