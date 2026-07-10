@@ -62,6 +62,7 @@ import { buildExternalAgentRunActivation } from '@/lib/external-agent-run'
 import { upsertAgentSession, mergeFetchedAgentSessions } from '@/lib/agent-session-list'
 import { getAgentCompletionMarkers } from '@/lib/agent-completion-presence'
 import { getPlanModeChangeFromToolName, updatePlanModeSessionSet } from '@/lib/agent-plan-mode'
+import { isCodexTransientSDKMessage } from '@/lib/agent-runtime-message-policy'
 
 /** 触发右侧文件浏览器自动定位的写入类工具集合 */
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Update'])
@@ -617,9 +618,13 @@ export function useGlobalAgentListeners(): void {
         // Phase 2: 直接累积 SDKMessage 到 liveMessagesMapAtom（跳过 replay 消息，避免与持久化消息重复）
         if (payload.kind === 'sdk_message') {
           const msgRecord = payload.message as Record<string, unknown>
-          // prompt_suggestion 不是对话转录消息，不能进入 liveMessages（会被错误渲染到最后一条助手消息中）
-          // 它通过下方 legacyEvents 分支写入 agentPromptSuggestionsAtom，显示在输入框上方
-          if (msgRecord.type === 'prompt_suggestion') {
+          // Codex delta 投影只用于驱动下方 legacy streaming state。最终消息已由
+          // compatibility bridge 持久化，不能再进入 liveMessages 造成重复气泡。
+          if (isCodexTransientSDKMessage(payload.message)) {
+            // 跳过写入 liveMessages，继续执行 payloadToLegacyEvents。
+          } else if (msgRecord.type === 'prompt_suggestion') {
+            // prompt_suggestion 不是对话转录消息，不能进入 liveMessages（会被错误渲染到最后一条助手消息中）
+            // 它通过下方 legacyEvents 分支写入 agentPromptSuggestionsAtom，显示在输入框上方
             // 跳过写入 liveMessages
           } else if (msgRecord.type === 'system' && msgRecord.subtype === 'thinking_tokens') {
             // thinking_tokens 是高频进度估算，只更新流式状态，不进入消息转录。
