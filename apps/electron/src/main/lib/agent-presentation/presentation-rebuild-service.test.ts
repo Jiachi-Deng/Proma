@@ -186,6 +186,11 @@ describe('AgentPresentationRebuildService', () => {
       runtime: 'unknown-runtime',
       fallbackTimestamp: TIMESTAMP,
     } as never)).rejects.toThrow('Agent Presentation rebuild request is invalid')
+    await expect(harness.service.rebuildSession({
+      sessionId: '../escaped-session',
+      runtime: 'claude-sdk',
+      fallbackTimestamp: TIMESTAMP,
+    })).rejects.toThrow('Agent Presentation rebuild request is invalid')
     expect(harness.inputs).toEqual([])
     expect(harness.reads()).toEqual({ claudeReads: 0, codexReads: 0, activeReads: 0 })
   })

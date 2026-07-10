@@ -11,6 +11,9 @@ import type {
   SDKMessage,
 } from '@proma/shared'
 
+const safeSessionId = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/u
+const windowsReservedName = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu
+
 export interface ClaudePresentationSourceSnapshot {
   readonly messages: readonly SDKMessage[]
   readonly sourceRecordBytes: readonly (Uint8Array | Buffer)[]
@@ -121,8 +124,9 @@ function assertRequest(value: unknown): asserts value is AgentPresentationRebuil
   }
   const request = value as Partial<AgentPresentationRebuildRequest>
   if (typeof request.sessionId !== 'string'
-    || request.sessionId.length === 0
-    || request.sessionId !== request.sessionId.trim()
+    || !safeSessionId.test(request.sessionId)
+    || request.sessionId.endsWith('.')
+    || windowsReservedName.test(request.sessionId)
     || (request.runtime !== 'claude-sdk' && request.runtime !== 'codex-app-server')
     || typeof request.fallbackTimestamp !== 'number'
     || !Number.isSafeInteger(request.fallbackTimestamp)
