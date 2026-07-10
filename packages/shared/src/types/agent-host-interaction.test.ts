@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  AGENT_IPC_CHANNELS,
   AGENT_HOST_APPROVAL_ACTIONS,
   agentHostInteractionResponseMatchesRequest,
   isAgentHostInteractionRequest,
@@ -737,5 +738,16 @@ describe('Proma host interaction events', () => {
       sessionId: commandRequest.sessionId,
       reason: 'responded',
     })
+  })
+})
+
+describe('Agent Host interaction IPC channels', () => {
+  test('uses two explicit and distinct invoke channels', () => {
+    expect(AGENT_IPC_CHANNELS.HOST_INTERACTION_PENDING_SNAPSHOT)
+      .toBe('agent:host-interaction:pending-snapshot')
+    expect(AGENT_IPC_CHANNELS.HOST_INTERACTION_RESPOND)
+      .toBe('agent:host-interaction:respond')
+    expect(AGENT_IPC_CHANNELS.HOST_INTERACTION_PENDING_SNAPSHOT)
+      .not.toBe(AGENT_IPC_CHANNELS.HOST_INTERACTION_RESPOND)
   })
 })

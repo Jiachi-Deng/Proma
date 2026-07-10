@@ -1579,6 +1579,12 @@ export const AGENT_IPC_CHANNELS = {
   /** ExitPlanMode 响应（渲染进程 → 主进程） */
   EXIT_PLAN_MODE_RESPOND: 'agent:exit-plan-mode:respond',
 
+  // Host Runtime 交互（仅可信主窗口）
+  /** 获取待处理的 Host interaction 快照 */
+  HOST_INTERACTION_PENDING_SNAPSHOT: 'agent:host-interaction:pending-snapshot',
+  /** 响应待处理的 Host interaction */
+  HOST_INTERACTION_RESPOND: 'agent:host-interaction:respond',
+
   // 队列消息（Agent 运行中排队发送）
   /** 排队发送消息 */
   QUEUE_MESSAGE: 'agent:queue-message',
