@@ -18,6 +18,7 @@
     "quality:agent-runtimes": "bun run --filter='@proma/electron' quality:agent-runtimes",
     "smoke:codex-runtime": "bun run --filter='@proma/electron' smoke:codex-runtime",
     "smoke:codex-runtime:install": "bun run --filter='@proma/electron' smoke:codex-runtime:install",
+    "smoke:codex-runtime:write": "bun run --filter='@proma/electron' smoke:codex-runtime:write",
     "quality:host-apps": "bun run --filter='@proma/electron' quality:host-apps",
     "test": "bun test"
   },
