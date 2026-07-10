@@ -449,6 +449,18 @@ export class AppServerTransport {
 
       const request = value as AppServerRequest
       const responder = this.createResponder(request.id)
+      if (!this.serverRequestHandler) {
+        void responder.error({
+          code: -32601,
+          message: 'App-server request is not supported',
+        }).catch(() => {
+          this.stop(new AppServerTransportError(
+            'handler_error',
+            'App-server transport could not reject an unhandled request',
+          ), true)
+        })
+        return
+      }
       this.dispatchHandler(this.serverRequestHandler, request, responder)
       return
     }

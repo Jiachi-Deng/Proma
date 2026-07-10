@@ -145,6 +145,23 @@ describe('AppServerTransport', () => {
     ])
   })
 
+  test('rejects server requests by default when no trusted handler is installed', async () => {
+    const { child, stdin } = createHarness()
+
+    child.stdout.write(
+      '{"method":"item/commandExecution/requestApproval","id":"approval-1","params":{}}\n',
+    )
+    await waitForFrames(stdin, 1)
+
+    expect(readFrames(stdin)).toEqual([{
+      id: 'approval-1',
+      error: {
+        code: -32601,
+        message: 'App-server request is not supported',
+      },
+    }])
+  })
+
   test('rejects only the correlated request for an app-server error response', async () => {
     const { child, stdin, transport } = createHarness()
     const failed = transport.request('example/fails')
