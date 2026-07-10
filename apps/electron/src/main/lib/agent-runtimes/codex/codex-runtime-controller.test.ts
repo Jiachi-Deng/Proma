@@ -1,0 +1,660 @@
+import { describe, expect, test } from 'bun:test'
+import type {
+  AgentRuntimeBinding,
+  AgentRuntimeController,
+  AgentRuntimeEvent,
+  AgentSendInput,
+} from '@proma/shared'
+import type {
+  AppServerNotification,
+  AppServerNotificationHandler,
+} from './app-server-transport'
+import type {
+  CodexAppServerClientTransport,
+  CodexAppServerProfile,
+  CodexAppServerProfileLease,
+  CodexAppServerTurnLease,
+} from './app-server-supervisor'
+import {
+  CODEX_RUNTIME_CAPABILITIES,
+  CodexRuntimeController,
+  type CodexRuntimeControllerOptions,
+  type CodexRuntimeEventStore,
+  type CodexRuntimeSupervisor,
+} from './codex-runtime-controller'
+
+const input: AgentSendInput = {
+  sessionId: 'session-1',
+  userMessage: 'Explain the repository without changing it.',
+  channelId: 'channel-1',
+}
+
+const newThreadBinding: AgentRuntimeBinding = {
+  schemaVersion: 1,
+  kind: 'codex-app-server',
+  profileId: 'profile-default',
+  adapterVersion: '1',
+  capabilitySetVersion: 'codex-read-only-v1',
+  boundAt: 100,
+  binaryVersion: '0.139.0',
+  protocolVersion: '0.139.0-stable',
+}
+
+describe('CodexRuntimeController', () => {
+  test('starts a new read-only thread, buffers response races, filters notifications, and persists before delivery', async () => {
+    const trace: string[] = []
+    const transport = new FakeTransport()
+    transport.beforeThreadResponse = () => {
+      transport.emit('account/updated', { account: { plan: 'plus' } })
+      transport.emit('future/threadEvent', { threadId: 'other-thread', value: 'drop' })
+      transport.emit('future/threadEvent', { threadId: 'thread-new', value: 'keep' })
+      transport.emit('thread/started', { thread: { id: 'thread-new' } })
+    }
+    transport.beforeTurnResponse = () => {
+      transport.emit('turn/started', {
+        threadId: 'thread-new',
+        turn: { id: 'turn-1', status: 'inProgress' },
+      })
+      transport.emit('item/agentMessage/delta', {
+        threadId: 'thread-new',
+        turnId: 'old-turn',
+        itemId: 'old-item',
+        delta: 'drop',
+      })
+      transport.emit('item/agentMessage/delta', {
+        threadId: 'thread-new',
+        turnId: 'turn-1',
+        itemId: 'message-1',
+        delta: 'early',
+      })
+    }
+    const harness = createHarness({ transport, trace })
+
+    const runPromise = harness.controller.run(input, async (event) => {
+      trace.push(`sink:${event.sequence}:${event.type}`)
+      harness.delivered.push(event)
+    })
+    await waitForRequest(transport, 'turn/start')
+
+    transport.emit('item/reasoning/textDelta', {
+      threadId: 'thread-new',
+      turnId: 'turn-1',
+      itemId: 'reasoning-1',
+      contentIndex: 0,
+      delta: 'because',
+    })
+    transport.complete('completed')
+    const result = await runPromise
+
+    expect(result).toEqual({
+      runId: 'run-1',
+      sessionId: input.sessionId,
+      runtimeBinding: { ...newThreadBinding, providerSessionId: 'thread-new' },
+      status: 'completed',
+    })
+    expect(transport.trace.indexOf('subscribe')).toBeLessThan(
+      transport.trace.indexOf('request:thread/start'),
+    )
+    expect(transport.requests.map(({ method }) => method)).toEqual([
+      'thread/start',
+      'turn/start',
+    ])
+    expect(transport.requestParams('thread/start')).toEqual({
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+    })
+    expect(transport.requestParams('turn/start')).toEqual({
+      threadId: 'thread-new',
+      input: [{
+        type: 'text',
+        text: input.userMessage,
+        text_elements: [],
+      }],
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+
+    expect(harness.store.events.map(({ type }) => type)).toEqual([
+      'run.started',
+      'provider.unknown',
+      'thread.started',
+      'user.message',
+      'turn.started',
+      'message.delta',
+      'reasoning.delta',
+      'turn.completed',
+      'run.completed',
+    ])
+    expect(harness.store.events.map(({ sequence }) => sequence)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9,
+    ])
+    expect(harness.persistedBindings).toEqual([{
+      sessionId: input.sessionId,
+      binding: { ...newThreadBinding, providerSessionId: 'thread-new' },
+    }])
+    expect(harness.store.events[0]?.providerSessionId).toBeUndefined()
+    expect(harness.store.events.slice(1).every((event) => (
+      event.providerSessionId === 'thread-new'
+    ))).toBe(true)
+    expect(JSON.stringify(harness.store.events)).not.toContain('drop')
+    expect(JSON.stringify(harness.store.events)).not.toContain('account/updated')
+
+    const expectedTrace = harness.store.events.flatMap((event) => [
+      `append:${event.sequence}:${event.type}`,
+      `after:${event.sequence}:${event.type}`,
+      `sink:${event.sequence}:${event.type}`,
+    ])
+    expect(trace).toEqual(expectedTrace)
+    expect(harness.supervisor.profileReleaseCount).toBe(1)
+    expect(harness.supervisor.turnReleaseCount).toBe(1)
+    expect(transport.subscriberCount).toBe(0)
+  })
+
+  test('resumes an existing thread without changing its binding', async () => {
+    const binding = { ...newThreadBinding, providerSessionId: 'thread-existing' }
+    const harness = createHarness({ binding })
+
+    const runPromise = harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    harness.transport.complete('completed', 'thread-existing')
+    const result = await runPromise
+
+    expect(harness.transport.requests.map(({ method }) => method)).toEqual([
+      'thread/resume',
+      'turn/start',
+    ])
+    expect(harness.transport.requestParams('thread/resume')).toEqual({
+      threadId: 'thread-existing',
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+    })
+    expect(result.runtimeBinding).toEqual(binding)
+    expect(result.status).toBe('completed')
+    expect(harness.persistedBindings).toEqual([])
+  })
+
+  test('fails instead of accepting a different resumed thread', async () => {
+    const binding = { ...newThreadBinding, providerSessionId: 'thread-existing' }
+    const transport = new FakeTransport()
+    transport.resumeResponseThreadId = 'thread-different'
+    const harness = createHarness({ binding, transport })
+
+    const result = await harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      runtimeBinding: binding,
+      error: expect.stringContaining('different thread'),
+    })
+    expect(harness.store.events.map(({ type }) => type)).toEqual([
+      'run.started',
+      'run.failed',
+    ])
+    expect(transport.requests.map(({ method }) => method)).toEqual(['thread/resume'])
+  })
+
+  test('maps idempotent stop to one turn/interrupt and waits for interrupted completion', async () => {
+    const harness = createHarness()
+    const runPromise = harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+
+    const firstStop = harness.controller.stop(input.sessionId)
+    const secondStop = harness.controller.stop(input.sessionId)
+    expect(firstStop).toBe(secondStop)
+    await Promise.all([firstStop, secondStop])
+
+    expect(harness.transport.requests.filter(({ method }) => (
+      method === 'turn/interrupt'
+    ))).toHaveLength(1)
+    expect(harness.transport.requestParams('turn/interrupt')).toEqual({
+      threadId: 'thread-new',
+      turnId: 'turn-1',
+    })
+
+    harness.transport.complete('interrupted')
+    const result = await runPromise
+    expect(result.status).toBe('stopped')
+    expect(harness.store.events.at(-1)?.type).toBe('run.stopped')
+    expect(harness.store.events.filter(({ type }) => type === 'run.stopped')).toHaveLength(1)
+    expect(harness.controller.isActive(input.sessionId)).toBe(false)
+
+    await harness.controller.stop(input.sessionId)
+    expect(harness.transport.requests.filter(({ method }) => (
+      method === 'turn/interrupt'
+    ))).toHaveLength(1)
+  })
+
+  test('keeps turn/completed authoritative while terminal delivery is backpressured', async () => {
+    const harness = createHarness({ turnTimeout: 10 })
+    const terminalDeliveryStarted = createDeferred<void>()
+    const releaseTerminalDelivery = createDeferred<void>()
+    const runPromise = harness.controller.run(input, async (event) => {
+      harness.delivered.push(event)
+      if (event.type !== 'turn.completed') return
+      terminalDeliveryStarted.resolve(undefined)
+      await releaseTerminalDelivery.promise
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+
+    harness.transport.complete('completed')
+    await terminalDeliveryStarted.promise
+    await Bun.sleep(20)
+    releaseTerminalDelivery.resolve(undefined)
+    const result = await runPromise
+
+    expect(result.status).toBe('completed')
+    expect(harness.store.events.at(-1)?.type).toBe('run.completed')
+    expect(harness.store.events.some(({ type }) => type === 'run.failed')).toBe(false)
+  })
+
+  test('times out a pending turn lease and releases a late lease without starting it', async () => {
+    const supervisor = new FakeSupervisor(new FakeTransport())
+    supervisor.deferTurnAcquisition()
+    const harness = createHarness({ supervisor, turnTimeout: 10 })
+
+    const result = await harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('timed out'),
+      runtimeBinding: { providerSessionId: 'thread-new' },
+    })
+    expect(supervisor.profileReleaseCount).toBe(1)
+    expect(harness.transport.requests.map(({ method }) => method)).toEqual(['thread/start'])
+
+    supervisor.resolveDeferredTurn()
+    await Bun.sleep(0)
+    expect(supervisor.turnReleaseCount).toBe(1)
+    expect(harness.store.events.at(-1)?.type).toBe('run.failed')
+    expect(harness.controller.isActive(input.sessionId)).toBe(false)
+  })
+
+  test('reports a transport crash once and does not replay the turn', async () => {
+    const transport = new FakeTransport()
+    transport.turnStartError = new Error('transport crashed')
+    const harness = createHarness({ transport })
+
+    const result = await harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'transport crashed',
+    })
+    expect(transport.requests.map(({ method }) => method)).toEqual([
+      'thread/start',
+      'turn/start',
+    ])
+    expect(harness.store.events.map(({ type }) => type)).toEqual([
+      'run.started',
+      'user.message',
+      'run.failed',
+    ])
+    expect(harness.supervisor.turnReleaseCount).toBe(1)
+    expect(harness.supervisor.profileReleaseCount).toBe(1)
+    expect(transport.subscriberCount).toBe(0)
+  })
+
+  test('exposes only the read-only capabilities and disposes active work once', async () => {
+    const harness = createHarness()
+    const contract: AgentRuntimeController = harness.controller
+
+    expect(harness.controller.capabilities(newThreadBinding)).toEqual(CODEX_RUNTIME_CAPABILITIES)
+    expect(contract.queue).toBeUndefined()
+    expect(() => harness.controller.capabilities({
+      ...newThreadBinding,
+      kind: 'claude-sdk',
+    })).toThrow(/codex-app-server/)
+
+    const runPromise = harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+
+    const firstDispose = harness.controller.dispose()
+    const secondDispose = harness.controller.dispose()
+    expect(firstDispose).toBe(secondDispose)
+    await Promise.all([firstDispose, secondDispose])
+    const result = await runPromise
+
+    expect(result.status).toBe('stopped')
+    expect(harness.store.events.at(-1)?.type).toBe('run.stopped')
+    expect(harness.supervisor.disposeCalls).toBe(1)
+    expect(harness.supervisor.turnReleaseCount).toBe(1)
+    expect(harness.supervisor.profileReleaseCount).toBe(1)
+    expect(harness.controller.isActive(input.sessionId)).toBe(false)
+    await expect(harness.controller.run(input, () => undefined)).rejects.toThrow(/disposed/)
+  })
+
+  test('fails before turn/start when provider thread persistence changes the binding', async () => {
+    const harness = createHarness({
+      persistProviderSessionBinding: (_sessionId, binding) => ({
+        ...binding,
+        providerSessionId: 'thread-other',
+      }),
+    })
+
+    const result = await harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('not persisted atomically'),
+    })
+    expect(harness.transport.requests.map(({ method }) => method)).toEqual(['thread/start'])
+    expect(harness.store.events.map(({ type }) => type)).toEqual([
+      'run.started',
+      'run.failed',
+    ])
+  })
+
+  test('rejects unsupported inputs and incompatible bindings below the caller', async () => {
+    const unsupported = createHarness()
+    await expect(unsupported.controller.run({
+      ...input,
+      additionalDirectories: ['/tmp/outside'],
+    }, () => undefined)).rejects.toThrow('does not support')
+    expect(unsupported.store.events).toEqual([])
+
+    const incompatible = createHarness({
+      binding: { ...newThreadBinding, protocolVersion: '0.139.0-experimental' },
+    })
+    await expect(incompatible.controller.run(input, () => undefined)).rejects.toThrow(
+      'compatible read-only',
+    )
+    expect(incompatible.store.events).toEqual([])
+  })
+
+  test('bounds notifications that arrive before thread correlation is available', async () => {
+    const transport = new FakeTransport()
+    transport.beforeThreadResponse = () => {
+      transport.emit('account/updated', { index: 1 })
+      transport.emit('account/updated', { index: 2 })
+      transport.emit('account/updated', { index: 3 })
+    }
+    const harness = createHarness({ transport, maxBufferedNotifications: 2 })
+
+    const result = await harness.controller.run(input, (event) => {
+      harness.delivered.push(event)
+    })
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('buffer exceeded 2'),
+    })
+    expect(transport.requests.map(({ method }) => method)).toEqual(['thread/start'])
+    expect(harness.store.events.map(({ type }) => type)).toEqual([
+      'run.started',
+      'run.failed',
+    ])
+  })
+
+  test('interrupts an active provider turn before surfacing delivery failure', async () => {
+    const harness = createHarness()
+    const runPromise = harness.controller.run(input, (event) => {
+      if (event.type === 'message.delta') throw new Error('projection delivery failed')
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    harness.transport.emit('item/agentMessage/delta', {
+      threadId: 'thread-new',
+      turnId: 'turn-1',
+      itemId: 'message-1',
+      delta: 'partial',
+    })
+
+    await expect(runPromise).rejects.toThrow('projection delivery failed')
+    expect(harness.transport.requests.filter(({ method }) => (
+      method === 'turn/interrupt'
+    ))).toHaveLength(1)
+    expect(harness.supervisor.turnReleaseCount).toBe(1)
+    expect(harness.supervisor.profileReleaseCount).toBe(1)
+  })
+})
+
+interface HarnessOptions {
+  binding?: AgentRuntimeBinding
+  transport?: FakeTransport
+  supervisor?: FakeSupervisor
+  trace?: string[]
+  turnTimeout?: number
+  persistProviderSessionBinding?: CodexRuntimeControllerOptions['persistProviderSessionBinding']
+  maxBufferedNotifications?: number
+}
+
+function createHarness(options: HarnessOptions = {}) {
+  const trace = options.trace ?? []
+  const transport = options.transport ?? options.supervisor?.transport ?? new FakeTransport()
+  const supervisor = options.supervisor ?? new FakeSupervisor(transport)
+  const store = new FakeEventStore(trace)
+  const delivered: AgentRuntimeEvent[] = []
+  const persistedBindings: Array<{
+    sessionId: string
+    binding: AgentRuntimeBinding
+  }> = []
+  let eventId = 0
+  let timestamp = 1_000
+
+  const controllerOptions: CodexRuntimeControllerOptions = {
+    bindingForSession: () => options.binding ?? newThreadBinding,
+    persistProviderSessionBinding: options.persistProviderSessionBinding ?? ((sessionId, binding) => {
+      persistedBindings.push({ sessionId, binding: { ...binding } })
+      return binding
+    }),
+    profileStore: {
+      async getRuntimeProfile(id) {
+        return { id, codexHome: `/tmp/codex/${id}` }
+      },
+    },
+    supervisor,
+    eventStore: store,
+    resolveRunConfig: async () => ({
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+    }),
+    afterPersist(event) {
+      trace.push(`after:${event.sequence}:${event.type}`)
+    },
+    createRunId: () => 'run-1',
+    createEventId: () => `event-${++eventId}`,
+    now: () => ++timestamp,
+    turnTimeout: options.turnTimeout ?? 5_000,
+    maxBufferedNotifications: options.maxBufferedNotifications,
+  }
+
+  return {
+    controller: new CodexRuntimeController(controllerOptions),
+    delivered,
+    persistedBindings,
+    store,
+    supervisor,
+    transport,
+    trace,
+  }
+}
+
+class FakeEventStore implements CodexRuntimeEventStore {
+  readonly events: AgentRuntimeEvent[] = []
+
+  constructor(private readonly trace: string[]) {}
+
+  async append(event: AgentRuntimeEvent): Promise<void> {
+    expect(event.sequence).toBe(this.events.length + 1)
+    this.trace.push(`append:${event.sequence}:${event.type}`)
+    this.events.push(event)
+  }
+}
+
+class FakeTransport implements CodexAppServerClientTransport {
+  readonly requests: Array<{ method: string; params: unknown }> = []
+  readonly trace: string[] = []
+  beforeThreadResponse?: () => void
+  beforeTurnResponse?: () => void
+  resumeResponseThreadId?: string
+  turnStartError?: Error
+  threadId = 'thread-new'
+  turnId = 'turn-1'
+
+  private readonly subscribers = new Set<AppServerNotificationHandler>()
+
+  get subscriberCount(): number {
+    return this.subscribers.size
+  }
+
+  async request<TResult = unknown>(method: string, params?: unknown): Promise<TResult> {
+    this.requests.push({ method, params })
+    this.trace.push(`request:${method}`)
+
+    if (method === 'thread/start') {
+      this.beforeThreadResponse?.()
+      return { thread: { id: this.threadId } } as TResult
+    }
+    if (method === 'thread/resume') {
+      this.beforeThreadResponse?.()
+      const requested = (params as { threadId: string }).threadId
+      return {
+        thread: { id: this.resumeResponseThreadId ?? requested },
+      } as TResult
+    }
+    if (method === 'turn/start') {
+      this.beforeTurnResponse?.()
+      if (this.turnStartError) throw this.turnStartError
+      return { turn: { id: this.turnId } } as TResult
+    }
+    if (method === 'turn/interrupt') return {} as TResult
+    throw new Error(`Unexpected fake request: ${method}`)
+  }
+
+  async notify(): Promise<void> {}
+
+  subscribeNotifications(handler: AppServerNotificationHandler): () => void {
+    this.trace.push('subscribe')
+    this.subscribers.add(handler)
+    return () => {
+      this.trace.push('unsubscribe')
+      this.subscribers.delete(handler)
+    }
+  }
+
+  requestParams(method: string): unknown {
+    return this.requests.find((request) => request.method === method)?.params
+  }
+
+  emit(method: string, params: unknown): void {
+    const notification: AppServerNotification = { method, params }
+    for (const subscriber of [...this.subscribers]) subscriber(notification)
+  }
+
+  complete(
+    status: 'completed' | 'interrupted' | 'failed',
+    threadId = this.threadId,
+  ): void {
+    this.emit('turn/completed', {
+      threadId,
+      turn: {
+        id: this.turnId,
+        status,
+        error: status === 'failed' ? { message: 'provider failed' } : null,
+      },
+    })
+  }
+}
+
+class FakeSupervisor implements CodexRuntimeSupervisor {
+  readonly profiles: CodexAppServerProfile[] = []
+  profileReleaseCount = 0
+  turnReleaseCount = 0
+  acquireTurnCount = 0
+  disposeCalls = 0
+
+  private deferredTurn?: Deferred<CodexAppServerTurnLease>
+
+  constructor(readonly transport: FakeTransport) {}
+
+  deferTurnAcquisition(): void {
+    this.deferredTurn = createDeferred<CodexAppServerTurnLease>()
+  }
+
+  resolveDeferredTurn(): void {
+    this.deferredTurn?.resolve(this.createTurnLease())
+  }
+
+  async getProfileLease(profile: CodexAppServerProfile): Promise<CodexAppServerProfileLease> {
+    this.profiles.push(profile)
+    let released = false
+    const acquireTurn = async () => {
+      this.acquireTurnCount += 1
+      return this.deferredTurn?.promise ?? this.createTurnLease()
+    }
+
+    return {
+      profileId: profile.id,
+      codexHome: profile.codexHome,
+      transport: this.transport,
+      acquireTurn,
+      withTurn: async <T>(operation: (transport: CodexAppServerClientTransport) => Promise<T>) => {
+        const turn = await acquireTurn()
+        try {
+          return await operation(turn.transport)
+        } finally {
+          turn.release()
+        }
+      },
+      release: () => {
+        if (released) return
+        released = true
+        this.profileReleaseCount += 1
+      },
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposeCalls += 1
+  }
+
+  private createTurnLease(): CodexAppServerTurnLease {
+    let released = false
+    return {
+      transport: this.transport,
+      release: () => {
+        if (released) return
+        released = true
+        this.turnReleaseCount += 1
+      },
+    }
+  }
+}
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve(value: T): void
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolvePromise!: (value: T) => void
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve
+  })
+  return { promise, resolve: resolvePromise }
+}
+
+async function waitForRequest(transport: FakeTransport, method: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (transport.requests.some((request) => request.method === method)) return
+    await Bun.sleep(1)
+  }
+  throw new Error(`Timed out waiting for fake request: ${method}`)
+}
