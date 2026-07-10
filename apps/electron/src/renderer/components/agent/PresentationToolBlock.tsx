@@ -144,10 +144,13 @@ function ToolHeader({
   )
 }
 
-export function PresentationToolBlock({
+function ToolDetails({
   item,
-}: PresentationToolBlockProps): React.ReactElement {
-  const error = item.isError === true || item.state === 'failed'
+  error,
+}: {
+  readonly item: AgentPresentationToolItem
+  readonly error: boolean
+}): React.ReactElement {
   const details = [
     item.input !== undefined
       ? { label: '输入', value: formatPresentationToolJson(item.input) }
@@ -160,12 +163,35 @@ export function PresentationToolBlock({
       : null,
   ].filter((detail): detail is { label: string; value: string; error?: boolean } => detail !== null)
 
+  return (
+    <div className="space-y-3">
+      {details.map(detail => (
+        <ToolDetail
+          key={detail.label}
+          label={detail.label}
+          value={detail.value}
+          error={detail.error}
+        />
+      ))}
+    </div>
+  )
+}
+
+export function PresentationToolBlock({
+  item,
+}: PresentationToolBlockProps): React.ReactElement {
+  const error = item.isError === true || item.state === 'failed'
+  const hasDetails = item.input !== undefined
+    || item.output !== undefined
+    || item.progressText !== undefined
+  const [open, setOpen] = React.useState(item.state !== 'completed')
+
   const rootClassName = cn(
     'w-full overflow-hidden rounded-md border bg-muted/10',
     error ? 'border-destructive/35 bg-destructive/[0.04]' : 'border-border/70',
   )
 
-  if (details.length === 0) {
+  if (!hasDetails) {
     return (
       <div
         className={rootClassName}
@@ -179,7 +205,8 @@ export function PresentationToolBlock({
 
   return (
     <Collapsible
-      defaultOpen={item.state !== 'completed'}
+      open={open}
+      onOpenChange={setOpen}
       className={rootClassName}
       data-presentation-kind="tool"
       data-presentation-item-id={item.id}
@@ -193,18 +220,11 @@ export function PresentationToolBlock({
           <ToolHeader item={item} disclosure />
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className="border-t border-border/60 px-3 py-3">
-        <div className="space-y-3">
-          {details.map(detail => (
-            <ToolDetail
-              key={detail.label}
-              label={detail.label}
-              value={detail.value}
-              error={detail.error}
-            />
-          ))}
-        </div>
-      </CollapsibleContent>
+      {open && (
+        <CollapsibleContent className="border-t border-border/60 px-3 py-3">
+          <ToolDetails item={item} error={error} />
+        </CollapsibleContent>
+      )}
     </Collapsible>
   )
 }

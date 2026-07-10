@@ -47,6 +47,7 @@ describe('PresentationToolBlock', () => {
     expect(html).toContain('Run tests')
     expect(html).toContain('已完成')
     expect(html).toContain('data-state="closed"')
+    expect(html).not.toContain('12 tests passed')
   })
 
   test('renders a failed web search with a restrained error treatment', () => {
