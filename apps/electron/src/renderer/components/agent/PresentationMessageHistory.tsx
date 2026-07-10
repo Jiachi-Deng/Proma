@@ -140,7 +140,11 @@ function AssistantHistoryGroup({
     : null
 
   return (
-    <Message from="assistant" data-presentation-group-id={group.id}>
+    <Message
+      from="assistant"
+      data-presentation-group-id={group.id}
+      data-presentation-kind="message"
+    >
       <MessageHeader
         model={model}
         time={formatMessageTime(group.timestamp)}
@@ -255,7 +259,12 @@ export function PresentationMessageHistory({
         }
 
         return (
-          <Message key={group.id} from="user" data-presentation-group-id={group.id}>
+          <Message
+            key={group.id}
+            from="user"
+            data-presentation-group-id={group.id}
+            data-presentation-kind="message"
+          >
             <div className="mb-2.5 flex items-start gap-2.5">
               <UserAvatar avatar={userProfile.avatar} size={35} />
               <div className="flex h-[35px] flex-col justify-between">

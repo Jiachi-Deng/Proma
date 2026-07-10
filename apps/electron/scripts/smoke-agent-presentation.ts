@@ -16,6 +16,7 @@ import { createRequire } from 'node:module'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { SDKMessage } from '@proma/shared'
 
 const electronDir = resolve(import.meta.dir, '..')
 const electronBinary = String(createRequire(import.meta.url)('electron'))
@@ -23,6 +24,9 @@ const loopbackHosts = ['127.0.0.1', '::1'] as const
 const vitePort = await findFreePort(5173)
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const outputTails = new Map<ChildProcessWithoutNullStreams, string>()
+const SMOKE_USER_TEXT = 'Presentation renderer smoke user'
+const SMOKE_ASSISTANT_TEXT = 'Presentation renderer smoke assistant'
+const UI_TIMEOUT_MS = 20_000
 let viteProcess: ChildProcessWithoutNullStreams | undefined
 
 try {
@@ -32,8 +36,17 @@ try {
   })
   await waitForHttp(`http://localhost:${vitePort}`, viteProcess)
 
-  await runScenario(true)
-  await runScenario(false)
+  const scenarioFailures: string[] = []
+  for (const enabled of [true, false]) {
+    try {
+      await runScenario(enabled)
+    } catch (error) {
+      scenarioFailures.push(error instanceof Error ? error.message : String(error))
+    }
+  }
+  if (scenarioFailures.length > 0) {
+    throw new Error(scenarioFailures.join(' | '))
+  }
   console.log('[smoke:agent-presentation] ok')
 } catch (error) {
   console.error(
@@ -65,24 +78,52 @@ async function runScenario(enabled: boolean): Promise<void> {
   mkdirSync(sessionsDir, { recursive: true, mode: 0o700 })
   chmodSync(configDir, 0o700)
   chmodSync(sessionsDir, 0o700)
-  const timestamp = 1_700_000_000_000
+  // Keep the fixture recent so the production auto-archive job does not move
+  // the target session while the real renderer is restoring its persisted tab.
+  const timestamp = Date.now() - 1_000
+  const providerSessionId = `presentation-smoke-provider-${label}`
+  const sdkMessages = createSDKMessages(providerSessionId, timestamp)
   writeFileSync(join(configDir, 'agent-sessions.json'), JSON.stringify({
     version: 1,
     sessions: [{
       id: sessionId,
       title: `Presentation smoke ${label}`,
+      runtimeBinding: {
+        schemaVersion: 1,
+        kind: 'claude-sdk',
+        profileId: 'default',
+        providerSessionId,
+        adapterVersion: '1',
+        capabilitySetVersion: '1',
+        boundAt: timestamp,
+      },
       createdAt: timestamp,
       updatedAt: timestamp,
     }],
   }), { mode: 0o600 })
-  const sourceBytes = Buffer.from(`${JSON.stringify({
-    type: 'assistant',
-    message: { content: [{ type: 'text', text: `Presentation ${label}` }] },
-    parent_tool_use_id: null,
-    session_id: `provider-${label}`,
-    uuid: `message-${label}`,
-    _createdAt: timestamp,
-  })}\n`)
+  writeFileSync(join(configDir, 'settings.json'), JSON.stringify({
+    themeMode: 'dark',
+    interfaceVariant: 'modern',
+    // Stage behind onboarding so CDP can install error capture before the
+    // first real AgentView mount. The isolated setting is flipped immediately
+    // before reload; no onboarding interaction is automated.
+    onboardingCompleted: false,
+    environmentCheckSkipped: true,
+    notificationsEnabled: false,
+    tutorialBannerDismissed: true,
+    tabState: {
+      tabs: [{
+        id: sessionId,
+        type: 'agent',
+        sessionId,
+        title: `Presentation smoke ${label}`,
+      }],
+      activeTabId: sessionId,
+    },
+  }), { mode: 0o600 })
+  const sourceBytes = Buffer.from(
+    `${sdkMessages.map(message => JSON.stringify(message)).join('\n')}\n`,
+  )
   writeFileSync(sourcePath, sourceBytes, { mode: 0o600 })
   const sourceHash = sha256(sourceBytes)
 
@@ -107,10 +148,31 @@ async function runScenario(enabled: boolean): Promise<void> {
     const client = await CdpClient.connect(target.webSocketDebuggerUrl)
     try {
       await waitForPreload(client)
+      // TabStatePersistenceInitializer is mounted outside App, including while
+      // onboarding is visible. Let it restore the seeded Agent tab before the
+      // controlled reload so beforeunload persists the same target.
+      await delay(500)
+      const preparedSettings = await client.evaluate(`window.electronAPI.updateSettings({
+        onboardingCompleted: true,
+        environmentCheckSkipped: true,
+      })`)
+      if (!preparedSettings
+        || typeof preparedSettings !== 'object'
+        || (preparedSettings as { onboardingCompleted?: unknown }).onboardingCompleted !== true) {
+        throw new Error(`${label} scenario could not prepare isolated Agent navigation`)
+      }
+      await client.reloadWithErrorCapture()
+      await waitForPreload(client)
+      if (enabled) {
+        // AgentView owns the first Presentation read. Waiting for its durable
+        // sidecar prevents the explicit preload gate from racing that request.
+        await waitForFile(sidecarPath, electronProcess)
+        await delay(100)
+      }
       const result = await client.evaluate(
         `window.electronAPI.getAgentSessionSDKMessages(${JSON.stringify(sessionId)})`,
       )
-      if (!Array.isArray(result) || result.length !== 1) {
+      if (!hasSdkTextRound(result, SMOKE_USER_TEXT, SMOKE_ASSISTANT_TEXT)) {
         throw new Error(`${label} scenario returned an invalid SDKMessage history`)
       }
       const presentation = await client.evaluate(
@@ -118,25 +180,38 @@ async function runScenario(enabled: boolean): Promise<void> {
       )
       if (enabled) {
         if (!Array.isArray(presentation)
-          || presentation.length !== 1
-          || (presentation[0] as { kind?: unknown }).kind !== 'message') {
+          || !hasPresentationTextRound(
+            presentation,
+            SMOKE_USER_TEXT,
+            SMOKE_ASSISTANT_TEXT,
+          )
+          || !presentation.every(item => (
+            (item as { kind?: unknown }).kind === 'message'
+          ))) {
           throw new Error('enabled scenario returned invalid Presentation items')
         }
       } else if (presentation !== null) {
         throw new Error('disabled scenario exposed Presentation items')
       }
+      if (enabled) {
+        assertSidecar(sidecarPath, sessionId)
+      } else {
+        await delay(500)
+        if (existsSync(sidecarPath)) {
+          throw new Error('disabled scenario unexpectedly created a Presentation sidecar')
+        }
+      }
+      if (sha256(readFileSync(sourcePath)) !== sourceHash) {
+        throw new Error(`${label} scenario changed the Claude fact source`)
+      }
+      await delay(250)
+      await assertNoRendererErrors(client, label)
+      await waitForAgentHistoryUi(client, enabled, electronProcess)
+      await delay(250)
+      await assertAgentHistoryUiMode(client, enabled)
+      await assertNoRendererErrors(client, label)
     } finally {
       client.close()
-    }
-
-    if (enabled) {
-      await waitForFile(sidecarPath, electronProcess)
-      assertSidecar(sidecarPath, sessionId, `Presentation ${label}`)
-    } else {
-      await delay(500)
-      if (existsSync(sidecarPath)) {
-        throw new Error('disabled scenario unexpectedly created a Presentation sidecar')
-      }
     }
 
     if (sha256(readFileSync(sourcePath)) !== sourceHash) {
@@ -156,20 +231,71 @@ async function runScenario(enabled: boolean): Promise<void> {
   }
 }
 
-function assertSidecar(filePath: string, sessionId: string, expectedText: string): void {
+function createSDKMessages(
+  providerSessionId: string,
+  timestamp: number,
+): SDKMessage[] {
+  return [
+    {
+      type: 'user',
+      message: { content: [{ type: 'text', text: SMOKE_USER_TEXT }] },
+      parent_tool_use_id: null,
+      session_id: providerSessionId,
+      uuid: 'presentation-smoke-user-message',
+      _createdAt: timestamp + 1,
+    },
+    {
+      type: 'assistant',
+      message: {
+        content: [{ type: 'text', text: SMOKE_ASSISTANT_TEXT }],
+      },
+      parent_tool_use_id: null,
+      session_id: providerSessionId,
+      uuid: 'presentation-smoke-assistant-message',
+      _createdAt: timestamp + 2,
+    },
+  ]
+}
+
+function hasSdkTextRound(value: unknown, userText: string, assistantText: string): boolean {
+  if (!Array.isArray(value)) return false
+  const messages = value as SDKMessage[]
+  return messages.some(message => message.type === 'user'
+      && JSON.stringify(message).includes(userText))
+    && messages.some(message => message.type === 'assistant'
+      && JSON.stringify(message).includes(assistantText))
+}
+
+function hasPresentationTextRound(
+  value: unknown[],
+  userText: string,
+  assistantText: string,
+): boolean {
+  return value.some(item => {
+    const record = item as { kind?: unknown; role?: unknown; text?: unknown }
+    return record.kind === 'message' && record.role === 'user' && record.text === userText
+  }) && value.some(item => {
+    const record = item as { kind?: unknown; role?: unknown; text?: unknown }
+    return record.kind === 'message'
+      && record.role === 'assistant'
+      && record.text === assistantText
+  })
+}
+
+function assertSidecar(filePath: string, sessionId: string): void {
   const lines = readFileSync(filePath, 'utf8').split('\n').filter(Boolean)
-  if (lines.length !== 2) throw new Error('Presentation sidecar has an unexpected line count')
+  if (lines.length !== 3) throw new Error('Presentation sidecar has an unexpected line count')
   const header = JSON.parse(lines[0]!) as Record<string, unknown>
-  const item = JSON.parse(lines[1]!) as Record<string, unknown>
-  const source = item.source as Record<string, unknown> | undefined
+  const items = lines.slice(1).map(line => JSON.parse(line) as Record<string, unknown>)
+  const sources = items.map(item => item.source as Record<string, unknown> | undefined)
   if (header.schemaVersion !== 1
     || header.sourceKind !== 'claude-sdk-message'
-    || header.sourceRecordCount !== 1
+    || header.sourceRecordCount !== 2
     || header.projectionVersion !== 1
-    || item.kind !== 'message'
-    || item.text !== expectedText
-    || source?.sessionId !== sessionId
-    || source.runtime !== 'claude-sdk') {
+    || !hasPresentationTextRound(items, SMOKE_USER_TEXT, SMOKE_ASSISTANT_TEXT)
+    || !items.every(item => item.kind === 'message')
+    || sources.some(source => source?.sessionId !== sessionId)
+    || sources.some(source => source?.runtime !== 'claude-sdk')) {
     throw new Error('Presentation sidecar content is invalid')
   }
 
@@ -191,6 +317,7 @@ interface CdpTarget {
 
 class CdpClient {
   private nextId = 1
+  private readonly uncaughtRendererErrors: string[] = []
   private readonly pending = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -200,8 +327,26 @@ class CdpClient {
     socket.addEventListener('message', event => {
       const payload = JSON.parse(String(event.data)) as {
         id?: number
+        method?: string
+        params?: {
+          exceptionDetails?: {
+            text?: string
+            exception?: { description?: string; value?: unknown }
+          }
+        }
         result?: unknown
         error?: { message?: string }
+      }
+      if (payload.method === 'Runtime.exceptionThrown') {
+        const details = payload.params?.exceptionDetails
+        const description = details?.exception?.description
+          ?? details?.exception?.value
+          ?? details?.text
+          ?? 'Uncaught renderer exception'
+        this.uncaughtRendererErrors.push(
+          redactDiagnosticText(String(description)).slice(0, 1_000),
+        )
+        return
       }
       if (payload.id === undefined) return
       const pending = this.pending.get(payload.id)
@@ -251,6 +396,38 @@ class CdpClient {
     return response.result?.value
   }
 
+  async reloadWithErrorCapture(): Promise<void> {
+    this.uncaughtRendererErrors.length = 0
+    await this.send('Page.enable')
+    await this.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const errors = [];
+        Object.defineProperty(window, '__promaPresentationSmokeErrors', {
+          value: errors,
+          configurable: false,
+          enumerable: false,
+          writable: false,
+        });
+        const summarize = (value) => {
+          if (typeof value === 'string') return value.slice(0, 1000);
+          if (value && typeof value.message === 'string') return value.message.slice(0, 1000);
+          try { return String(value).slice(0, 1000); } catch { return 'unknown renderer error'; }
+        };
+        window.addEventListener('error', (event) => {
+          errors.push(summarize(event.error || event.message));
+        });
+        window.addEventListener('unhandledrejection', (event) => {
+          errors.push(summarize(event.reason));
+        });
+      })();`,
+    })
+    await this.send('Page.reload', { ignoreCache: true })
+  }
+
+  getUncaughtRendererErrors(): readonly string[] {
+    return [...this.uncaughtRendererErrors]
+  }
+
   close(): void {
     this.socket.close()
   }
@@ -261,6 +438,127 @@ class CdpClient {
       this.pending.set(id, { resolve: resolvePromise, reject })
       this.socket.send(JSON.stringify({ id, method, params }))
     })
+  }
+}
+
+interface AgentHistoryUiSnapshot {
+  readonly userVisible: boolean
+  readonly assistantVisible: boolean
+  readonly presentationGroupIds: string[]
+  readonly presentationKinds: string[]
+  readonly presentationGroupTexts: string[]
+}
+
+async function readAgentHistoryUiSnapshot(client: CdpClient): Promise<AgentHistoryUiSnapshot> {
+  const value = await client.evaluate(`(() => {
+    const bodyText = document.body?.innerText || '';
+    const groups = Array.from(document.querySelectorAll('[data-presentation-group-id]'));
+    const kinds = Array.from(document.querySelectorAll('[data-presentation-kind]'));
+    return {
+      userVisible: bodyText.includes(${JSON.stringify(SMOKE_USER_TEXT)}),
+      assistantVisible: bodyText.includes(${JSON.stringify(SMOKE_ASSISTANT_TEXT)}),
+      presentationGroupIds: groups
+        .map((node) => node.getAttribute('data-presentation-group-id') || '')
+        .filter(Boolean)
+        .slice(0, 20),
+      presentationKinds: kinds
+        .map((node) => node.getAttribute('data-presentation-kind') || '')
+        .filter(Boolean)
+        .slice(0, 20),
+      presentationGroupTexts: groups
+        .map((node) => (node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 500))
+        .slice(0, 20),
+    };
+  })()`)
+  if (!value || typeof value !== 'object') {
+    throw new Error('Renderer returned an invalid Agent history snapshot')
+  }
+  return value as AgentHistoryUiSnapshot
+}
+
+function matchesAgentHistoryUiMode(
+  snapshot: AgentHistoryUiSnapshot,
+  enabled: boolean,
+): boolean {
+  if (!snapshot.userVisible || !snapshot.assistantVisible) return false
+  if (!enabled) {
+    return snapshot.presentationGroupIds.length === 0
+      && snapshot.presentationKinds.length === 0
+  }
+  return snapshot.presentationGroupIds.length >= 2
+    && snapshot.presentationKinds.includes('message')
+    && snapshot.presentationGroupTexts.some(text => text.includes(SMOKE_USER_TEXT))
+    && snapshot.presentationGroupTexts.some(text => text.includes(SMOKE_ASSISTANT_TEXT))
+}
+
+async function waitForAgentHistoryUi(
+  client: CdpClient,
+  enabled: boolean,
+  process: ChildProcessWithoutNullStreams,
+): Promise<void> {
+  const deadline = Date.now() + UI_TIMEOUT_MS
+  let latest: AgentHistoryUiSnapshot | null = null
+  while (Date.now() < deadline) {
+    assertRunning(process, 'Electron')
+    try {
+      latest = await readAgentHistoryUiSnapshot(client)
+      if (matchesAgentHistoryUiMode(latest, enabled)) return
+    } catch {
+      // The reloaded document or React tree is still starting.
+    }
+    await delay(100)
+  }
+
+  const diagnostics = await readRendererDiagnostics(client)
+  throw new Error(
+    `${enabled ? 'enabled' : 'disabled'} Agent UI did not reach the expected renderer mode`
+    + `; snapshot=${JSON.stringify(latest)}; dom=${JSON.stringify(diagnostics)}`,
+  )
+}
+
+async function assertAgentHistoryUiMode(
+  client: CdpClient,
+  enabled: boolean,
+): Promise<void> {
+  const snapshot = await readAgentHistoryUiSnapshot(client)
+  if (!matchesAgentHistoryUiMode(snapshot, enabled)) {
+    throw new Error(
+      `${enabled ? 'enabled' : 'disabled'} Agent UI changed renderer mode after settling`
+      + `; snapshot=${JSON.stringify(snapshot)}`,
+    )
+  }
+}
+
+async function assertNoRendererErrors(client: CdpClient, label: string): Promise<void> {
+  const pageErrors = await client.evaluate(`(() => {
+    const value = window.__promaPresentationSmokeErrors;
+    return Array.isArray(value) ? value.slice(0, 10) : [];
+  })()`)
+  const errors = [
+    ...client.getUncaughtRendererErrors(),
+    ...(Array.isArray(pageErrors) ? pageErrors.map(error => String(error)) : []),
+  ]
+    .map(error => redactDiagnosticText(error).slice(0, 1_000))
+    .filter(Boolean)
+  if (errors.length > 0) {
+    throw new Error(`${label} scenario had uncaught renderer errors: ${JSON.stringify(errors)}`)
+  }
+}
+
+async function readRendererDiagnostics(client: CdpClient): Promise<unknown> {
+  try {
+    return await client.evaluate(`(() => ({
+      readyState: document.readyState,
+      title: document.title.slice(0, 200),
+      bodyText: (document.body?.innerText || '')
+        .replace(/\\s+/g, ' ')
+        .trim()
+        .slice(0, 2500),
+      presentationGroupCount: document.querySelectorAll('[data-presentation-group-id]').length,
+      presentationKindCount: document.querySelectorAll('[data-presentation-kind]').length,
+    }))()`)
+  } catch (error) {
+    return { diagnosticError: error instanceof Error ? error.message.slice(0, 500) : String(error) }
   }
 }
 
@@ -383,7 +681,18 @@ function appendTail(process: ChildProcessWithoutNullStreams, text: string): void
 function printTail(label: string, process: ChildProcessWithoutNullStreams | undefined): void {
   if (!process) return
   const tail = outputTails.get(process)?.trim()
-  if (tail) console.error(`[smoke:agent-presentation] ${label} tail:\n${tail}`)
+  if (tail) {
+    console.error(
+      `[smoke:agent-presentation] ${label} tail:\n${redactDiagnosticText(tail).slice(-6_000)}`,
+    )
+  }
+}
+
+function redactDiagnosticText(value: string): string {
+  return value.replace(
+    /(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|cookie)(\s*[=:]\s*|\s+)[^\s,;]+/giu,
+    '$1$2[REDACTED]',
+  )
 }
 
 async function stopProcess(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {

@@ -107,6 +107,7 @@ describe('PresentationMessageHistory', () => {
     )
 
     expect(html).toContain('data-presentation-group-id="message:user:1"')
+    expect(html.match(/data-presentation-kind="message"/g)).toHaveLength(2)
     expect(html).toContain('Explain the migration')
     expect(html).toContain('Thinking')
     expect(html).toContain('Check the stable event log first.')
