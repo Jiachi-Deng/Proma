@@ -8,6 +8,7 @@ import {
 const CLAUDE_POLICY: AgentRuntimeUiPolicy = {
   runtimeExecutionChannelId: null,
   runtimeModelLabel: null,
+  activeQueueMode: 'interrupt',
   includePermissionModeOverride: true,
   showPermissionModeSelector: true,
   canQueueWhileStreaming: true,
@@ -26,6 +27,7 @@ const CLAUDE_POLICY: AgentRuntimeUiPolicy = {
 const CODEX_POLICY: AgentRuntimeUiPolicy = {
   runtimeExecutionChannelId: 'codex-app-server',
   runtimeModelLabel: 'Codex 默认模型',
+  activeQueueMode: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -41,9 +43,16 @@ const CODEX_POLICY: AgentRuntimeUiPolicy = {
   showClaudeInteractionBanners: false,
 }
 
+const CODEX_PHASE_4B_POLICY: AgentRuntimeUiPolicy = {
+  ...CODEX_POLICY,
+  activeQueueMode: 'steer',
+  canQueueWhileStreaming: true,
+}
+
 const RESTRICTED_POLICY: AgentRuntimeUiPolicy = {
   runtimeExecutionChannelId: null,
   runtimeModelLabel: null,
+  activeQueueMode: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -102,6 +111,20 @@ describe('Agent runtime renderer UI policy', () => {
     expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(CODEX_POLICY)
   })
 
+  test('Given Phase 4B Codex binding When resolving policy Then active-turn queue uses steer', () => {
+    expect(resolveAgentRuntimeUiPolicy(runtimeBinding(
+      'codex-app-server',
+      'codex-workspace-write-v2',
+    ))).toEqual(CODEX_PHASE_4B_POLICY)
+  })
+
+  test('Given unknown Codex capability binding When resolving policy Then execution stays restricted', () => {
+    expect(resolveAgentRuntimeUiPolicy(runtimeBinding(
+      'codex-app-server',
+      'future-secret-capability',
+    ))).toEqual(RESTRICTED_POLICY)
+  })
+
   test.each([
     ['null', null],
     ['empty object', {}],
@@ -126,7 +149,7 @@ describe('Agent runtime renderer UI policy', () => {
   test.each([
     ['legacy', undefined],
     ['Claude', runtimeBinding('claude-sdk')],
-    ['Codex', runtimeBinding('codex-app-server')],
+    ['Codex', runtimeBinding('codex-app-server', 'codex-read-only-v1')],
     ['restricted', {} as AgentRuntimeBinding],
   ])('Given %s policy When mutation is attempted Then returned policy cannot be polluted', (
     _label,

@@ -873,8 +873,17 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     // - streaming（本轮真正进行中）：注入前需软中断当前 turn
     // - backgroundWaiting（软空闲，无活跃 turn）：直接注入，无需中断
     // 避免"外层判定 streaming、内层已结束"两个快照不一致导致的竞态。
-    if (streaming || backgroundWaiting) {
-      await queueMessageIntoActiveAgent(message, payload.rawText, payload.sdkText, payload.mentions, streaming)
+    const canInjectIntoActiveRuntime = streaming || (
+      backgroundWaiting && runtimeUiPolicy.activeQueueMode === 'interrupt'
+    )
+    if (canInjectIntoActiveRuntime) {
+      await queueMessageIntoActiveAgent(
+        message,
+        payload.rawText,
+        payload.sdkText,
+        payload.mentions,
+        runtimeUiPolicy.activeQueueMode === 'interrupt' && streaming,
+      )
       return
     }
 
@@ -885,6 +894,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     clearStoppedByUser,
     hasAvailableModel,
     queueMessageIntoActiveAgent,
+    runtimeUiPolicy.activeQueueMode,
     startQueuedMessageRun,
     streaming,
   ])

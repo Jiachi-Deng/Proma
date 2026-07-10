@@ -11,6 +11,7 @@
  */
 
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { app, BrowserWindow, shell } from 'electron'
 import type { WebContents } from 'electron'
@@ -889,9 +890,13 @@ export async function queueAgentMessage(
       input.mentionedSessionIds,
     )
   }
-  return runtimeRouter.queueWithController(input, (controller, binding) => (
-    requireClaudeController(controller, binding).queueMessage(input)
-  ))
+  return runtimeRouter.queueWithController(input, async (controller, binding) => {
+    if (binding.kind === 'claude-sdk') {
+      return requireClaudeController(controller, binding).queueMessage(input)
+    }
+    await controller.queue!(input)
+    return input.uuid ?? randomUUID()
+  })
 }
 
 // ===== 文件操作 =====

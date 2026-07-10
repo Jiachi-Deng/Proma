@@ -6,6 +6,7 @@ import {
 export interface AgentRuntimeUiPolicy {
   readonly runtimeExecutionChannelId: string | null
   readonly runtimeModelLabel: string | null
+  readonly activeQueueMode: 'interrupt' | 'steer' | null
   readonly includePermissionModeOverride: boolean
   readonly showPermissionModeSelector: boolean
   readonly canQueueWhileStreaming: boolean
@@ -24,6 +25,7 @@ export interface AgentRuntimeUiPolicy {
 const CLAUDE_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
   runtimeExecutionChannelId: null,
   runtimeModelLabel: null,
+  activeQueueMode: 'interrupt',
   includePermissionModeOverride: true,
   showPermissionModeSelector: true,
   canQueueWhileStreaming: true,
@@ -42,6 +44,7 @@ const CLAUDE_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
 const CODEX_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
   runtimeExecutionChannelId: 'codex-app-server',
   runtimeModelLabel: 'Codex 默认模型',
+  activeQueueMode: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -57,9 +60,16 @@ const CODEX_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
   showClaudeInteractionBanners: false,
 })
 
+const CODEX_PHASE_4B_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
+  ...CODEX_RUNTIME_UI_POLICY,
+  activeQueueMode: 'steer',
+  canQueueWhileStreaming: true,
+})
+
 const RESTRICTED_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
   runtimeExecutionChannelId: null,
   runtimeModelLabel: null,
+  activeQueueMode: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -92,6 +102,15 @@ export function resolveAgentRuntimeUiPolicy(
     case 'claude-sdk':
       return CLAUDE_RUNTIME_UI_POLICY
     case 'codex-app-server':
-      return CODEX_RUNTIME_UI_POLICY
+      if (binding.capabilitySetVersion === 'codex-workspace-write-v2') {
+        return CODEX_PHASE_4B_RUNTIME_UI_POLICY
+      }
+      if (
+        binding.capabilitySetVersion === 'codex-read-only-v1'
+        || binding.capabilitySetVersion === 'codex-workspace-write-v1'
+      ) {
+        return CODEX_RUNTIME_UI_POLICY
+      }
+      return RESTRICTED_RUNTIME_UI_POLICY
   }
 }

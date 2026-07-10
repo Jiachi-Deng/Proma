@@ -82,9 +82,12 @@ describe('Agent service runtime boundary', () => {
     expect(routed).not.toContain('orchestrator.')
   })
 
-  test('rejects queue, permission, and rewind on the bound runtime without Claude fallback', () => {
+  test('routes queue generically while keeping Claude-only permission and rewind isolated', () => {
     const queued = routedBranch('queueAgentMessage', 'runtimeRouter.queueWithController')
-    expect(queued).toContain('requireClaudeController(controller, binding)')
+    expect(queued).toContain("binding.kind === 'claude-sdk'")
+    expect(queued).toContain('requireClaudeController(controller, binding).queueMessage(input)')
+    expect(queued).toContain('controller.queue!(input)')
+    expect(queued).toContain('input.uuid ?? randomUUID()')
     expect(queued).not.toContain('orchestrator.queueMessage')
 
     const permission = routedBranch('updateAgentPermissionMode', 'runtimeRouter.withController')

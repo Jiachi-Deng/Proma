@@ -20,6 +20,7 @@ type RuntimePolicyKey =
   | 'canCompact'
   | 'showClaudeInteractionBanners'
   | 'runtimeExecutionChannelId'
+  | 'activeQueueMode'
 
 describe('AgentView runtime UI policy source contract', () => {
   test('resolves UI policy only from the persisted runtime binding', () => {
@@ -106,6 +107,16 @@ describe('AgentView runtime UI policy source contract', () => {
     expect(
       hasPolicyReference(variableInitializer('canSendQueuedNow'), 'canQueueWhileStreaming'),
     ).toBe(true)
+  })
+
+  test('maps active queue delivery to the Runtime-specific interrupt or steer mode', () => {
+    const callback = compact(callbackBody('sendPlainTextAgentMessage').getText(sourceFile))
+    expect(callback).toContain(
+      "backgroundWaiting && runtimeUiPolicy.activeQueueMode === 'interrupt'",
+    )
+    expect(callback).toContain(
+      "runtimeUiPolicy.activeQueueMode === 'interrupt' && streaming",
+    )
   })
 
   test('hides the managed queue behind its policy gate', () => {
