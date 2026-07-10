@@ -12,6 +12,7 @@ const steps = [
     args: [
       'test',
       'packages/shared/src/types/agent-runtime.test.ts',
+      'packages/shared/src/types/codex-runtime.test.ts',
       'apps/electron/src/main/lib/agent-orchestrator-env-boundary.test.ts',
       'apps/electron/src/main/lib/agent-session-manager.test.ts',
       'apps/electron/src/main/lib/agent-service-runtime-boundary.test.ts',
@@ -42,6 +43,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-controller.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/runtime-setup-service.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-host.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-ipc-contract.test.ts',
       'apps/electron/src/renderer/lib/agent-runtime-message-policy.test.ts',
       'apps/electron/scripts/package-codex-runtime.test.ts',
       'apps/electron/scripts/sign-codex-runtime.test.ts',
