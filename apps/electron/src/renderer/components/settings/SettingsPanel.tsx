@@ -46,6 +46,7 @@ import { GeneralSettings } from "./GeneralSettings";
 import { ProxySettings } from "./ProxySettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { AboutSettings } from "./AboutSettings";
+import { CodexRuntimeSettings } from "./CodexRuntimeSettings";
 import { PromptSettings } from "./PromptSettings";
 import { ToolSettings } from "./ToolSettings";
 import { BotHubSettings } from "./BotHubSettings";
@@ -119,7 +120,12 @@ function renderTabContent(tab: SettingsTab): React.ReactElement {
     case "appearance":
       return <AppearanceSettings />;
     case "about":
-      return <AboutSettings />;
+      return (
+        <>
+          <AboutSettings />
+          <CodexRuntimeSettings />
+        </>
+      );
     case "bots":
       return <BotHubSettings />;
     case "shortcuts":
