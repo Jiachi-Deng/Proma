@@ -1,6 +1,6 @@
 import type { AgentRuntimeEvent } from '@proma/shared'
-import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readFile, stat } from 'node:fs/promises'
+import { constants, type Stats } from 'node:fs'
+import { chmod, lstat, mkdir, open, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 export const DEFAULT_RUNTIME_EVENT_MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -55,6 +55,7 @@ interface SerializedEvent {
 
 const runTails = new Map<string, Promise<void>>()
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+const runtimeEventLogSuffix = '.jsonl'
 const safePathSegment = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/
 const windowsReservedName = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
 
@@ -72,6 +73,12 @@ const isOptionalString = (value: unknown): boolean =>
 
 const isNodeError = (error: unknown): error is NodeJS.ErrnoException =>
   error instanceof Error && 'code' in error
+
+const isSafePathSegment = (value: unknown): value is string =>
+  typeof value === 'string'
+  && safePathSegment.test(value)
+  && !value.endsWith('.')
+  && !windowsReservedName.test(value)
 
 function sameFingerprint(
   left: FileFingerprint | null,
@@ -237,18 +244,145 @@ export class RuntimeEventStore {
     })
   }
 
+  async listRunIds(sessionId: string): Promise<string[]> {
+    this.assertSafePathSegment(sessionId, 'sessionId')
+
+    const sessionPath = this.resolveChildPath(
+      this.rootDir,
+      sessionId,
+      'invalid_path',
+      'Runtime event session path must remain inside rootDir',
+    )
+    const rootMetadata = await this.realDirectoryMetadata(this.rootDir, 'root')
+    if (!rootMetadata) return []
+    const sessionMetadata = await this.realDirectoryMetadata(sessionPath, 'session path')
+    if (!sessionMetadata) return []
+
+    let entryNames: string[]
+    try {
+      entryNames = await readdir(sessionPath)
+    } catch {
+      throw new RuntimeEventStoreError(
+        'invalid_path',
+        'Runtime event session path could not be enumerated safely',
+      )
+    }
+    const runIds: string[] = []
+
+    for (const entryName of entryNames) {
+      const entryPath = this.resolveChildPath(
+        sessionPath,
+        entryName,
+        'corrupt_log',
+        'Runtime event entry path must remain inside session path',
+      )
+      const runId = this.parseRunIdFromFilename(entryName)
+
+      let metadata: Stats
+      try {
+        metadata = await lstat(entryPath)
+      } catch {
+        throw new RuntimeEventStoreError(
+          'corrupt_log',
+          'Runtime event session entry could not be inspected safely',
+        )
+      }
+
+      if (!metadata.isFile() || metadata.isSymbolicLink()) {
+        throw new RuntimeEventStoreError(
+          'corrupt_log',
+          'Runtime event session entries must be regular files',
+        )
+      }
+      runIds.push(runId)
+    }
+
+    await this.assertDirectoryUnchanged(this.rootDir, rootMetadata, 'root')
+    await this.assertDirectoryUnchanged(sessionPath, sessionMetadata, 'session path')
+    return runIds.sort()
+  }
+
   private assertSafePathSegment(value: string, label: 'sessionId' | 'runId'): void {
-    if (
-      typeof value !== 'string'
-      || !safePathSegment.test(value)
-      || value.endsWith('.')
-      || windowsReservedName.test(value)
-    ) {
+    if (!isSafePathSegment(value)) {
       throw new RuntimeEventStoreError(
         'invalid_path',
         `${label} is not a safe path segment`,
       )
     }
+  }
+
+  private resolveChildPath(
+    parentPath: string,
+    childName: string,
+    errorCode: 'corrupt_log' | 'invalid_path',
+    message: string,
+  ): string {
+    const childPath = resolve(parentPath, childName)
+    const relativePath = relative(parentPath, childPath)
+    if (
+      relativePath.length === 0
+      || relativePath === '..'
+      || relativePath.startsWith(`..${sep}`)
+      || isAbsolute(relativePath)
+    ) {
+      throw new RuntimeEventStoreError(errorCode, message)
+    }
+    return childPath
+  }
+
+  private parseRunIdFromFilename(fileName: string): string {
+    if (!fileName.endsWith(runtimeEventLogSuffix)) {
+      throw new RuntimeEventStoreError(
+        'corrupt_log',
+        'Runtime event session contains an unexpected file name',
+      )
+    }
+
+    const runId = fileName.slice(0, -runtimeEventLogSuffix.length)
+    if (!isSafePathSegment(runId)) {
+      throw new RuntimeEventStoreError(
+        'corrupt_log',
+        'Runtime event session contains an invalid runId file name',
+      )
+    }
+    return runId
+  }
+
+  private async realDirectoryMetadata(
+    directoryPath: string,
+    label: 'root' | 'session path',
+  ): Promise<Stats | null> {
+    let metadata: Stats
+    try {
+      metadata = await lstat(directoryPath)
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') return null
+      throw new RuntimeEventStoreError(
+        'invalid_path',
+        `Runtime event ${label} could not be inspected safely`,
+      )
+    }
+
+    if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+      throw new RuntimeEventStoreError(
+        'invalid_path',
+        `Runtime event ${label} must be a real directory`,
+      )
+    }
+    return metadata
+  }
+
+  private async assertDirectoryUnchanged(
+    directoryPath: string,
+    expected: Stats,
+    label: 'root' | 'session path',
+  ): Promise<void> {
+    const current = await this.realDirectoryMetadata(directoryPath, label)
+    if (current && current.dev === expected.dev && current.ino === expected.ino) return
+    throw new RuntimeEventStoreError(
+      'invalid_path',
+      `Runtime event ${label} changed during enumeration`,
+    )
   }
 
   private serialize(event: AgentRuntimeEvent): SerializedEvent {

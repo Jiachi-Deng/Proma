@@ -232,14 +232,209 @@ describe('RuntimeEventStore', () => {
     expect(existsSync(dirname(outsidePath))).toBe(false)
   })
 
-  test('rejects a symlinked session directory instead of following it outside storage', async () => {
-    const root = createRoot()
-    const outside = createRoot()
-    symlinkSync(outside, join(root, 'session-1'))
-    const store = new RuntimeEventStore(root)
+  test.skipIf(process.platform === 'win32')(
+    'rejects a symlinked session directory instead of following it outside storage',
+    async () => {
+      const root = createRoot()
+      const outside = createRoot()
+      symlinkSync(outside, join(root, 'session-1'))
+      const store = new RuntimeEventStore(root)
 
-    expect(await rejectionOf(store.append(runtimeEvent(1))))
-      .toMatchObject({ code: 'invalid_path' })
-    expect(existsSync(join(outside, 'run-1.jsonl'))).toBe(false)
+      expect(await rejectionOf(store.append(runtimeEvent(1))))
+        .toMatchObject({ code: 'invalid_path' })
+      expect(existsSync(join(outside, 'run-1.jsonl'))).toBe(false)
+    },
+  )
+
+  describe('listRunIds', () => {
+    test('returns [] for missing root or session without creating directories', async () => {
+      const missingRoot = join(createRoot(), 'runtime-events')
+      const missingRootStore = new RuntimeEventStore(missingRoot)
+
+      expect(await missingRootStore.listRunIds('session-1')).toEqual([])
+      expect(existsSync(missingRoot)).toBe(false)
+
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+
+      expect(await store.listRunIds('session-1')).toEqual([])
+      expect(existsSync(join(root, 'session-1'))).toBe(false)
+    })
+
+    test('returns sorted safe runIds from regular .jsonl files regardless of file contents', async () => {
+      const root = createRoot()
+      const sessionPath = join(root, 'session-1')
+      const otherSessionPath = join(root, 'session-2')
+      const maxLengthRunId = `z${'x'.repeat(127)}`
+      mkdirSync(sessionPath, { recursive: true })
+      mkdirSync(otherSessionPath, { recursive: true })
+
+      writeFileSync(join(sessionPath, 'run-20.jsonl'), 'not-json', 'utf8')
+      writeFileSync(join(sessionPath, 'run-3.jsonl'), '', 'utf8')
+      writeFileSync(join(sessionPath, 'alpha.jsonl'), '{still:not-json}', 'utf8')
+      writeFileSync(join(sessionPath, 'run_01.jsonl'), '[]', 'utf8')
+      writeFileSync(join(sessionPath, `${maxLengthRunId}.jsonl`), 'max', 'utf8')
+      writeFileSync(join(otherSessionPath, 'other-run.jsonl'), 'other', 'utf8')
+
+      const store = new RuntimeEventStore(root)
+      expect(await store.listRunIds('session-1')).toEqual([
+        'alpha',
+        'run-20',
+        'run-3',
+        'run_01',
+        maxLengthRunId,
+      ])
+    })
+
+    test('rejects invalid sessionId with invalid_path without escaping rootDir', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const escapedSessionPath = resolve(root, '../escaped-session')
+
+      expect(await rejectionOf(store.listRunIds('../escaped-session')))
+        .toMatchObject({ code: 'invalid_path' })
+      expect(await rejectionOf(store.listRunIds('CON')))
+        .toMatchObject({ code: 'invalid_path' })
+      expect(existsSync(escapedSessionPath)).toBe(false)
+      expect(existsSync(join(root, 'CON'))).toBe(false)
+    })
+
+    test.skipIf(process.platform === 'win32')(
+      'treats root and session symlinks as invalid_path and never enumerates outside content',
+      async () => {
+        const outsideRoot = createRoot()
+        const outsideSession = join(outsideRoot, 'session-1')
+        mkdirSync(outsideSession, { recursive: true })
+        writeFileSync(join(outsideSession, 'outside-run.jsonl'), 'outside', 'utf8')
+
+        const rootSymlinkPath = join(createRoot(), 'runtime-events-link')
+        symlinkSync(outsideRoot, rootSymlinkPath)
+        const rootSymlinkStore = new RuntimeEventStore(rootSymlinkPath)
+        expect(await rejectionOf(rootSymlinkStore.listRunIds('session-1')))
+          .toMatchObject({ code: 'invalid_path' })
+
+        const root = createRoot()
+        symlinkSync(outsideSession, join(root, 'session-1'))
+        const sessionSymlinkStore = new RuntimeEventStore(root)
+        expect(await rejectionOf(sessionSymlinkStore.listRunIds('session-1')))
+          .toMatchObject({ code: 'invalid_path' })
+      },
+    )
+
+    test('treats root and session plain files as invalid_path', async () => {
+      const rootFilePath = join(createRoot(), 'runtime-events-file')
+      writeFileSync(rootFilePath, 'not-a-directory', 'utf8')
+      const rootFileStore = new RuntimeEventStore(rootFilePath)
+      expect(await rejectionOf(rootFileStore.listRunIds('session-1')))
+        .toMatchObject({ code: 'invalid_path' })
+
+      const fileRoot = createRoot()
+      writeFileSync(join(fileRoot, 'session-1'), 'not-a-directory', 'utf8')
+      const sessionFileStore = new RuntimeEventStore(fileRoot)
+      expect(await rejectionOf(sessionFileStore.listRunIds('session-1')))
+        .toMatchObject({ code: 'invalid_path' })
+    })
+
+    test.each([
+      ['a directory ending with .jsonl', (sessionPath: string) => {
+        mkdirSync(join(sessionPath, 'run-1.jsonl'))
+      }],
+      ['an unknown extension', (sessionPath: string) => {
+        writeFileSync(join(sessionPath, 'run-1.txt'), 'plain', 'utf8')
+      }],
+      ['a plain file without an extension', (sessionPath: string) => {
+        writeFileSync(join(sessionPath, 'run-1'), 'plain', 'utf8')
+      }],
+      ['a leading-dot runId', (sessionPath: string) => {
+        writeFileSync(join(sessionPath, '..evil.jsonl'), 'plain', 'utf8')
+      }],
+      ['a trailing-dot runId', (sessionPath: string) => {
+        writeFileSync(join(sessionPath, 'run..jsonl'), 'plain', 'utf8')
+      }],
+      ['an overlong runId', (sessionPath: string) => {
+        writeFileSync(join(sessionPath, `${'r'.repeat(129)}.jsonl`), 'plain', 'utf8')
+      }],
+    ] as const)('rejects %s inside a session as corrupt_log', async (_name, setup) => {
+      const root = createRoot()
+      const sessionPath = join(root, 'session-1')
+      mkdirSync(sessionPath, { recursive: true })
+      setup(sessionPath)
+
+      const error = await rejectionOf(new RuntimeEventStore(root).listRunIds('session-1'))
+      expect(error).toMatchObject({ code: 'corrupt_log' })
+    })
+
+    test.skipIf(process.platform === 'win32')(
+      'rejects a symlinked .jsonl file inside a session as corrupt_log',
+      async () => {
+        const root = createRoot()
+        const outside = createRoot()
+        const sessionPath = join(root, 'session-1')
+        mkdirSync(sessionPath, { recursive: true })
+        writeFileSync(join(outside, 'run-1.jsonl'), 'outside', 'utf8')
+        symlinkSync(join(outside, 'run-1.jsonl'), join(sessionPath, 'run-1.jsonl'))
+
+        const error = await rejectionOf(new RuntimeEventStore(root).listRunIds('session-1'))
+        expect(error).toMatchObject({ code: 'corrupt_log' })
+      },
+    )
+
+    test.skipIf(process.platform === 'win32')(
+      'rejects a Windows-reserved runId inside a session as corrupt_log',
+      async () => {
+        const root = createRoot()
+        const sessionPath = join(root, 'session-1')
+        mkdirSync(sessionPath, { recursive: true })
+        writeFileSync(join(sessionPath, 'CON.jsonl'), 'plain', 'utf8')
+
+        const error = await rejectionOf(new RuntimeEventStore(root).listRunIds('session-1'))
+        expect(error).toMatchObject({ code: 'corrupt_log' })
+      },
+    )
+
+    test('allows concurrent listRunIds with append and replay while converging on the final run log', async () => {
+      const root = createRoot()
+      const appendStore = new RuntimeEventStore(root)
+      const replayStore = new RuntimeEventStore(root)
+      const listStore = new RuntimeEventStore(root)
+      const events = Array.from({ length: 6 }, (_, index) => runtimeEvent(index + 1))
+      const allowedStates = [[], ['run-1']] as const
+
+      expect(await listStore.listRunIds('session-1')).toEqual([])
+
+      const appendTask = (async () => {
+        for (const event of events) {
+          await appendStore.append(event)
+        }
+      })()
+
+      const listTask = (async () => {
+        return Promise.all(Array.from({ length: events.length * 2 }, async () => {
+          await Promise.resolve()
+          const runIds = await listStore.listRunIds('session-1')
+          expect(allowedStates.some(state => (
+            state.length === runIds.length
+            && state.every((runId, index) => runId === runIds[index])
+          ))).toBe(true)
+          return runIds
+        }))
+      })()
+
+      const replayTask = (async () => {
+        for (let index = 0; index < events.length * 2; index += 1) {
+          const replayed = await replayStore.replay('session-1', 'run-1')
+          expect(replayed.map(event => event.sequence)).toEqual(
+            Array.from({ length: replayed.length }, (_, replayIndex) => replayIndex + 1),
+          )
+          await Promise.resolve()
+        }
+      })()
+
+      await Promise.all([listTask, appendTask, replayTask])
+      expect(await listStore.listRunIds('session-1')).toEqual(['run-1'])
+      expect(await replayStore.replay('session-1', 'run-1')).toEqual(events)
+      expect(readFileSync(appendStore.getRunFilePath('session-1', 'run-1'), 'utf8'))
+        .toBe(`${events.map(event => JSON.stringify(event)).join('\n')}\n`)
+    })
   })
 })
