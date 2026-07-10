@@ -37,6 +37,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/auth-coordinator.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-mcp-config.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-mcp-coordinator.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/runtime-mcp-service.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/redacting-log-sink.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/catalog.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/artifacts/release-trust.test.ts',
