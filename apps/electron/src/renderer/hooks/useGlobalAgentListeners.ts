@@ -589,6 +589,41 @@ export function useGlobalAgentListeners(): void {
     // [FLASH-DEBUG] 事件频率计数器
     let eventCount = 0
     let lastLogTime = Date.now()
+    let hostSnapshotRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+    const recoverHostInteractionSnapshot = async (): Promise<void> => {
+      // 事件可能与 invoke response 交错；只有一次无事件穿插的快照才可覆盖本地状态。
+      for (let attempt = 0; attempt < 3 && !disposed; attempt += 1) {
+        const versionBeforeRequest = hostInteractionEventVersion
+        const snapshot = await window.electronAPI.getPendingHostInteractions()
+        if (disposed) return
+        if (versionBeforeRequest !== hostInteractionEventVersion) continue
+        store.set(allPendingHostInteractionRequestsAtom, (prev) => (
+          replaceHostInteractionSnapshot(prev, snapshot)
+        ))
+        return
+      }
+    }
+
+    const scheduleHostSnapshotRefresh = (): void => {
+      if (disposed) return
+      if (store.get(allPendingHostInteractionRequestsAtom).size === 0) {
+        if (hostSnapshotRefreshTimer !== undefined) {
+          clearTimeout(hostSnapshotRefreshTimer)
+          hostSnapshotRefreshTimer = undefined
+        }
+        return
+      }
+      if (hostSnapshotRefreshTimer !== undefined) return
+
+      hostSnapshotRefreshTimer = setTimeout(() => {
+        hostSnapshotRefreshTimer = undefined
+        void recoverHostInteractionSnapshot()
+          .catch(() => undefined)
+          .finally(scheduleHostSnapshotRefresh)
+      }, 2_000)
+    }
+
     const cleanupEvent = window.electronAPI.onAgentStreamEvent(
       (streamEvent: AgentStreamEvent) => {
         // [FLASH-DEBUG] 每 2 秒输出一次事件频率
@@ -622,6 +657,7 @@ export function useGlobalAgentListeners(): void {
           store.set(allPendingHostInteractionRequestsAtom, (prev) => (
             upsertHostInteractionRequest(prev, hostRequestEvent.request)
           ))
+          scheduleHostSnapshotRefresh()
           sendBlockingNotification(
             sessionId,
             hostRequestEvent.request.interaction.kind === 'user_input'
@@ -637,6 +673,7 @@ export function useGlobalAgentListeners(): void {
           store.set(allPendingHostInteractionRequestsAtom, (prev) => (
             removeResolvedHostInteraction(prev, hostResolvedEvent)
           ))
+          scheduleHostSnapshotRefresh()
         }
 
         // 如果收到未知会话的事件（跨工作区场景），立即刷新会话列表
@@ -953,22 +990,11 @@ export function useGlobalAgentListeners(): void {
       }
     )
 
-    const recoverHostInteractionSnapshot = async (): Promise<void> => {
-      // 事件可能与 invoke response 交错；只有一次无事件穿插的快照才可覆盖本地状态。
-      for (let attempt = 0; attempt < 3 && !disposed; attempt += 1) {
-        const versionBeforeRequest = hostInteractionEventVersion
-        const snapshot = await window.electronAPI.getPendingHostInteractions()
-        if (disposed) return
-        if (versionBeforeRequest !== hostInteractionEventVersion) continue
-        store.set(allPendingHostInteractionRequestsAtom, (prev) => (
-          replaceHostInteractionSnapshot(prev, snapshot)
-        ))
-        return
-      }
-    }
-    void recoverHostInteractionSnapshot().catch(() => {
-      // IPC 尚未可用时保持事件驱动状态；不暴露主进程错误细节。
-    })
+    void recoverHostInteractionSnapshot()
+      .then(scheduleHostSnapshotRefresh)
+      .catch(() => {
+        // IPC 尚未可用时保持事件驱动状态；不暴露主进程错误细节。
+      })
 
     // ===== 2. 流式完成 =====
     const cleanupComplete = window.electronAPI.onAgentStreamComplete(
@@ -1277,6 +1303,7 @@ export function useGlobalAgentListeners(): void {
       cleanupComplete()
       cleanupError()
       cleanupTitleUpdated()
+      if (hostSnapshotRefreshTimer !== undefined) clearTimeout(hostSnapshotRefreshTimer)
       clearInterval(pruneTimer)
       window.removeEventListener('focus', onWindowFocus)
     }
