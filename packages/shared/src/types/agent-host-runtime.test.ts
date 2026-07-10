@@ -6,6 +6,7 @@ import {
   HOST_AGENT_API_LIMITS,
   HOST_AGENT_API_ROUTES,
   HOST_AGENT_API_SCHEMA_VERSION,
+  HOST_AGENT_SSE_EVENT_NAME,
   HOST_AGENT_ERROR_CODES,
   HOST_AGENT_EVENT_TYPES,
   isHostAgentCapabilitiesResponse,
@@ -193,6 +194,7 @@ const validEvents = [
 describe('Host Agent fixed wire constants', () => {
   test('locks the six HTTP routes, required headers, and schema version', () => {
     expect(HOST_AGENT_API_SCHEMA_VERSION).toBe(1)
+    expect(HOST_AGENT_SSE_EVENT_NAME).toBe('agent-runtime-event')
     expect(HOST_AGENT_API_ROUTES).toEqual({
       capabilities: { method: 'GET', path: '/v1/capabilities' },
       createSession: { method: 'POST', path: '/v1/sessions' },

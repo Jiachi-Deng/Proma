@@ -5,6 +5,7 @@ import {
 import type { AgentRuntimeKind } from './agent-runtime'
 
 export const HOST_AGENT_API_SCHEMA_VERSION = 1 as const
+export const HOST_AGENT_SSE_EVENT_NAME = 'agent-runtime-event' as const
 
 export const HOST_AGENT_API_ROUTES = {
   capabilities: { method: 'GET', path: '/v1/capabilities' },
