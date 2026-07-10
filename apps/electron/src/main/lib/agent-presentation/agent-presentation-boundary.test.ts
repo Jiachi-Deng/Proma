@@ -16,6 +16,7 @@ const dormantModuleNames = [
   'presentation-sidecar-store',
   'presentation-rebuild-coordinator',
   'presentation-rebuild-service',
+  'codex-presentation-source',
 ] as const
 const dormantSourceFiles = new Set(dormantModuleNames.map(moduleName => (
   `apps/electron/src/main/lib/agent-presentation/${moduleName}.ts`
