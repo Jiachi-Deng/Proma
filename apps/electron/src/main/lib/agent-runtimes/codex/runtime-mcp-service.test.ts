@@ -6,12 +6,21 @@ import {
   type CodexMcpOAuthStart,
   type CodexMcpServerStatusSummary,
 } from './codex-mcp-coordinator'
+import type { CodexMcpServersConfig } from './codex-mcp-config'
 import {
   CodexRuntimeMcpService,
   type CodexRuntimeMcpServiceOptions,
+  type CodexRuntimeMcpThreadResumeContext,
 } from './runtime-mcp-service'
 
 const activeServices: CodexRuntimeMcpService[] = []
+const EMPTY_MCP_SERVERS = Object.freeze(
+  Object.create(null),
+) as CodexMcpServersConfig
+const DEFAULT_RESUME_CONTEXT = Object.freeze({
+  cwd: '/workspace/project',
+  mcpServers: EMPTY_MCP_SERVERS,
+}) satisfies CodexRuntimeMcpThreadResumeContext
 
 afterEach(() => {
   for (const service of activeServices) service.dispose()
@@ -31,6 +40,7 @@ describe('CodexRuntimeMcpService status', () => {
     const summary = await fixture.service.listStatus(
       'profile-primary',
       'thread-status',
+      DEFAULT_RESUME_CONTEXT,
     )
 
     expect(summary).toEqual([
@@ -52,6 +62,21 @@ describe('CodexRuntimeMcpService status', () => {
       expect(Object.isFrozen(server)).toBe(true)
       expect(Object.isFrozen(server.toolNames)).toBe(true)
     }
+    expect(fixture.timeline).toEqual([
+      'resume:thread-status',
+      'list:thread-status',
+    ])
+    expect(fixture.leases[0]?.transport.requestParams[0]).toEqual({
+      threadId: 'thread-status',
+      cwd: '/workspace/project',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      config: { mcp_servers: EMPTY_MCP_SERVERS },
+    })
+    expect((fixture.leases[0]?.transport.requestParams[0] as {
+      config: { mcp_servers: CodexMcpServersConfig }
+    }).config.mcp_servers).toBe(EMPTY_MCP_SERVERS)
     expect(fixture.coordinators[0]?.calls).toEqual(['list:thread-status'])
     expect(fixture.coordinators[0]?.disposeCount).toBe(1)
     expect(fixture.leases[0]?.releaseCount).toBe(1)
@@ -62,7 +87,11 @@ describe('CodexRuntimeMcpService status', () => {
       profileError: new Error('profile-provider-secret'),
     })
     const profileOutcome = await captureOutcome(
-      profileFailure.service.listStatus('profile-primary', 'thread-one'),
+      profileFailure.service.listStatus(
+        'profile-primary',
+        'thread-one',
+        DEFAULT_RESUME_CONTEXT,
+      ),
     )
     expectFixedFailure(profileOutcome, 'operation_failed')
     expect(profileFailure.leases).toHaveLength(0)
@@ -71,7 +100,11 @@ describe('CodexRuntimeMcpService status', () => {
       leaseError: new Error('lease-provider-secret'),
     })
     const leaseOutcome = await captureOutcome(
-      leaseFailure.service.listStatus('profile-primary', 'thread-two'),
+      leaseFailure.service.listStatus(
+        'profile-primary',
+        'thread-two',
+        DEFAULT_RESUME_CONTEXT,
+      ),
     )
     expectFixedFailure(leaseOutcome, 'operation_failed')
     expect(leaseFailure.coordinators).toHaveLength(0)
@@ -80,7 +113,11 @@ describe('CodexRuntimeMcpService status', () => {
       factoryError: new Error('factory-provider-secret'),
     })
     const factoryOutcome = await captureOutcome(
-      factoryFailure.service.listStatus('profile-primary', 'thread-three'),
+      factoryFailure.service.listStatus(
+        'profile-primary',
+        'thread-three',
+        DEFAULT_RESUME_CONTEXT,
+      ),
     )
     expectFixedFailure(factoryOutcome, 'operation_failed')
     expect(factoryFailure.leases[0]?.releaseCount).toBe(1)
@@ -90,7 +127,11 @@ describe('CodexRuntimeMcpService status', () => {
       listError: new Error('list-provider-secret'),
     })
     const listOutcome = await captureOutcome(
-      listFailure.service.listStatus('profile-primary', 'thread-four'),
+      listFailure.service.listStatus(
+        'profile-primary',
+        'thread-four',
+        DEFAULT_RESUME_CONTEXT,
+      ),
     )
     expectFixedFailure(listOutcome, 'operation_failed')
     expect(listFailure.coordinators[0]?.disposeCount).toBe(1)
@@ -104,18 +145,170 @@ describe('CodexRuntimeMcpService status', () => {
     })).not.toContain('provider-secret')
   })
 
+  test('resumes with the exact frozen MCP server snapshot without mutation', async () => {
+    const fixture = createFixture()
+    const context = resumeContextWithServer()
+
+    await fixture.service.listStatus(
+      'profile-primary',
+      'thread-with-mcp',
+      context,
+    )
+
+    const params = fixture.leases[0]?.transport.requestParams[0] as {
+      config: { mcp_servers: CodexMcpServersConfig }
+    }
+    expect(params.config.mcp_servers).toBe(context.mcpServers)
+    expect(params.config.mcp_servers).toEqual({
+      github: {
+        url: 'https://mcp.example.test',
+        required: false,
+        default_tools_approval_mode: 'prompt',
+      },
+    })
+    expect(Object.isFrozen(context)).toBe(true)
+    expect(Object.isFrozen(context.mcpServers)).toBe(true)
+    expect(Object.isFrozen(context.mcpServers.github)).toBe(true)
+  })
+
+  test('redacts resume failures and rejects a mismatched resumed thread', async () => {
+    const failedFixture = createFixture({
+      resumeError: new Error(
+        'cwd=/workspace/provider-secret config=token-secret response=server-secret',
+      ),
+    })
+    const failed = await captureOutcome(failedFixture.service.listStatus(
+      'profile-primary',
+      'thread-resume-failure',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+    expectFixedFailure(failed, 'operation_failed')
+    expect(failedFixture.coordinators[0]?.calls).toEqual([])
+    expect(failedFixture.leases[0]?.releaseCount).toBe(1)
+    expect(failedFixture.coordinators[0]?.disposeCount).toBe(1)
+
+    const mismatchFixture = createFixture({
+      resumeThreadId: 'thread-provider-secret',
+    })
+    const mismatch = await captureOutcome(mismatchFixture.service.listStatus(
+      'profile-primary',
+      'thread-expected',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+    expectFixedFailure(mismatch, 'operation_failed')
+    expect(mismatchFixture.coordinators[0]?.calls).toEqual([])
+    expect(mismatchFixture.leases[0]?.releaseCount).toBe(1)
+    expect(mismatchFixture.coordinators[0]?.disposeCount).toBe(1)
+
+    const rendered = JSON.stringify({ failed, mismatch })
+    expect(rendered).not.toContain('provider-secret')
+    expect(rendered).not.toContain('token-secret')
+    expect(rendered).not.toContain('server-secret')
+  })
+
+  test('does not query status or start OAuth before resume completes', async () => {
+    const statusResume = deferred<string>()
+    const statusFixture = createFixture({ resumePromise: statusResume.promise })
+    const listing = statusFixture.service.listStatus(
+      'profile-status',
+      'thread-status-gated',
+      DEFAULT_RESUME_CONTEXT,
+    )
+    await statusFixture.waitForResumeStart()
+    expect(statusFixture.timeline).toEqual(['resume:thread-status-gated'])
+    expect(statusFixture.coordinators[0]?.calls).toEqual([])
+
+    statusResume.resolve('thread-status-gated')
+    await listing
+    expect(statusFixture.timeline).toEqual([
+      'resume:thread-status-gated',
+      'list:thread-status-gated',
+    ])
+
+    const oauthResume = deferred<string>()
+    const oauthFixture = createFixture({ resumePromise: oauthResume.promise })
+    const starting = oauthFixture.service.startOAuth(
+      'profile-oauth',
+      'thread-oauth-gated',
+      DEFAULT_RESUME_CONTEXT,
+      'github',
+    )
+    await oauthFixture.waitForResumeStart()
+    expect(oauthFixture.timeline).toEqual(['resume:thread-oauth-gated'])
+    expect(oauthFixture.coordinators[0]?.calls).toEqual([])
+
+    oauthResume.resolve('thread-oauth-gated')
+    await starting
+    expect(oauthFixture.timeline).toEqual([
+      'resume:thread-oauth-gated',
+      'list:thread-oauth-gated',
+      'start:github',
+    ])
+    oauthFixture.service.cancelOAuth('profile-oauth', 'github')
+    expect(oauthFixture.leases[0]?.releaseCount).toBe(1)
+  })
+
   test('fails with fixed argument errors before acquiring a lease', async () => {
     const fixture = createFixture()
     const outcomes = await Promise.all([
-      captureOutcome(fixture.service.listStatus('primary', 'thread-valid')),
-      captureOutcome(fixture.service.listStatus('profile-primary', 'thread/invalid')),
+      captureOutcome(fixture.service.listStatus(
+        'primary',
+        'thread-valid',
+        DEFAULT_RESUME_CONTEXT,
+      )),
+      captureOutcome(fixture.service.listStatus(
+        'profile-primary',
+        'thread/invalid',
+        DEFAULT_RESUME_CONTEXT,
+      )),
       captureOutcome(fixture.service.startOAuth(
         'profile-primary',
         'thread-valid',
+        DEFAULT_RESUME_CONTEXT,
         'constructor',
       )),
     ])
     for (const outcome of outcomes) expectFixedFailure(outcome, 'invalid_argument')
+    expect(fixture.leases).toHaveLength(0)
+  })
+
+  test('requires an exact frozen canonical resume context before acquiring a lease', async () => {
+    const fixture = createFixture()
+    const frozenEntry = Object.freeze({
+      url: 'https://mcp.example.test',
+      required: false,
+      default_tools_approval_mode: 'prompt',
+    })
+    const mutableServers = { github: frozenEntry }
+    const invalidContexts: unknown[] = [
+      undefined,
+      { cwd: '/workspace/project', mcpServers: EMPTY_MCP_SERVERS },
+      Object.freeze({ cwd: '/workspace/project' }),
+      Object.freeze({
+        cwd: '/workspace/project',
+        mcpServers: EMPTY_MCP_SERVERS,
+        extra: true,
+      }),
+      Object.freeze({ cwd: 'workspace/project', mcpServers: EMPTY_MCP_SERVERS }),
+      Object.freeze({ cwd: '/workspace/../project', mcpServers: EMPTY_MCP_SERVERS }),
+      Object.freeze({ cwd: '/workspace/project/', mcpServers: EMPTY_MCP_SERVERS }),
+      Object.freeze({ cwd: '/', mcpServers: EMPTY_MCP_SERVERS }),
+      Object.freeze({ cwd: '/workspace/project\nsecret', mcpServers: EMPTY_MCP_SERVERS }),
+      Object.freeze({ cwd: '/workspace/project', mcpServers: mutableServers }),
+      Object.freeze({
+        cwd: '/workspace/project',
+        mcpServers: Object.freeze({ github: { ...frozenEntry } }),
+      }),
+    ]
+
+    for (const context of invalidContexts) {
+      const outcome = await captureOutcome(fixture.service.listStatus(
+        'profile-primary',
+        'thread-context',
+        context as CodexRuntimeMcpThreadResumeContext,
+      ))
+      expectFixedFailure(outcome, 'invalid_argument')
+    }
     expect(fixture.leases).toHaveLength(0)
   })
 })
@@ -126,6 +319,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     const started = await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
 
@@ -134,6 +328,11 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     })
     expect(Object.isFrozen(started)).toBe(true)
     expect(fixture.coordinators[0]?.calls).toEqual([
+      'list:thread-primary',
+      'start:github',
+    ])
+    expect(fixture.timeline).toEqual([
+      'resume:thread-primary',
       'list:thread-primary',
       'start:github',
     ])
@@ -161,6 +360,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
 
@@ -192,6 +392,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
       const outcome = await captureOutcome(fixture.service.startOAuth(
         `profile-gate${index}`,
         `thread-gate${index}`,
+        DEFAULT_RESUME_CONTEXT,
         'github',
       ))
       expectFixedFailure(outcome, entry.code)
@@ -206,12 +407,14 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-one',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
 
     const duplicate = await captureOutcome(fixture.service.startOAuth(
       'profile-primary',
       'thread-two',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     ))
     expectFixedFailure(duplicate, 'overloaded')
@@ -220,11 +423,13 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await fixture.service.startOAuth(
       'profile-secondary',
       'thread-three',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-four',
+      DEFAULT_RESUME_CONTEXT,
       'slack',
     )
     expect(fixture.leases).toHaveLength(3)
@@ -244,12 +449,14 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
       fixture.service.startOAuth(
         `profile-limit${index}`,
         `thread-limit${index}`,
+        DEFAULT_RESUME_CONTEXT,
         'github',
       )
     ))
     const overflow = await captureOutcome(fixture.service.startOAuth(
       'profile-overflow',
       'thread-overflow',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     ))
     expectFixedFailure(overflow, 'overloaded')
@@ -272,6 +479,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
 
@@ -313,6 +521,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
 
@@ -344,6 +553,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await canceledFixture.service.startOAuth(
       'profile-canceled',
       'thread-canceled',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     const canceled = await captureOutcome(canceledFixture.service.waitForOAuth(
@@ -364,6 +574,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await timeoutFixture.service.startOAuth(
       'profile-timeout',
       'thread-timeout',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     const timedOut = await captureOutcome(timeoutFixture.service.waitForOAuth(
@@ -383,6 +594,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     const failedList = await captureOutcome(listFailure.service.startOAuth(
       'profile-list',
       'thread-list',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     ))
     expectFixedFailure(failedList, 'operation_failed')
@@ -394,6 +606,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     const failedStart = await captureOutcome(startFailure.service.startOAuth(
       'profile-start',
       'thread-start',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     ))
     expectFixedFailure(failedStart, 'operation_failed')
@@ -408,6 +621,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     const failedUrl = await captureOutcome(malformedStart.service.startOAuth(
       'profile-url',
       'thread-url',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     ))
     expectFixedFailure(failedUrl, 'operation_failed')
@@ -419,6 +633,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
     await waitFailure.service.startOAuth(
       'profile-wait',
       'thread-wait',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     const failedWait = await captureOutcome(waitFailure.service.waitForOAuth(
@@ -447,11 +662,13 @@ describe('CodexRuntimeMcpService disposal', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     await fixture.service.startOAuth(
       'profile-secondary',
       'thread-secondary',
+      DEFAULT_RESUME_CONTEXT,
       'slack',
     )
 
@@ -467,6 +684,7 @@ describe('CodexRuntimeMcpService disposal', () => {
       await captureOutcome(fixture.service.listStatus(
         'profile-primary',
         'thread-after-dispose',
+        DEFAULT_RESUME_CONTEXT,
       )),
       'disposed',
     )
@@ -479,6 +697,7 @@ describe('CodexRuntimeMcpService disposal', () => {
     const listing = captureOutcome(fixture.service.listStatus(
       'profile-primary',
       'thread-delayed',
+      DEFAULT_RESUME_CONTEXT,
     ))
     await flushMicrotasks()
     expect(fixture.leases).toHaveLength(1)
@@ -492,6 +711,30 @@ describe('CodexRuntimeMcpService disposal', () => {
     expect(fixture.coordinators).toHaveLength(0)
   })
 
+  test('wins a dispose race during resume and releases each resource exactly once', async () => {
+    const resume = deferred<string>()
+    const fixture = createFixture({ resumePromise: resume.promise })
+    const listing = captureOutcome(fixture.service.listStatus(
+      'profile-primary',
+      'thread-resume-dispose',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+    await fixture.waitForResumeStart()
+    expect(fixture.coordinators[0]?.calls).toEqual([])
+    expect(fixture.leases[0]?.releaseCount).toBe(0)
+
+    fixture.service.dispose()
+    fixture.service.dispose()
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+
+    resume.resolve('thread-resume-dispose')
+    expectFixedFailure(await listing, 'disposed')
+    expect(fixture.coordinators[0]?.calls).toEqual([])
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+  })
+
   test('disposes an active OAuth wait and releases its lease exactly once', async () => {
     const wait = deferred<CodexMcpOAuthCompletion>()
     const fixture = createFixture()
@@ -499,6 +742,7 @@ describe('CodexRuntimeMcpService disposal', () => {
     await fixture.service.startOAuth(
       'profile-primary',
       'thread-primary',
+      DEFAULT_RESUME_CONTEXT,
       'github',
     )
     const waiting = captureOutcome(fixture.service.waitForOAuth(
@@ -538,16 +782,21 @@ class FakeCoordinator {
   readonly calls: string[] = []
   disposeCount = 0
 
-  constructor(private readonly options: FakeCoordinatorOptions) {}
+  constructor(
+    private readonly options: FakeCoordinatorOptions,
+    private readonly timeline: string[],
+  ) {}
 
   async listStatus(threadId: string): Promise<readonly CodexMcpServerStatusSummary[]> {
     this.calls.push(`list:${threadId}`)
+    this.timeline.push(`list:${threadId}`)
     if (this.options.listError) throw this.options.listError
     return this.options.statuses ?? [status('github'), status('slack')]
   }
 
   async startOAuth(serverName: string): Promise<CodexMcpOAuthStart> {
     this.calls.push(`start:${serverName}`)
+    this.timeline.push(`start:${serverName}`)
     if (this.options.startError) throw this.options.startError
     return this.options.startResult ?? {
       serverName,
@@ -560,6 +809,7 @@ class FakeCoordinator {
     _signal?: AbortSignal,
   ): Promise<CodexMcpOAuthCompletion> {
     this.calls.push(`wait:${serverName}`)
+    this.timeline.push(`wait:${serverName}`)
     if (this.options.waitError) throw this.options.waitError
     if (this.options.waitPromise) return this.options.waitPromise
     return this.options.waitResult ?? { serverName, status: 'succeeded' }
@@ -570,13 +820,44 @@ class FakeCoordinator {
   }
 }
 
+class FakeTransport {
+  readonly requestMethods: string[] = []
+  readonly requestParams: unknown[] = []
+
+  constructor(
+    private readonly options: FixtureOptions,
+    private readonly timeline: string[],
+    private readonly resumeStarted: ReturnType<typeof deferred<void>>,
+  ) {}
+
+  async request<TResult>(method: string, params?: unknown): Promise<TResult> {
+    this.requestMethods.push(method)
+    this.requestParams.push(params)
+    const threadId = readThreadId(params)
+    this.timeline.push(`resume:${threadId}`)
+    this.resumeStarted.resolve(undefined)
+    if (method !== 'thread/resume') throw new Error('unexpected transport method')
+    if (this.options.resumeError) throw this.options.resumeError
+    const responseThreadId = this.options.resumePromise
+      ? await this.options.resumePromise
+      : this.options.resumeThreadId ?? threadId
+    return { thread: { id: responseThreadId } } as TResult
+  }
+}
+
 class FakeLease {
   readonly codexHome: string
-  readonly transport = {} as CodexAppServerProfileLease['transport']
+  readonly transport: FakeTransport
   releaseCount = 0
 
-  constructor(readonly profileId: string) {
+  constructor(
+    readonly profileId: string,
+    options: FixtureOptions,
+    timeline: string[],
+    resumeStarted: ReturnType<typeof deferred<void>>,
+  ) {
     this.codexHome = `/private/codex/${profileId}`
+    this.transport = new FakeTransport(options, timeline, resumeStarted)
   }
 
   acquireTurn(): Promise<never> {
@@ -597,13 +878,18 @@ interface FixtureOptions {
   leaseError?: unknown
   factoryError?: unknown
   delayLease?: boolean
+  resumeError?: unknown
+  resumeThreadId?: string
+  resumePromise?: Promise<string>
 }
 
 function createFixture(options: FixtureOptions = {}) {
   const leases: FakeLease[] = []
   const coordinators: FakeCoordinator[] = []
   const coordinatorQueue: FakeCoordinatorOptions[] = []
+  const timeline: string[] = []
   const leaseGate = deferred<void>()
+  const resumeStarted = deferred<void>()
   const profileStore = {
     fixtureSecret: 'profile-store-fixture-secret',
     async getRuntimeProfile(profileId: string) {
@@ -618,7 +904,7 @@ function createFixture(options: FixtureOptions = {}) {
     fixtureSecret: 'supervisor-fixture-secret',
     async getProfileLease(profile: { id: string; codexHome: string }) {
       if (options.leaseError) throw options.leaseError
-      const lease = new FakeLease(profile.id)
+      const lease = new FakeLease(profile.id, options, timeline, resumeStarted)
       leases.push(lease)
       if (options.delayLease) await leaseGate.promise
       return lease as unknown as CodexAppServerProfileLease
@@ -629,7 +915,10 @@ function createFixture(options: FixtureOptions = {}) {
     supervisor,
     createCoordinator: (_lease, _profileId) => {
       if (options.factoryError) throw options.factoryError
-      const coordinator = new FakeCoordinator(coordinatorQueue.shift() ?? {})
+      const coordinator = new FakeCoordinator(
+        coordinatorQueue.shift() ?? {},
+        timeline,
+      )
       coordinators.push(coordinator)
       return coordinator
     },
@@ -641,11 +930,15 @@ function createFixture(options: FixtureOptions = {}) {
     service,
     leases,
     coordinators,
+    timeline,
     queueCoordinator(config: FakeCoordinatorOptions) {
       coordinatorQueue.push(config)
     },
     releaseLeaseGate() {
       leaseGate.resolve()
+    },
+    waitForResumeStart() {
+      return resumeStarted.promise
     },
     get totalReleases() {
       return leases.reduce((total, lease) => total + lease.releaseCount, 0)
@@ -666,6 +959,27 @@ function status(
   toolNames: readonly string[] = ['read'],
 ): CodexMcpServerStatusSummary {
   return { name, connected, authStatus, toolNames }
+}
+
+function resumeContextWithServer(): CodexRuntimeMcpThreadResumeContext {
+  const servers = Object.create(null) as Record<string, unknown>
+  servers.github = Object.freeze({
+    url: 'https://mcp.example.test',
+    required: false,
+    default_tools_approval_mode: 'prompt',
+  })
+  return Object.freeze({
+    cwd: '/workspace/with-mcp',
+    mcpServers: Object.freeze(servers) as CodexMcpServersConfig,
+  })
+}
+
+function readThreadId(params: unknown): string {
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+    return '<invalid>'
+  }
+  const threadId = (params as { threadId?: unknown }).threadId
+  return typeof threadId === 'string' ? threadId : '<invalid>'
 }
 
 async function captureOutcome<T>(promise: Promise<T>): Promise<

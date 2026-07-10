@@ -1,3 +1,5 @@
+import path from 'node:path'
+import { types as nodeUtilTypes } from 'node:util'
 import type {
   CodexAppServerProfileLease,
   CodexAppServerSupervisor,
@@ -9,13 +11,17 @@ import {
   type CodexMcpOAuthStart,
   type CodexMcpServerStatusSummary,
 } from './codex-mcp-coordinator'
+import type { CodexMcpServersConfig } from './codex-mcp-config'
 import type { CodexProfileStore } from './profile-store'
+import type { ThreadResumeParams } from './protocol/0.139.0/v2/ThreadResumeParams'
+import type { ThreadResumeResponse } from './protocol/0.139.0/v2/ThreadResumeResponse'
 
 const MAX_PENDING_OAUTH_FLOWS = 32
 const MAX_AUTHORIZATION_URL_LENGTH = 8 * 1024
 const MAX_STATUS_SERVERS = 64
 const MAX_TOOLS_PER_SERVER = 256
 const MAX_TOOL_NAME_LENGTH = 256
+const MAX_CWD_LENGTH = 4_096
 
 const PROFILE_ID_PATTERN = /^profile-[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u
 const THREAD_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u
@@ -37,6 +43,11 @@ export interface CodexRuntimeMcpServiceOptions {
     lease: CodexAppServerProfileLease,
     profileId: string,
   ) => RuntimeMcpCoordinator
+}
+
+export interface CodexRuntimeMcpThreadResumeContext {
+  readonly cwd: string
+  readonly mcpServers: CodexMcpServersConfig
 }
 
 export interface CodexRuntimeMcpOAuthStart {
@@ -141,13 +152,16 @@ export class CodexRuntimeMcpService {
   async listStatus(
     profileId: string,
     threadId: string,
+    resumeContext: CodexRuntimeMcpThreadResumeContext,
   ): Promise<readonly CodexMcpServerStatusSummary[]> {
     this.assertActive()
     const validProfileId = requireProfileId(profileId)
     const validThreadId = requireThreadId(threadId)
+    const validResumeContext = requireThreadResumeContext(resumeContext)
     const owner = this.createOwner()
     try {
       const coordinator = await this.acquireCoordinator(validProfileId, owner)
+      await this.resumeThread(owner, validThreadId, validResumeContext)
       const status = await coordinator.listStatus(validThreadId)
       this.assertOwnerActive(owner)
       return freezeStatusSummary(status)
@@ -161,16 +175,19 @@ export class CodexRuntimeMcpService {
   async startOAuth(
     profileId: string,
     threadId: string,
+    resumeContext: CodexRuntimeMcpThreadResumeContext,
     serverName: string,
   ): Promise<CodexRuntimeMcpOAuthStart> {
     this.assertActive()
     const validProfileId = requireProfileId(profileId)
     const validThreadId = requireThreadId(threadId)
     const validServerName = requireServerName(serverName)
+    const validResumeContext = requireThreadResumeContext(resumeContext)
     const flow = this.reserveFlow(validProfileId, validServerName)
 
     try {
       const coordinator = await this.acquireCoordinator(validProfileId, flow)
+      await this.resumeThread(flow, validThreadId, validResumeContext)
       const status = freezeStatusSummary(
         await coordinator.listStatus(validThreadId),
       )
@@ -299,6 +316,31 @@ export class CodexRuntimeMcpService {
     }
     owner.coordinator = coordinator
     return coordinator
+  }
+
+  private async resumeThread(
+    owner: ResourceOwner,
+    threadId: string,
+    context: CodexRuntimeMcpThreadResumeContext,
+  ): Promise<void> {
+    const lease = owner.lease
+    if (!lease) throw serviceError('operation_failed')
+    const params: ThreadResumeParams = {
+      threadId,
+      cwd: context.cwd,
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+      config: { mcp_servers: context.mcpServers },
+    }
+    const response = await lease.transport.request<ThreadResumeResponse>(
+      'thread/resume',
+      params,
+    )
+    this.assertOwnerActive(owner)
+    if (response?.thread?.id !== threadId) {
+      throw serviceError('operation_failed')
+    }
   }
 
   private closeFlow(flow: PendingOAuthFlow): void {
@@ -458,6 +500,81 @@ function requireThreadId(value: unknown): string {
 function requireServerName(value: unknown): string {
   if (!isServerName(value)) throw serviceError('invalid_argument')
   return value
+}
+
+interface FrozenPlainRecordSnapshot {
+  readonly keys: readonly string[]
+  readonly values: ReadonlyMap<string, unknown>
+}
+
+function requireFrozenPlainRecord(value: unknown): FrozenPlainRecordSnapshot {
+  if (typeof value !== 'object'
+    || value === null
+    || Array.isArray(value)
+    || nodeUtilTypes.isProxy(value)
+    || !Object.isFrozen(value)) {
+    throw serviceError('invalid_argument')
+  }
+
+  let prototype: object | null
+  let descriptors: PropertyDescriptorMap
+  try {
+    prototype = Object.getPrototypeOf(value)
+    descriptors = Object.getOwnPropertyDescriptors(value)
+  } catch {
+    throw serviceError('invalid_argument')
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw serviceError('invalid_argument')
+  }
+
+  const keys: string[] = []
+  const values = new Map<string, unknown>()
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (typeof key !== 'string') throw serviceError('invalid_argument')
+    const descriptor = descriptors[key]
+    if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+      throw serviceError('invalid_argument')
+    }
+    keys.push(key)
+    values.set(key, descriptor.value)
+  }
+  return { keys, values }
+}
+
+function requireThreadResumeContext(
+  value: unknown,
+): CodexRuntimeMcpThreadResumeContext {
+  const context = requireFrozenPlainRecord(value)
+  if (context.keys.length !== 2
+    || !context.values.has('cwd')
+    || !context.values.has('mcpServers')) {
+    throw serviceError('invalid_argument')
+  }
+
+  const cwd = context.values.get('cwd')
+  if (typeof cwd !== 'string'
+    || cwd.length === 0
+    || cwd.length > MAX_CWD_LENGTH
+    || CONTROL_CHARACTER_PATTERN.test(cwd)
+    || !path.isAbsolute(cwd)
+    || path.normalize(cwd) !== cwd
+    || path.resolve(cwd) !== cwd
+    || path.parse(cwd).root === cwd) {
+    throw serviceError('invalid_argument')
+  }
+
+  const mcpServers = context.values.get('mcpServers')
+  const servers = requireFrozenPlainRecord(mcpServers)
+  if (servers.keys.length > MAX_STATUS_SERVERS) {
+    throw serviceError('invalid_argument')
+  }
+  for (const serverName of servers.keys) {
+    if (!isServerName(serverName)) throw serviceError('invalid_argument')
+    requireFrozenPlainRecord(servers.values.get(serverName))
+  }
+
+  return value as CodexRuntimeMcpThreadResumeContext
 }
 
 function isServerName(value: unknown): value is string {
