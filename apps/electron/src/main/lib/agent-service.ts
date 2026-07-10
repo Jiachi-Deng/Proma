@@ -98,6 +98,8 @@ const codexRuntimeHost = runtimeFeaturePolicy.codexRuntime
       resolveRunConfig: resolveCodexRunConfig,
       persistMessages: appendSDKMessages,
       emit: (sessionId, payload) => eventBus.emit(sessionId, payload),
+      interactionService: agentHostInteractionService,
+      hostInteractionsEnabled: runtimeFeaturePolicy.codexWorkspaceWrite,
     })
   : null
 let codexRuntimeInstallAbortController: AbortController | undefined
@@ -785,8 +787,8 @@ export function isAgentSessionActive(sessionId: string): boolean {
 
 /** 中止所有活跃的 Agent 会话（应用退出时调用） */
 export function stopAllAgents(): void {
-  agentHostInteractionService.dispose()
   if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    agentHostInteractionService.dispose()
     orchestrator.stopAll()
     return
   }
@@ -796,14 +798,38 @@ export function stopAllAgents(): void {
     console.error('[Agent 服务] Claude Runtime dispose 失败', error)
   })
   void (async () => {
+    let firstFailure: unknown
     try {
       await codexRuntimeHost?.setup.dispose()
-      await runtimeRouter.dispose()
+    } catch (error) {
+      firstFailure = error
+    }
+
+    let runtimeDisposal: Promise<void> = Promise.resolve()
+    try {
+      runtimeDisposal = runtimeRouter.dispose()
+    } catch (error) {
+      firstFailure ??= error
+    }
+    // controller.dispose() synchronously closes Host interaction runs before
+    // the externally owned broker rejects any remaining pending requests.
+    agentHostInteractionService.dispose()
+
+    try {
+      await runtimeDisposal
+    } catch (error) {
+      firstFailure ??= error
+    }
+    try {
       await codexRuntimeHost?.dispose()
     } catch (error) {
-      console.error('[Agent 服务] Runtime dispose 失败', error)
+      firstFailure ??= error
     }
-  })()
+
+    if (firstFailure) throw firstFailure
+  })().catch((error) => {
+    console.error('[Agent 服务] Runtime dispose 失败', error)
+  })
 }
 
 /**

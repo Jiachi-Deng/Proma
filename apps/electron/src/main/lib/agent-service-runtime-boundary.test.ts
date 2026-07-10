@@ -26,6 +26,12 @@ describe('Agent service runtime boundary', () => {
     expect(compact(hostInitializer.whenFalse.getText(sourceFile))).toMatch(
       /^(?:null|undefined)$/,
     )
+    expect(hostInitializer.whenTrue.getText(sourceFile)).toContain(
+      'interactionService: agentHostInteractionService',
+    )
+    expect(hostInitializer.whenTrue.getText(sourceFile)).toContain(
+      'hostInteractionsEnabled: runtimeFeaturePolicy.codexWorkspaceWrite',
+    )
 
     const routerOptions = runtimeRouterOptions()
     const controllers = propertyInitializer(routerOptions, 'controllers').getText(sourceFile)
@@ -158,6 +164,17 @@ describe('Agent service runtime boundary', () => {
     expect(functionBody('stopAgent')).toContain('runtimeRouter.stop(sessionId)')
     expect(functionBody('isRuntimeSessionActive')).toContain('runtimeRouter.isActive(sessionId)')
     expect(functionBody('stopAllAgents')).toContain('runtimeRouter.dispose()')
+  })
+
+  test('closes runtime interaction lifecycles before disposing the shared broker', () => {
+    const shutdown = functionBody('stopAllAgents')
+    const routerDispose = shutdown.indexOf('runtimeDisposal = runtimeRouter.dispose()')
+    const brokerDispose = shutdown.indexOf('agentHostInteractionService.dispose()', routerDispose)
+
+    expect(routerDispose).toBeGreaterThan(-1)
+    expect(brokerDispose).toBeGreaterThan(routerDispose)
+    expect(shutdown).toContain('await codexRuntimeHost?.setup.dispose()')
+    expect(shutdown).toContain('await runtimeDisposal')
   })
 
   test('rebuilds inactive Codex SDKMessage cache from Runtime Events without fallback', () => {
