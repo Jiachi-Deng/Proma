@@ -22,6 +22,8 @@ import type {
 import { CodexCompatProjector } from './codex-compat-projector'
 import {
   CODEX_RUNTIME_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
   CodexRuntimeController,
   type CodexRuntimeControllerOptions,
   type CodexRuntimeEventStore,
@@ -43,6 +45,11 @@ const newThreadBinding: AgentRuntimeBinding = {
   boundAt: 100,
   binaryVersion: '0.139.0',
   protocolVersion: '0.139.0-stable',
+}
+
+const workspaceWriteBinding: AgentRuntimeBinding = {
+  ...newThreadBinding,
+  capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
 }
 
 describe('CodexRuntimeController', () => {
@@ -189,9 +196,9 @@ describe('CodexRuntimeController', () => {
       })
     }
     const harness = createHarness({
+      ...workspaceWriteHarnessOptions(lifecycle),
       transport,
       operationTrace,
-      hostInteractionLifecycle: lifecycle,
     })
 
     const runPromise = harness.controller.run(input, event => {
@@ -214,6 +221,22 @@ describe('CodexRuntimeController', () => {
     const result = await runPromise
 
     expect(result.status).toBe('completed')
+    expect(transport.requestParams('thread/start')).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+    })
+    expect(transport.requestParams('turn/start')).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: [],
+        networkAccess: false,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      },
+    })
     expect(lifecycle.beginInputs).toEqual([{
       profileId: 'profile-default',
       sessionId: input.sessionId,
@@ -322,7 +345,7 @@ describe('CodexRuntimeController', () => {
 
   test('maps idempotent stop to one turn/interrupt and waits for interrupted completion', async () => {
     const lifecycle = new FakeHostInteractionLifecycle()
-    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
+    const harness = createHarness(workspaceWriteHarnessOptions(lifecycle))
     const runPromise = harness.controller.run(input, (event) => {
       harness.delivered.push(event)
     })
@@ -364,7 +387,7 @@ describe('CodexRuntimeController', () => {
     const configResult = createDeferred<{ cwd: string; model: string }>()
     const lifecycle = new FakeHostInteractionLifecycle()
     const harness = createHarness({
-      hostInteractionLifecycle: lifecycle,
+      ...workspaceWriteHarnessOptions(lifecycle),
       resolveRunConfig: () => {
         configStarted.resolve(undefined)
         return configResult.promise
@@ -406,7 +429,7 @@ describe('CodexRuntimeController', () => {
 
     for (const testCase of cases) {
       const lifecycle = new FakeHostInteractionLifecycle()
-      const harness = createHarness({ hostInteractionLifecycle: lifecycle })
+      const harness = createHarness(workspaceWriteHarnessOptions(lifecycle))
       const runPromise = harness.controller.run(input, event => {
         harness.delivered.push(event)
       })
@@ -451,9 +474,9 @@ describe('CodexRuntimeController', () => {
     supervisor.deferTurnAcquisition()
     const lifecycle = new FakeHostInteractionLifecycle()
     const harness = createHarness({
+      ...workspaceWriteHarnessOptions(lifecycle),
       supervisor,
       turnTimeout: 10,
-      hostInteractionLifecycle: lifecycle,
     })
 
     const result = await harness.controller.run(input, (event) => {
@@ -483,7 +506,10 @@ describe('CodexRuntimeController', () => {
     const transport = new FakeTransport()
     transport.turnStartError = new Error('transport crashed')
     const lifecycle = new FakeHostInteractionLifecycle()
-    const harness = createHarness({ transport, hostInteractionLifecycle: lifecycle })
+    const harness = createHarness({
+      ...workspaceWriteHarnessOptions(lifecycle),
+      transport,
+    })
 
     const result = await harness.controller.run(input, (event) => {
       harness.delivered.push(event)
@@ -511,12 +537,15 @@ describe('CodexRuntimeController', () => {
     }])
   })
 
-  test('exposes only the read-only capabilities and disposes active work once', async () => {
+  test('exposes binding-scoped capabilities and disposes active work once', async () => {
     const lifecycle = new FakeHostInteractionLifecycle()
-    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
+    const harness = createHarness(workspaceWriteHarnessOptions(lifecycle))
     const contract: AgentRuntimeController = harness.controller
 
     expect(harness.controller.capabilities(newThreadBinding)).toEqual(CODEX_RUNTIME_CAPABILITIES)
+    expect(harness.controller.capabilities(workspaceWriteBinding)).toEqual(
+      CODEX_WORKSPACE_WRITE_CAPABILITIES,
+    )
     expect(contract.queue).toBeUndefined()
     expect(() => harness.controller.capabilities({
       ...newThreadBinding,
@@ -582,9 +611,57 @@ describe('CodexRuntimeController', () => {
       binding: { ...newThreadBinding, protocolVersion: '0.139.0-experimental' },
     })
     await expect(incompatible.controller.run(input, () => undefined)).rejects.toThrow(
-      'compatible read-only',
+      'compatible codex-app-server',
     )
     expect(incompatible.store.events).toEqual([])
+  })
+
+  test('keeps legacy read-only sessions read-only when workspace-write is enabled', async () => {
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({
+      workspaceWriteEnabled: true,
+      hostInteractionLifecycle: lifecycle,
+    })
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+
+    expect(harness.transport.requestParams('thread/start')).toMatchObject({
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+    })
+    expect(harness.transport.requestParams('turn/start')).toMatchObject({
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    expect(lifecycle.beginInputs).toEqual([])
+    expect(lifecycle.notifications).toEqual([])
+
+    harness.transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+    expect(lifecycle.closeCalls).toEqual([])
+  })
+
+  test('rejects workspace-write bindings before runtime acquisition when the kill switch is off', async () => {
+    const harness = createHarness({ binding: workspaceWriteBinding })
+
+    expect(() => harness.controller.capabilities(workspaceWriteBinding)).toThrow(
+      'workspace-write execution policy is disabled',
+    )
+    await expect(harness.controller.run(input, () => undefined)).rejects.toThrow(
+      'workspace-write execution policy is disabled',
+    )
+    expect(harness.store.events).toEqual([])
+    expect(harness.supervisor.profiles).toEqual([])
+    expect(harness.transport.requests).toEqual([])
+  })
+
+  test('requires a Host lifecycle before workspace-write can be enabled', () => {
+    expect(() => createHarness({
+      binding: workspaceWriteBinding,
+      workspaceWriteEnabled: true,
+    })).toThrow('requires a Host interaction lifecycle')
   })
 
   test('bounds notifications that arrive before thread correlation is available', async () => {
@@ -612,7 +689,7 @@ describe('CodexRuntimeController', () => {
 
   test('interrupts an active provider turn before surfacing delivery failure', async () => {
     const lifecycle = new FakeHostInteractionLifecycle()
-    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
+    const harness = createHarness(workspaceWriteHarnessOptions(lifecycle))
     const runPromise = harness.controller.run(input, (event) => {
       if (event.type === 'message.delta') throw new Error('projection delivery failed')
     })
@@ -647,6 +724,7 @@ interface HarnessOptions {
   persistProviderSessionBinding?: CodexRuntimeControllerOptions['persistProviderSessionBinding']
   resolveRunConfig?: CodexRuntimeControllerOptions['resolveRunConfig']
   hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
+  workspaceWriteEnabled?: boolean
   maxBufferedNotifications?: number
 }
 
@@ -690,6 +768,7 @@ function createHarness(options: HarnessOptions = {}) {
             model: 'gpt-5-codex',
           }
     },
+    workspaceWriteEnabled: options.workspaceWriteEnabled,
     hostInteractionLifecycle: options.hostInteractionLifecycle,
     afterPersist(event) {
       trace.push(`after:${event.sequence}:${event.type}`)
@@ -709,6 +788,16 @@ function createHarness(options: HarnessOptions = {}) {
     supervisor,
     transport,
     trace,
+  }
+}
+
+function workspaceWriteHarnessOptions(
+  lifecycle: CodexHostInteractionRunLifecycle,
+): HarnessOptions {
+  return {
+    binding: workspaceWriteBinding,
+    workspaceWriteEnabled: true,
+    hostInteractionLifecycle: lifecycle,
   }
 }
 

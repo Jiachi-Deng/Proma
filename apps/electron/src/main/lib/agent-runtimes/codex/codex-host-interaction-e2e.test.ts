@@ -42,7 +42,8 @@ import {
   type CodexHostInteractionTimer,
 } from './codex-host-interaction-coordinator'
 import {
-  CODEX_RUNTIME_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
   CodexRuntimeController,
   type CodexRuntimeEventStore,
   type CodexRuntimeSupervisor,
@@ -68,7 +69,7 @@ const BASE_BINDING: AgentRuntimeBinding = {
   kind: 'codex-app-server',
   profileId: PROFILE_ID,
   adapterVersion: '1',
-  capabilitySetVersion: 'codex-read-only-v1',
+  capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
   boundAt: 1_725_000_000_000,
   binaryVersion: '0.139.0',
   protocolVersion: '0.139.0-stable',
@@ -96,22 +97,27 @@ afterEach(async () => {
 })
 
 describe('Codex Host interaction fake app-server E2E safety', () => {
-  test('runs read-only controller -> file/command approval -> trusted response without mutating files', async () => {
+  test('runs workspace-write controller -> file/command approval -> trusted response without Host-side mutation', async () => {
     const harness = createHarness()
     await harness.startRun()
 
-    expect(harness.controller.capabilities(BASE_BINDING)).toEqual(CODEX_RUNTIME_CAPABILITIES)
+    expect(harness.controller.capabilities(BASE_BINDING)).toEqual(
+      CODEX_WORKSPACE_WRITE_CAPABILITIES,
+    )
     expect(harness.controller.capabilities(BASE_BINDING)).toMatchObject({
-      commandExecution: false,
-      fileChanges: false,
-      approvals: false,
-      requestUserInput: false,
+      commandExecution: true,
+      fileChanges: true,
+      webSearch: true,
+      approvals: true,
+      requestUserInput: true,
+      mcp: false,
     })
     expect(harness.provider.clientRequest('thread/start')?.params).toEqual({
       cwd: harness.workspaceRoot,
       model: MODEL,
-      approvalPolicy: 'never',
-      sandbox: 'read-only',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
     })
     expect(harness.provider.clientRequest('turn/start')?.params).toEqual({
       threadId: THREAD_ID,
@@ -122,8 +128,15 @@ describe('Codex Host interaction fake app-server E2E safety', () => {
       }],
       cwd: harness.workspaceRoot,
       model: MODEL,
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: [],
+        networkAccess: false,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      },
     })
 
     const fileItemId = 'file-approve'
@@ -367,6 +380,7 @@ class E2EHarness {
       supervisor,
       eventStore: new CapturingEventStore(this.runtimeEvents),
       resolveRunConfig: async () => ({ cwd: this.workspaceRoot, model: MODEL }),
+      workspaceWriteEnabled: true,
       hostInteractionLifecycle: this.coordinator,
       createRunId: () => RUN_ID,
       createEventId: () => `event-e2e-${++eventId}`,

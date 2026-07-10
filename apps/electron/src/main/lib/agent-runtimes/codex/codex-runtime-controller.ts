@@ -35,31 +35,23 @@ import type { ThreadStartResponse } from './protocol/0.139.0/v2/ThreadStartRespo
 import type { TurnStartParams } from './protocol/0.139.0/v2/TurnStartParams'
 import type { TurnStartResponse } from './protocol/0.139.0/v2/TurnStartResponse'
 import { CODEX_APP_SERVER_PROTOCOL } from './protocol-metadata'
+import {
+  CODEX_READ_ONLY_CAPABILITIES,
+  resolveCodexExecutionPolicy,
+  type CodexExecutionPolicy,
+} from './codex-execution-policy'
+
+export {
+  CODEX_READ_ONLY_CAPABILITIES,
+  CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+} from './codex-execution-policy'
 
 export const DEFAULT_CODEX_TURN_TIMEOUT_MS = 30 * 60_000
 export const DEFAULT_CODEX_MAX_BUFFERED_NOTIFICATIONS = 1_024
-export const CODEX_READ_ONLY_CAPABILITY_SET_VERSION = 'codex-read-only-v1' as const
-
-export const CODEX_RUNTIME_CAPABILITIES: Readonly<AgentRuntimeCapabilities> = Object.freeze({
-  textStreaming: true,
-  reasoning: true,
-  usage: true,
-  history: true,
-  interrupt: true,
-  queue: false,
-  commandExecution: false,
-  fileChanges: false,
-  webSearch: false,
-  approvals: false,
-  requestUserInput: false,
-  mcp: false,
-  fork: false,
-  fileRewind: false,
-  automation: false,
-  headless: false,
-  delegation: false,
-  backgroundTasks: false,
-})
+/** Backward-compatible name for the original read-only capability set. */
+export const CODEX_RUNTIME_CAPABILITIES = CODEX_READ_ONLY_CAPABILITIES
 
 export interface CodexRuntimeRunConfig {
   cwd: string
@@ -85,6 +77,7 @@ export interface CodexRuntimeControllerOptions {
   resolveRunConfig: (
     input: AgentSendInput,
   ) => CodexRuntimeRunConfig | Promise<CodexRuntimeRunConfig>
+  workspaceWriteEnabled?: boolean
   hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   afterPersist?: (event: AgentRuntimeEvent) => void | Promise<void>
   createRunId?: () => string
@@ -121,6 +114,7 @@ interface ActiveCodexRun {
   readonly turnReady: Deferred<boolean>
   readonly finished: Deferred<void>
   readonly notificationBuffer: AppServerNotification[]
+  readonly executionPolicy: Readonly<CodexExecutionPolicy>
   binding: AgentRuntimeBinding
   sequence: number
   deliveryTail: Promise<void>
@@ -175,6 +169,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
   private readonly supervisor: CodexRuntimeSupervisor
   private readonly eventStore: CodexRuntimeEventStore
   private readonly resolveRunConfig: CodexRuntimeControllerOptions['resolveRunConfig']
+  private readonly workspaceWriteEnabled: boolean
   private readonly hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   private readonly afterPersist?: CodexRuntimeControllerOptions['afterPersist']
   private readonly createRunId: () => string
@@ -192,6 +187,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
     this.supervisor = options.supervisor
     this.eventStore = options.eventStore
     this.resolveRunConfig = options.resolveRunConfig
+    this.workspaceWriteEnabled = options.workspaceWriteEnabled ?? false
     this.hostInteractionLifecycle = options.hostInteractionLifecycle
     this.afterPersist = options.afterPersist
     this.createRunId = options.createRunId ?? randomUUID
@@ -207,11 +203,17 @@ export class CodexRuntimeController implements AgentRuntimeController {
     if (!Number.isSafeInteger(this.maxBufferedNotifications) || this.maxBufferedNotifications < 1) {
       throw new TypeError('Codex maxBufferedNotifications must be a positive safe integer')
     }
+    if (options.workspaceWriteEnabled !== undefined
+      && typeof options.workspaceWriteEnabled !== 'boolean') {
+      throw new TypeError('Codex workspaceWriteEnabled must be a boolean')
+    }
+    if (this.workspaceWriteEnabled && !this.hostInteractionLifecycle) {
+      throw new TypeError('Codex workspace-write requires a Host interaction lifecycle')
+    }
   }
 
   capabilities(binding: AgentRuntimeBinding): AgentRuntimeCapabilities {
-    this.assertCodexBinding(binding)
-    return { ...CODEX_RUNTIME_CAPABILITIES }
+    return { ...this.requireExecutionPolicy(binding).capabilities }
   }
 
   async run(
@@ -224,9 +226,14 @@ export class CodexRuntimeController implements AgentRuntimeController {
     }
 
     const binding = this.bindingForSession(input.sessionId)
-    this.assertCodexBinding(binding)
+    const executionPolicy = this.requireExecutionPolicy(binding)
     this.assertSupportedInput(input)
-    const state = this.createRunState(input.sessionId, binding, eventSink)
+    const state = this.createRunState(
+      input.sessionId,
+      binding,
+      executionPolicy,
+      eventSink,
+    )
     this.activeRuns.set(input.sessionId, state)
 
     try {
@@ -295,6 +302,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
         const turnResponse = await this.guarded(
           state,
           turnLease.transport.request<TurnStartResponse>('turn/start', this.turnStartParams(
+            state,
             threadId,
             input.userMessage,
             runConfig,
@@ -386,12 +394,14 @@ export class CodexRuntimeController implements AgentRuntimeController {
   private createRunState(
     sessionId: string,
     binding: AgentRuntimeBinding,
+    executionPolicy: Readonly<CodexExecutionPolicy>,
     eventSink: AgentRuntimeEventSink,
   ): ActiveCodexRun {
     return {
       runId: this.createRunId(),
       sessionId,
       eventSink,
+      executionPolicy,
       binding: Object.freeze({ ...binding }) as AgentRuntimeBinding,
       sequence: 1,
       deliveryTail: Promise.resolve(),
@@ -419,12 +429,16 @@ export class CodexRuntimeController implements AgentRuntimeController {
   ): Promise<string> {
     const transport = state.profileLease!.transport
     const model = runConfig.model === undefined ? {} : { model: runConfig.model }
+    const approval = state.executionPolicy.approvalsReviewer === undefined
+      ? {}
+      : { approvalsReviewer: state.executionPolicy.approvalsReviewer }
 
     if (state.binding.providerSessionId === undefined) {
       const params: ThreadStartParams = {
         cwd: runConfig.cwd,
-        approvalPolicy: 'never',
-        sandbox: 'read-only',
+        approvalPolicy: state.executionPolicy.approvalPolicy,
+        sandbox: state.executionPolicy.sandboxMode,
+        ...approval,
         ...model,
       }
       const response = await this.guarded(
@@ -437,8 +451,9 @@ export class CodexRuntimeController implements AgentRuntimeController {
     const params: ThreadResumeParams = {
       threadId: state.binding.providerSessionId,
       cwd: runConfig.cwd,
-      approvalPolicy: 'never',
-      sandbox: 'read-only',
+      approvalPolicy: state.executionPolicy.approvalPolicy,
+      sandbox: state.executionPolicy.sandboxMode,
+      ...approval,
       ...model,
     }
     const response = await this.guarded(
@@ -449,6 +464,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
   }
 
   private turnStartParams(
+    state: ActiveCodexRun,
     threadId: string,
     text: string,
     runConfig: CodexRuntimeRunConfig,
@@ -457,8 +473,11 @@ export class CodexRuntimeController implements AgentRuntimeController {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }],
       cwd: runConfig.cwd,
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: state.executionPolicy.approvalPolicy,
+      ...(state.executionPolicy.approvalsReviewer === undefined
+        ? {}
+        : { approvalsReviewer: state.executionPolicy.approvalsReviewer }),
+      sandboxPolicy: state.executionPolicy.turnSandbox,
       ...(runConfig.model === undefined ? {} : { model: runConfig.model }),
     }
   }
@@ -735,7 +754,9 @@ export class CodexRuntimeController implements AgentRuntimeController {
     workspaceRoot: string,
   ): void {
     const lifecycle = this.hostInteractionLifecycle
-    if (!lifecycle || state.hostLifecycleBeginAttempted) return
+    if (!state.executionPolicy.hostInteractions
+      || !lifecycle
+      || state.hostLifecycleBeginAttempted) return
 
     state.hostLifecycleBeginAttempted = true
     try {
@@ -756,12 +777,16 @@ export class CodexRuntimeController implements AgentRuntimeController {
   }
 
   private bindHostInteractionThread(state: ActiveCodexRun, threadId: string): void {
-    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    if (!state.executionPolicy.hostInteractions
+      || !this.hostInteractionLifecycle
+      || state.hostLifecycleClosed) return
     this.hostInteractionLifecycle.bindThread(state.runId, threadId)
   }
 
   private bindHostInteractionTurn(state: ActiveCodexRun, turnId: string): void {
-    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    if (!state.executionPolicy.hostInteractions
+      || !this.hostInteractionLifecycle
+      || state.hostLifecycleClosed) return
     this.hostInteractionLifecycle.bindTurn(state.runId, turnId)
   }
 
@@ -769,7 +794,9 @@ export class CodexRuntimeController implements AgentRuntimeController {
     state: ActiveCodexRun,
     notification: AppServerNotification,
   ): void {
-    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    if (!state.executionPolicy.hostInteractions
+      || !this.hostInteractionLifecycle
+      || state.hostLifecycleClosed) return
     try {
       this.hostInteractionLifecycle.observeNotification(state.runId, notification)
     } catch (error) {
@@ -782,7 +809,9 @@ export class CodexRuntimeController implements AgentRuntimeController {
     reason: CodexHostInteractionCloseReason,
   ): void {
     const lifecycle = this.hostInteractionLifecycle
-    if (!lifecycle || state.hostLifecycleClosed) return
+    if (!state.executionPolicy.hostInteractions
+      || !lifecycle
+      || state.hostLifecycleClosed) return
 
     state.hostLifecycleCloseReason ??= reason
     if (!state.hostLifecycleBeginAttempted) return
@@ -822,7 +851,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
     expected: AgentRuntimeBinding,
     actual: AgentRuntimeBinding,
   ): void {
-    this.assertCodexBinding(actual)
+    this.requireExecutionPolicy(actual)
     if (
       actual.profileId !== expected.profileId
       || actual.adapterVersion !== expected.adapterVersion
@@ -838,7 +867,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
 
   private assertSupportedInput(input: AgentSendInput): void {
     if (typeof input.userMessage !== 'string' || input.userMessage.length === 0) {
-      throw new Error('Codex read-only runtime requires a non-empty user message')
+      throw new Error('Codex runtime requires a non-empty user message')
     }
     if (
       (input.additionalDirectories?.length ?? 0) > 0
@@ -851,7 +880,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
       || input.triggeredBy === 'automation'
       || input.triggeredBy === 'delegation'
     ) {
-      throw new Error('Codex read-only runtime does not support this Agent input capability')
+      throw new Error('Codex runtime does not support this Agent input capability')
     }
   }
 
@@ -870,16 +899,21 @@ export class CodexRuntimeController implements AgentRuntimeController {
     return profile
   }
 
-  private assertCodexBinding(binding: AgentRuntimeBinding): void {
+  private requireExecutionPolicy(
+    binding: AgentRuntimeBinding,
+  ): Readonly<CodexExecutionPolicy> {
     if (
-      isAgentRuntimeBinding(binding)
-      && binding.kind === this.kind
-      && binding.binaryVersion === CODEX_APP_SERVER_PROTOCOL.codexVersion
-      && binding.protocolVersion === CODEX_APP_SERVER_PROTOCOL.protocolVersion
-      && binding.adapterVersion === CODEX_APP_SERVER_PROTOCOL.adapterVersion
-      && binding.capabilitySetVersion === CODEX_READ_ONLY_CAPABILITY_SET_VERSION
-    ) return
-    throw new Error('Codex runtime requires a compatible read-only codex-app-server binding')
+      !isAgentRuntimeBinding(binding)
+      || binding.kind !== this.kind
+      || binding.binaryVersion !== CODEX_APP_SERVER_PROTOCOL.codexVersion
+      || binding.protocolVersion !== CODEX_APP_SERVER_PROTOCOL.protocolVersion
+      || binding.adapterVersion !== CODEX_APP_SERVER_PROTOCOL.adapterVersion
+    ) {
+      throw new Error('Codex runtime requires a compatible codex-app-server binding')
+    }
+    return resolveCodexExecutionPolicy(binding.capabilitySetVersion, {
+      workspaceWriteEnabled: this.workspaceWriteEnabled,
+    })
   }
 
   private assertNotDisposed(): void {
