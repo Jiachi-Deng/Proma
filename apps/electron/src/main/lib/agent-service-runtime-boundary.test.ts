@@ -81,18 +81,53 @@ describe('Agent service runtime boundary', () => {
   test('selects runtimes only from persisted runtimeBinding, never from modelId', () => {
     const routerOptions = runtimeRouterOptions()
     expect(compact(propertyInitializer(routerOptions, 'resolveBinding').getText(sourceFile))).toBe(
-      '(sessionId) => getAgentSessionMeta(sessionId)?.runtimeBinding',
+      'resolveRouterRuntimeBinding',
     )
     expect(compact(propertyInitializer(routerOptions, 'createDefaultBinding').getText(sourceFile))).toBe(
       'resolveDefaultRuntimeBinding',
     )
 
+    const bindingResolver = functionBody('resolveRouterRuntimeBinding')
+    expect(bindingResolver).toContain('hostRuntimeSession(sessionId)?.binding')
+    expect(bindingResolver).toContain('getAgentSessionMeta(sessionId)?.runtimeBinding')
+    expect(bindingResolver).not.toMatch(/\bmodel(?:Id|Name)?\b/i)
+
     const defaultBinding = functionBody('resolveDefaultRuntimeBinding')
+    expect(defaultBinding).toContain('hostRuntimeSession(sessionId)')
     expect(defaultBinding).toContain('resolveAgentSessionRuntimeBinding(meta)')
     expect(defaultBinding).toContain('createDefaultClaudeRuntimeBinding()')
     expect(defaultBinding).not.toMatch(/\bmodel(?:Id|Name)?\b/i)
     expect(defaultBinding).not.toContain("'codex-app-server'")
     expect(functionBody('runAgentWithCallbacks')).not.toContain('input.modelId')
+  })
+
+  test('keeps Host module sessions private and requires every high-risk gate', () => {
+    const bridge = compact(variableInitializer('hostAgentRuntimeBridge').getText(sourceFile))
+    expect(bridge).toContain('runtimeFeaturePolicy.hostAgentBroker')
+    expect(bridge).toContain('runtimeFeaturePolicy.codexWorkspaceWrite')
+    expect(bridge).toContain('codexRuntimeHost')
+    expect(bridge).toContain('runtimeRouter.run(input, sink)')
+    expect(bridge).toContain('runtimeRouter.releaseSession(sessionId)')
+
+    const persistMessages = functionBody('persistRuntimeMessages')
+    expect(persistMessages).toContain('if (hostRuntimeSession(sessionId)) return')
+    expect(persistMessages).toContain('appendSDKMessages(sessionId, messages)')
+
+    const emit = functionBody('emitRuntimePayload')
+    expect(emit).toContain('if (hostRuntimeSession(sessionId)) return')
+    expect(emit).toContain('eventBus.emit(sessionId, payload)')
+
+    const codexBinding = functionBody('resolveCodexRuntimeBinding')
+    expect(codexBinding.indexOf('hostRuntimeSession(sessionId)')).toBeLessThan(
+      codexBinding.indexOf('getAgentSessionMeta(sessionId)'),
+    )
+    const runConfig = functionBody('resolveCodexRunConfig')
+    expect(runConfig).toContain('hostRuntimeSessionRegistry.resolveRunConfig(input)')
+
+    const hostBinding = functionBody('createHostAgentRuntimeBinding')
+    expect(hostBinding).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
+    expect(hostBinding).toContain('host.profileStore.getRuntimeProfile(setup.profileId)')
+    expect(hostBinding).not.toContain('CODEX_READ_ONLY_CAPABILITY_SET_VERSION')
   })
 
   test('rejects Codex headless runs before either runtime execution branch', () => {

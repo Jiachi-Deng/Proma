@@ -80,6 +80,11 @@ import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifac
 import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
 import { RuntimeRouter } from './agent-runtimes/runtime-router'
+import {
+  HostAgentRuntimeExecutor,
+  type HostAgentRuntimeBridge,
+} from './host-agent-broker/runtime-executor'
+import { HostRuntimeSessionRegistry } from './host-agent-broker/runtime-session-registry'
 import { AgentHostInteractionService } from './agent-host-interaction-service'
 import { readClaudePresentationSourceSnapshot } from './agent-presentation/claude-presentation-source'
 import { readCodexPresentationSource } from './agent-presentation/codex-presentation-source'
@@ -101,6 +106,7 @@ export const agentHostInteractionService = new AgentHostInteractionService({
 const adapter = new ClaudeAgentAdapter()
 const orchestrator = new AgentOrchestrator(adapter, eventBus)
 const runtimeFeaturePolicy = resolveAgentRuntimeFeaturePolicy()
+const hostRuntimeSessionRegistry = new HostRuntimeSessionRegistry()
 const claudeRuntimeController = new ClaudeRuntimeController(orchestrator, {
   bindingForSession: resolveRuntimeBindingForController,
 })
@@ -114,8 +120,8 @@ const codexRuntimeHost = runtimeFeaturePolicy.codexRuntime
       bindingForSession: resolveCodexRuntimeBinding,
       persistProviderSessionBinding: persistCodexProviderSessionBinding,
       resolveRunConfig: resolveCodexRunConfig,
-      persistMessages: appendSDKMessages,
-      emit: (sessionId, payload) => eventBus.emit(sessionId, payload),
+      persistMessages: persistRuntimeMessages,
+      emit: emitRuntimePayload,
       interactionService: agentHostInteractionService,
       hostInteractionsEnabled: runtimeFeaturePolicy.codexWorkspaceWrite,
     })
@@ -141,14 +147,34 @@ const runtimeRouter = new RuntimeRouter({
     claudeRuntimeController,
     ...(codexRuntimeHost ? [codexRuntimeHost.controller] : []),
   ],
-  resolveBinding: (sessionId) => getAgentSessionMeta(sessionId)?.runtimeBinding,
-  bindBinding: bindAgentSessionRuntimeBinding,
+  resolveBinding: resolveRouterRuntimeBinding,
+  bindBinding: persistRouterRuntimeBinding,
   createDefaultBinding: resolveDefaultRuntimeBinding,
   enabled: {
     'claude-sdk': true,
     'codex-app-server': runtimeFeaturePolicy.codexRuntime,
   },
 })
+const hostAgentRuntimeBridge: HostAgentRuntimeBridge | null = (
+  runtimeFeaturePolicy.hostAgentBroker
+  && runtimeFeaturePolicy.codexWorkspaceWrite
+  && codexRuntimeHost
+)
+  ? {
+      availability: resolveHostAgentRuntimeAvailability,
+      createBinding: createHostAgentRuntimeBinding,
+      run: (input, sink) => runtimeRouter.run(input, sink),
+      stop: sessionId => runtimeRouter.stop(sessionId),
+      isActive: sessionId => runtimeRouter.isActive(sessionId),
+      releaseSession: sessionId => { runtimeRouter.releaseSession(sessionId) },
+    }
+  : null
+export const agentHostRuntimeExecutor = hostAgentRuntimeBridge
+  ? new HostAgentRuntimeExecutor({
+      bridge: hostAgentRuntimeBridge,
+      registry: hostRuntimeSessionRegistry,
+    })
+  : null
 const agentPresentationRebuildService = runtimeFeaturePolicy.agentPresentationV2
   ? new AgentPresentationRebuildService({
       coordinator: new PresentationRebuildCoordinator(
@@ -173,7 +199,72 @@ const agentPresentationRebuildService = runtimeFeaturePolicy.agentPresentationV2
     })
   : null
 
+function hostRuntimeSession(sessionId: string) {
+  return hostRuntimeSessionRegistry.get(sessionId)
+}
+
+function persistRuntimeMessages(sessionId: string, messages: SDKMessage[]): void {
+  if (hostRuntimeSession(sessionId)) return
+  appendSDKMessages(sessionId, messages)
+}
+
+function emitRuntimePayload(sessionId: string, payload: AgentStreamPayload): void {
+  if (hostRuntimeSession(sessionId)) return
+  eventBus.emit(sessionId, payload)
+}
+
+function resolveRouterRuntimeBinding(sessionId: string): AgentRuntimeBinding | undefined {
+  return hostRuntimeSession(sessionId)?.binding
+    ?? getAgentSessionMeta(sessionId)?.runtimeBinding
+}
+
+function persistRouterRuntimeBinding(
+  sessionId: string,
+  binding: AgentRuntimeBinding,
+): AgentRuntimeBinding {
+  const hostSession = hostRuntimeSession(sessionId)
+  if (!hostSession) return bindAgentSessionRuntimeBinding(sessionId, binding)
+  if (binding.providerSessionId !== undefined) {
+    return hostRuntimeSessionRegistry.attachProviderSessionBinding(sessionId, binding)
+  }
+  if (sameRuntimeBinding(hostSession.binding, binding)) return hostSession.binding
+  throw new Error(`Host Agent Runtime binding 已锁定: ${sessionId}`)
+}
+
+async function resolveHostAgentRuntimeAvailability(): Promise<{
+  readonly modelIds: readonly string[]
+}> {
+  const host = requireCodexRuntimeHost()
+  const setup = await host.setup.snapshot()
+  if (!setup.installed || setup.loginStatus !== 'signed-in' || !setup.profileId) {
+    throw new Error('Host Agent Codex Runtime 尚未就绪')
+  }
+  await host.profileStore.getRuntimeProfile(setup.profileId)
+  return Object.freeze({ modelIds: Object.freeze(['gpt-5.4']) })
+}
+
+async function createHostAgentRuntimeBinding(): Promise<AgentRuntimeBinding> {
+  const host = requireCodexRuntimeHost()
+  const setup = await host.setup.snapshot()
+  if (!setup.installed || setup.loginStatus !== 'signed-in' || !setup.profileId) {
+    throw new Error('Host Agent Codex Runtime 尚未就绪')
+  }
+  await host.profileStore.getRuntimeProfile(setup.profileId)
+  return Object.freeze({
+    schemaVersion: 1,
+    kind: 'codex-app-server',
+    profileId: setup.profileId,
+    binaryVersion: CODEX_APP_SERVER_PROTOCOL.codexVersion,
+    protocolVersion: CODEX_APP_SERVER_PROTOCOL.protocolVersion,
+    adapterVersion: CODEX_APP_SERVER_PROTOCOL.adapterVersion,
+    capabilitySetVersion: CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
+    boundAt: Date.now(),
+  })
+}
+
 function resolveDefaultRuntimeBinding(sessionId: string): AgentRuntimeBinding {
+  const hostSession = hostRuntimeSession(sessionId)
+  if (hostSession) return hostSession.binding
   const meta = getAgentSessionMeta(sessionId)
   return meta
     ? resolveAgentSessionRuntimeBinding(meta)
@@ -181,10 +272,14 @@ function resolveDefaultRuntimeBinding(sessionId: string): AgentRuntimeBinding {
 }
 
 function resolveRuntimeBindingForController(sessionId: string): AgentRuntimeBinding {
+  const hostSession = hostRuntimeSession(sessionId)
+  if (hostSession) return hostSession.binding
   return resolveDefaultRuntimeBinding(sessionId)
 }
 
 function resolveCodexRuntimeBinding(sessionId: string): AgentRuntimeBinding {
+  const hostSession = hostRuntimeSession(sessionId)
+  if (hostSession) return hostSession.binding
   const meta = getAgentSessionMeta(sessionId)
   if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
 
@@ -202,6 +297,9 @@ function persistCodexProviderSessionBinding(
   if (binding.kind !== 'codex-app-server' || !binding.providerSessionId) {
     throw new Error(`Codex provider session binding 无效: ${sessionId}`)
   }
+  if (hostRuntimeSession(sessionId)) {
+    return hostRuntimeSessionRegistry.attachProviderSessionBinding(sessionId, binding)
+  }
   return attachAgentSessionProviderSessionId(sessionId, binding.providerSessionId)
 }
 
@@ -210,6 +308,9 @@ function resolveCodexRunConfig(input: AgentSendInput): {
   model?: string
   mcpServers?: ReturnType<typeof adaptWorkspaceMcpConfigToCodexMcpServers>
 } {
+  const hostSession = hostRuntimeSession(input.sessionId)
+  if (hostSession) return hostRuntimeSessionRegistry.resolveRunConfig(input)
+
   const session = getAgentSessionMeta(input.sessionId)
   if (!session) throw new Error(`Agent 会话不存在: ${input.sessionId}`)
   const workspaceId = session.workspaceId
@@ -261,6 +362,18 @@ function resolveCodexRunConfig(input: AgentSendInput): {
     // v2 会话必须连空 map 也注入，避免 thread/resume 继续沿用已删除的旧 MCP 配置。
     ...(mcpServers ? { mcpServers } : {}),
   }
+}
+
+function sameRuntimeBinding(left: AgentRuntimeBinding, right: AgentRuntimeBinding): boolean {
+  return left.schemaVersion === right.schemaVersion
+    && left.kind === right.kind
+    && left.profileId === right.profileId
+    && left.binaryVersion === right.binaryVersion
+    && left.protocolVersion === right.protocolVersion
+    && left.adapterVersion === right.adapterVersion
+    && left.capabilitySetVersion === right.capabilitySetVersion
+    && left.boundAt === right.boundAt
+    && left.providerSessionId === right.providerSessionId
 }
 
 function assertStrictDescendant(root: string, candidate: string, label: string): void {
