@@ -12,7 +12,12 @@ const METHOD_BY_TYPE: Readonly<Record<string, string>> = {
   'message.delta': 'item/agentMessage/delta',
   'reasoning.delta': 'item/reasoning/textDelta',
   'reasoning.summary.delta': 'item/reasoning/summaryTextDelta',
+  'item.started': 'item/started',
   'item.completed': 'item/completed',
+  'command.output.delta': 'item/commandExecution/outputDelta',
+  'file_change.patch.updated': 'item/fileChange/patchUpdated',
+  'tool.progress': 'item/mcpToolCall/progress',
+  'turn.diff.updated': 'turn/diff/updated',
   'usage.updated': 'thread/tokenUsage/updated',
   'turn.completed': 'turn/completed',
   'provider.unknown': 'future/notification',
@@ -58,6 +63,15 @@ function completedItemParams(item: Record<string, unknown>): Record<string, unkn
     turnId: 'turn-1',
     item,
     completedAtMs: 1_700_000_000_000,
+  }
+}
+
+function startedItemParams(item: Record<string, unknown>): Record<string, unknown> {
+  return {
+    threadId: 'thread-1',
+    turnId: 'turn-1',
+    item,
+    startedAtMs: 1_700_000_000_000,
   }
 }
 
@@ -114,14 +128,14 @@ describe('CodexCompatProjector', () => {
     }))
 
     expect(projected).toMatchObject({
-      projectionVersion: 2,
+      projectionVersion: 3,
       durability: 'persistent',
       message: {
         type: 'user',
         parent_tool_use_id: null,
         session_id: 'thread-1',
         _createdAt: 1_700_000_000_001,
-        _codexProjectionVersion: 2,
+        _codexProjectionVersion: 3,
         message: {
           content: [{ type: 'text', text: 'Explain this repository' }],
         },
@@ -136,16 +150,18 @@ describe('CodexCompatProjector', () => {
     }))).toEqual([])
   })
 
-  test('marks a version 1 persistent cache stale against a version 2 replay projection', () => {
+  test('marks a legacy version 2 cache stale against a version 3 replay projection', () => {
     const projected = one(new CodexCompatProjector(), runtimeEvent(1, 'user.message', {
       threadId: 'thread-1',
       text: 'Rebuild this projection',
     })).message
     const legacy = {
       ...projected,
-      _codexProjectionVersion: 1,
+      uuid: '9f73d1c1-4ca8-54c2-a77e-276c120f6d75',
+      _codexProjectionVersion: 2,
     } as SDKMessage
 
+    expect(record(legacy).uuid).not.toBe(record(projected).uuid)
     expect(needsProjectionRebuild([legacy], [projected])).toBe(true)
     expect(needsProjectionRebuild([projected], [projected])).toBe(false)
   })
@@ -159,9 +175,9 @@ describe('CodexCompatProjector', () => {
       delta: 'lo',
     }), { itemId: 'item-text' }))
 
-    expect(CODEX_COMPAT_PROJECTION_VERSION).toBe(2)
+    expect(CODEX_COMPAT_PROJECTION_VERSION).toBe(3)
     expect(first).toMatchObject({
-      projectionVersion: 2,
+      projectionVersion: 3,
       durability: 'transient',
       message: {
         type: 'assistant',
@@ -169,7 +185,7 @@ describe('CodexCompatProjector', () => {
         session_id: 'thread-1',
         _createdAt: 1_700_000_000_001,
         _codexTransient: true,
-        _codexProjectionVersion: 2,
+        _codexProjectionVersion: 3,
         message: {
           id: 'item-text',
           content: [{ type: 'text', text: 'Hel' }],
@@ -293,6 +309,264 @@ describe('CodexCompatProjector', () => {
     }])
   })
 
+  test('persists a correlated Bash tool_use and authoritative failed tool_result', () => {
+    const projector = new CodexCompatProjector()
+    const startedEvent = runtimeEvent(1, 'item.started', startedItemParams({
+      type: 'commandExecution',
+      id: 'command-1',
+      command: 'bun test',
+      cwd: '/workspace',
+      status: 'inProgress',
+    }), { itemId: 'command-1' })
+    const started = one(projector, startedEvent)
+
+    expect(started).toMatchObject({
+      projectionVersion: 3,
+      durability: 'persistent',
+      message: {
+        type: 'assistant',
+        session_id: 'thread-1',
+        _codexProjectionVersion: 3,
+        message: {
+          id: 'command-1',
+          content: [{
+            type: 'tool_use',
+            id: 'command-1',
+            name: 'Bash',
+            input: { command: 'bun test', cwd: '/workspace' },
+          }],
+        },
+      },
+    })
+    expect(record(started.message).uuid).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+
+    expect(projector.project(runtimeEvent(2, 'command.output.delta', itemParams('command-1', {
+      delta: 'partial output that must not persist',
+    }), { itemId: 'command-1' }))).toEqual([])
+
+    const completedEvent = runtimeEvent(3, 'item.completed', completedItemParams({
+      type: 'commandExecution',
+      id: 'command-1',
+      status: 'failed',
+      aggregatedOutput: 'provider complete output',
+      exitCode: 1,
+    }), { itemId: 'command-1' })
+    const completed = one(projector, completedEvent)
+    expect(completed).toMatchObject({
+      projectionVersion: 3,
+      durability: 'persistent',
+      message: {
+        type: 'user',
+        parent_tool_use_id: null,
+        session_id: 'thread-1',
+        tool_use_result: {
+          status: 'failed',
+          exitCode: 1,
+          aggregatedOutput: 'provider complete output',
+        },
+        message: {
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'command-1',
+            content: 'provider complete output\n[status=failed, exitCode=1]',
+            is_error: true,
+          }],
+        },
+      },
+    })
+    expect(record(completed.message).uuid).not.toBe(record(started.message).uuid)
+    expect(projector.project(runtimeEvent(4, 'command.output.delta', itemParams('command-1', {
+      delta: 'late',
+    }), { itemId: 'command-1' }))).toEqual([])
+
+    const replay = new CodexCompatProjector()
+    expect(JSON.stringify([
+      ...replay.project(startedEvent),
+      ...replay.project(runtimeEvent(2, 'command.output.delta', itemParams('command-1', {
+        delta: 'partial output that must not persist',
+      }), { itemId: 'command-1' })),
+      ...replay.project(completedEvent),
+    ])).toBe(JSON.stringify([started, completed]))
+  })
+
+  test('falls back from null command output to buffered deltas and then an empty string', () => {
+    const projector = new CodexCompatProjector()
+    one(projector, runtimeEvent(1, 'item.started', startedItemParams({
+      type: 'commandExecution', id: 'command-empty', command: 'true', cwd: '/workspace',
+      status: 'inProgress',
+    }), { itemId: 'command-empty' }))
+    expect(projector.project(runtimeEvent(2, 'command.output.delta', itemParams('command-empty', {
+      delta: 'buffered output',
+    }), { itemId: 'command-empty' }))).toEqual([])
+    const completed = one(projector, runtimeEvent(3, 'item.completed', completedItemParams({
+      type: 'commandExecution', id: 'command-empty', status: 'completed',
+      aggregatedOutput: null, exitCode: null,
+    }), { itemId: 'command-empty' }))
+
+    expect(completed.message).toMatchObject({
+      tool_use_result: {
+        status: 'completed',
+        exitCode: null,
+        aggregatedOutput: 'buffered output',
+      },
+    })
+    expect(messageBody(completed.message).content).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'command-empty',
+      content: 'buffered output\n[status=completed]',
+    }])
+
+    one(projector, runtimeEvent(4, 'item.started', startedItemParams({
+      type: 'commandExecution', id: 'command-no-output', command: 'true', cwd: '/workspace',
+      status: 'inProgress',
+    }), { itemId: 'command-no-output' }))
+    const noOutput = one(projector, runtimeEvent(5, 'item.completed', completedItemParams({
+      type: 'commandExecution', id: 'command-no-output', status: 'completed',
+      aggregatedOutput: null, exitCode: 0,
+    }), { itemId: 'command-no-output' }))
+    expect(record(noOutput.message).tool_use_result).toEqual({
+      status: 'completed', exitCode: 0, aggregatedOutput: '',
+    })
+    expect(messageBody(noOutput.message).content).toEqual([{
+      type: 'tool_result', tool_use_id: 'command-no-output', content: '[status=completed, exitCode=0]',
+    }])
+  })
+
+  test('projects WebSearch, Edit, and safe MCP lifecycle pairs without persisting updates', () => {
+    const projector = new CodexCompatProjector()
+
+    const webStart = one(projector, runtimeEvent(1, 'item.started', startedItemParams({
+      type: 'webSearch', id: 'web-1', query: 'Codex app server', action: null,
+    }), { itemId: 'web-1' }))
+    const webResult = one(projector, runtimeEvent(2, 'item.completed', completedItemParams({
+      type: 'webSearch',
+      id: 'web-1',
+      query: 'Codex app server',
+      action: { type: 'search', query: 'Codex app server', queries: null },
+    }), { itemId: 'web-1' }))
+    expect(messageBody(webStart.message).content).toEqual([{
+      type: 'tool_use', id: 'web-1', name: 'WebSearch', input: { query: 'Codex app server' },
+    }])
+    expect(messageBody(webResult.message).content).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'web-1',
+      content: '{"query":"Codex app server","action":{"queries":null,"query":"Codex app server","type":"search"}}',
+    }])
+
+    const initialChanges = [{
+      path: 'src/main.ts',
+      kind: { type: 'update', move_path: null },
+      diff: '@@ -1 +1 @@\n-old\n+new',
+    }]
+    const finalChanges = [{
+      path: 'src/main.ts',
+      kind: { type: 'update', move_path: null },
+      diff: '@@ -1 +1 @@\n-old\n+provider-complete',
+    }]
+    const fileStart = one(projector, runtimeEvent(3, 'item.started', startedItemParams({
+      type: 'fileChange', id: 'file-1', changes: initialChanges, status: 'inProgress',
+    }), { itemId: 'file-1' }))
+    expect(projector.project(runtimeEvent(4, 'file_change.patch.updated', itemParams('file-1', {
+      changes: finalChanges,
+    }), { itemId: 'file-1' }))).toEqual([])
+    expect(projector.project(runtimeEvent(5, 'turn.diff.updated', {
+      threadId: 'thread-1', turnId: 'turn-1', diff: 'aggregate-only',
+    }))).toEqual([])
+    const fileResult = one(projector, runtimeEvent(6, 'item.completed', completedItemParams({
+      type: 'fileChange', id: 'file-1', changes: finalChanges, status: 'completed',
+    }), { itemId: 'file-1' }))
+    expect(messageBody(fileStart.message).content).toEqual([{
+      type: 'tool_use',
+      id: 'file-1',
+      name: 'Edit',
+      input: {
+        file_path: 'src/main.ts',
+        unified_diff: '@@ -1 +1 @@\n-old\n+new',
+        changes: initialChanges,
+      },
+    }])
+    expect(messageBody(fileResult.message).content).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'file-1',
+      content: '{"status":"completed","changes":[{"path":"src/main.ts","kind":{"type":"update","move_path":null},"diff":"@@ -1 +1 @@\\n-old\\n+provider-complete"}]}',
+    }])
+
+    const mcpStart = one(projector, runtimeEvent(7, 'item.started', startedItemParams({
+      type: 'mcpToolCall',
+      id: 'mcp-1',
+      server: 'git hub/api',
+      tool: 'read:issue',
+      status: 'inProgress',
+      arguments: { issue: 42, nested: { enabled: true } },
+    }), { itemId: 'mcp-1' }))
+    expect(projector.project(runtimeEvent(8, 'tool.progress', itemParams('mcp-1', {
+      message: 'Reading issue',
+    }), { itemId: 'mcp-1' }))).toEqual([])
+    const mcpResult = one(projector, runtimeEvent(9, 'item.completed', completedItemParams({
+      type: 'mcpToolCall',
+      id: 'mcp-1',
+      server: 'git hub/api',
+      tool: 'read:issue',
+      status: 'failed',
+      result: null,
+      error: { message: 'Permission denied' },
+    }), { itemId: 'mcp-1' }))
+    const mcpTool = (messageBody(mcpStart.message).content as Array<Record<string, unknown>>)[0]!
+    expect(mcpTool.name).toMatch(/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/)
+    expect((mcpTool.name as string).length).toBeLessThanOrEqual(63)
+    expect(mcpTool.input).toEqual({ issue: 42, nested: { enabled: true } })
+    expect(messageBody(mcpResult.message).content).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'mcp-1',
+      content: '{"status":"failed","result":null,"error":{"message":"Permission denied"}}',
+      is_error: true,
+    }])
+  })
+
+  test('uses buffered patch changes only when completed file changes are empty or missing', () => {
+    const projector = new CodexCompatProjector()
+    const bufferedChanges = [{
+      path: 'src/buffered.ts',
+      kind: { type: 'update', move_path: null },
+      diff: '@@ -1 +1 @@\n-old\n+buffered',
+    }]
+
+    const start = one(projector, runtimeEvent(1, 'item.started', startedItemParams({
+      type: 'fileChange', id: 'file-empty', changes: [], status: 'inProgress',
+    }), { itemId: 'file-empty' }))
+    expect(messageBody(start.message).content).toEqual([{
+      type: 'tool_use',
+      id: 'file-empty',
+      name: 'Edit',
+      input: { unified_diff: '', changes: [] },
+    }])
+    expect(projector.project(runtimeEvent(2, 'file_change.patch.updated', itemParams('file-empty', {
+      changes: bufferedChanges,
+    }), { itemId: 'file-empty' }))).toEqual([])
+    const emptyCompleted = one(projector, runtimeEvent(3, 'item.completed', completedItemParams({
+      type: 'fileChange', id: 'file-empty', changes: [], status: 'completed',
+    }), { itemId: 'file-empty' }))
+    expect(record(emptyCompleted.message).tool_use_result).toEqual({
+      status: 'completed', changes: bufferedChanges,
+    })
+
+    one(projector, runtimeEvent(4, 'item.started', startedItemParams({
+      type: 'fileChange', id: 'file-missing', changes: [], status: 'inProgress',
+    }), { itemId: 'file-missing' }))
+    expect(projector.project(runtimeEvent(5, 'file_change.patch.updated', itemParams(
+      'file-missing',
+      { changes: bufferedChanges },
+    ), { itemId: 'file-missing' }))).toEqual([])
+    const missingCompleted = one(projector, runtimeEvent(6, 'item.completed', completedItemParams({
+      type: 'fileChange', id: 'file-missing', status: 'completed',
+    }), { itemId: 'file-missing' }))
+    expect(record(missingCompleted.message).tool_use_result).toEqual({
+      status: 'completed', changes: bufferedChanges,
+    })
+  })
+
   test('maps latest total and last usage without double-counting cached input', () => {
     const projector = new CodexCompatProjector()
     const firstUsage = tokenUsage(100, 40, 20, 30, 20, 8)
@@ -346,7 +620,7 @@ describe('CodexCompatProjector', () => {
       },
     }))
     expect(terminal).toMatchObject({
-      projectionVersion: 2,
+      projectionVersion: 3,
       durability: 'persistent',
       message: {
         type: 'result',
@@ -476,6 +750,52 @@ describe('CodexCompatProjector', () => {
     expect(messageBody(validAfterMalformed.message).content).toEqual([
       { type: 'text', text: 'valid' },
     ])
+  })
+
+  test('does not retain malformed tool payloads or let their sequence poison valid lifecycle events', () => {
+    const projector = new CodexCompatProjector()
+    const circularArguments: Record<string, unknown> = {}
+    circularArguments.self = circularArguments
+    expect(projector.hasState()).toBe(false)
+
+    expect(projector.project(runtimeEvent(100, 'item.started', startedItemParams({
+      type: 'commandExecution', id: 'command-safe', command: 42, cwd: '/workspace',
+      status: 'inProgress',
+    }), { itemId: 'command-safe' }))).toEqual([])
+    expect(projector.project(runtimeEvent(101, 'tool.progress', itemParams('mcp-missing', {
+      message: 'orphan progress',
+    }), { itemId: 'mcp-missing' }))).toEqual([])
+    expect(projector.project(runtimeEvent(102, 'item.started', startedItemParams({
+      type: 'mcpToolCall', id: 'mcp-circular', server: 'safe', tool: 'safe',
+      status: 'inProgress', arguments: circularArguments,
+    }), { itemId: 'mcp-circular' }))).toEqual([])
+    expect(projector.hasState()).toBe(false)
+
+    one(projector, runtimeEvent(1, 'item.started', startedItemParams({
+      type: 'commandExecution', id: 'command-safe', command: 'pwd', cwd: '/workspace',
+      status: 'inProgress',
+    }), { itemId: 'command-safe' }))
+    expect(projector.project(runtimeEvent(100, 'item.completed', completedItemParams({
+      type: 'commandExecution', id: 'command-safe', status: 'completed',
+      aggregatedOutput: { not: 'text' }, exitCode: 0,
+    }), { itemId: 'command-safe' }))).toEqual([])
+
+    const completed = one(projector, runtimeEvent(2, 'item.completed', completedItemParams({
+      type: 'commandExecution', id: 'command-safe', status: 'completed',
+      aggregatedOutput: '/workspace', exitCode: 0,
+    }), { itemId: 'command-safe' }))
+    expect(messageBody(completed.message).content).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'command-safe',
+      content: '/workspace\n[status=completed, exitCode=0]',
+    }])
+
+    projector.reset()
+    expect(projector.hasState()).toBe(false)
+    expect(projector.project(runtimeEvent(3, 'turn.diff.updated', {
+      threadId: 'thread-1', turnId: 'turn-1', diff: 'buffer only',
+    }))).toEqual([])
+    expect(projector.hasState()).toBe(true)
   })
 
   test('replays the same fixture byte-identically and reset restores initial state', () => {

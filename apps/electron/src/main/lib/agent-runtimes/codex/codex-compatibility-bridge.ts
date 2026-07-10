@@ -76,8 +76,23 @@ export class CodexCompatibilityBridge {
       throw new TypeError('Codex compatibility bridge only accepts Codex Runtime Events')
     }
 
-    const state = this.stateFor(event.runId, event.sessionId)
+    const existing = this.states.get(event.runId)
+    if (existing && existing.sessionId !== event.sessionId) {
+      throw new Error('Codex compatibility runId cannot cross Proma sessions')
+    }
+    const state = existing ?? {
+      sessionId: event.sessionId,
+      projector: new CodexCompatProjector(),
+      pending: new Map<string, PendingProjection>(),
+      nextOrder: 1,
+    }
     const projections = state.projector.project(event)
+    if (
+      !existing
+      && (event.type === 'run.started' || projections.length > 0 || state.projector.hasState())
+    ) {
+      this.states.set(event.runId, state)
+    }
     for (const projection of projections) {
       if (projection.durability === 'persistent') {
         this.flushState(event.sessionId, state)
@@ -110,30 +125,12 @@ export class CodexCompatibilityBridge {
     this.states.clear()
   }
 
-  private stateFor(runId: string, sessionId: string): RunProjectionState {
-    const existing = this.states.get(runId)
-    if (existing) {
-      if (existing.sessionId !== sessionId) {
-        throw new Error('Codex compatibility runId cannot cross Proma sessions')
-      }
-      return existing
-    }
-    const created: RunProjectionState = {
-      sessionId,
-      projector: new CodexCompatProjector(),
-      pending: new Map(),
-      nextOrder: 1,
-    }
-    this.states.set(runId, created)
-    return created
-  }
-
   private queueTransient(
     sessionId: string,
     state: RunProjectionState,
     projection: CodexCompatProjection,
   ): void {
-    const key = transientKey(projection.message)
+    const key = codexCompatTransientBatchKey(projection.message)
     const existing = state.pending.get(key)
     if (existing) {
       existing.projection = {
@@ -189,8 +186,11 @@ export function rebuildCodexCompatMessages(events: readonly AgentRuntimeEvent[])
   return messages
 }
 
-function transientKey(message: SDKMessage): string {
+export function codexCompatTransientBatchKey(message: SDKMessage): string {
   const record = message as Record<string, unknown>
+  if (record.type === 'tool_progress') {
+    return JSON.stringify([record.session_id, record.tool_use_id, 'tool_progress'])
+  }
   const body = asRecord(record.message)
   const content = Array.isArray(body?.content) ? body.content : []
   const first = asRecord(content[0])

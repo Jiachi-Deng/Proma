@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { AgentRuntimeEvent, AgentStreamPayload, SDKMessage } from '@proma/shared'
 import {
   CodexCompatibilityBridge,
+  codexCompatTransientBatchKey,
   rebuildCodexCompatMessages,
   type CodexCompatibilityBridgeClock,
 } from './codex-compatibility-bridge'
@@ -82,6 +83,99 @@ describe('CodexCompatibilityBridge', () => {
     expect(rebuildCodexCompatMessages(events).map((message) => message.type)).toEqual([
       'user', 'assistant',
     ])
+  })
+
+  test('persists tool_use before tool_result while output and progress remain buffer-only', () => {
+    const fixture = createFixture()
+    fixture.bridge.handle(event(1, 'item.started', 'item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'commandExecution', id: 'command-1', command: 'pwd', cwd: '/workspace',
+        status: 'inProgress',
+      },
+      startedAtMs: 1_700_000_000_001,
+    }, { itemId: 'command-1' }))
+    fixture.bridge.handle(event(2, 'command.output.delta', 'item/commandExecution/outputDelta', {
+      threadId: 'thread-1', turnId: 'turn-1', itemId: 'command-1', delta: 'partial',
+    }, { itemId: 'command-1' }))
+    fixture.bridge.handle(event(3, 'item.completed', 'item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'commandExecution', id: 'command-1', status: 'completed',
+        aggregatedOutput: '/workspace', exitCode: 0,
+      },
+      completedAtMs: 1_700_000_000_003,
+    }, { itemId: 'command-1' }))
+
+    fixture.bridge.handle(event(4, 'item.started', 'item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'mcpToolCall', id: 'mcp-1', server: 'github', tool: 'get_issue',
+        status: 'inProgress', arguments: { issue: 42 },
+      },
+      startedAtMs: 1_700_000_000_004,
+    }, { itemId: 'mcp-1' }))
+    fixture.bridge.handle(event(5, 'tool.progress', 'item/mcpToolCall/progress', {
+      threadId: 'thread-1', turnId: 'turn-1', itemId: 'mcp-1', message: 'Reading',
+    }, { itemId: 'mcp-1' }))
+    fixture.bridge.handle(event(6, 'item.completed', 'item/completed', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'mcpToolCall', id: 'mcp-1', server: 'github', tool: 'get_issue',
+        status: 'completed', result: { content: ['done'] }, error: null,
+      },
+      completedAtMs: 1_700_000_000_006,
+    }, { itemId: 'mcp-1' }))
+
+    expect(fixture.persisted.map(({ messages }) => messages[0]?.type)).toEqual([
+      'assistant', 'user', 'assistant', 'user',
+    ])
+    expect(fixture.emitted.map(({ payload }) => (
+      payload.kind === 'sdk_message' ? payload.message.type : undefined
+    ))).toEqual(['assistant', 'user', 'assistant', 'user'])
+    expect(fixture.clock.pending()).toBe(0)
+    expect(messageContent(fixture.emitted[1]!.payload)).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'command-1',
+      content: '/workspace\n[status=completed, exitCode=0]',
+    }])
+  })
+
+  test('isolates transient tool progress batch keys by tool_use_id', () => {
+    const progress = (toolUseId: string): SDKMessage => ({
+      type: 'tool_progress',
+      tool_use_id: toolUseId,
+      tool_name: 'mcp__github__get_issue',
+      parent_tool_use_id: null,
+      session_id: 'thread-1',
+    })
+
+    expect(codexCompatTransientBatchKey(progress('tool-a'))).toBe(
+      codexCompatTransientBatchKey(progress('tool-a')),
+    )
+    expect(codexCompatTransientBatchKey(progress('tool-a'))).not.toBe(
+      codexCompatTransientBatchKey(progress('tool-b')),
+    )
+  })
+
+  test('unknown and malformed first events do not reserve a run session', () => {
+    const unknown = createFixture()
+    unknown.bridge.handle(event(1, 'provider.unknown', 'future/notification', {}))
+    expect(() => unknown.bridge.handle(event(2, 'run.started', 'proma/runStarted', {}, {
+      sessionId: 'session-other',
+    }))).not.toThrow()
+
+    const malformed = createFixture()
+    malformed.bridge.handle(event(1, 'item.started', 'item/started', {
+      threadId: 'thread-1', turnId: 'turn-1', item: { type: 'commandExecution', id: 42 },
+    }))
+    expect(() => malformed.bridge.handle(event(2, 'run.started', 'proma/runStarted', {}, {
+      sessionId: 'session-other',
+    }))).not.toThrow()
   })
 
   test('terminal lifecycle flushes and releases run state; dispose is final', () => {

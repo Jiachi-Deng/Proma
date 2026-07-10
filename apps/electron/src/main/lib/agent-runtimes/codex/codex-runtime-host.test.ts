@@ -6,6 +6,7 @@ import type { AgentRuntimeBinding, AgentRuntimeEvent } from '@proma/shared'
 import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
 } from './codex-runtime-controller'
+import { CODEX_COMPAT_PROJECTION_VERSION } from './codex-compat-projector'
 import { createCodexRuntimeHost } from './codex-runtime-host'
 
 let root = ''
@@ -68,7 +69,7 @@ describe('Codex runtime host composition', () => {
       type: 'user',
       message: { content: [{ type: 'text', text: 'hello' }] },
       session_id: 'thread-run-1',
-      _codexProjectionVersion: 2,
+      _codexProjectionVersion: CODEX_COMPAT_PROJECTION_VERSION,
     })
     expect(calls).toEqual({ persistMessages: 0, emit: 0 })
     await host.dispose()
