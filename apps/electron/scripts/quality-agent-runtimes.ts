@@ -45,6 +45,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-host.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-ipc-contract.test.ts',
       'apps/electron/src/renderer/lib/agent-runtime-message-policy.test.ts',
+      'apps/electron/src/renderer/components/settings/CodexRuntimeSettings.test.ts',
       'apps/electron/scripts/package-codex-runtime.test.ts',
       'apps/electron/scripts/sign-codex-runtime.test.ts',
     ],
