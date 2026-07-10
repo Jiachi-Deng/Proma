@@ -1,7 +1,12 @@
 import { isAgentPresentationItem } from '@proma/shared'
 import type {
+  AgentPresentationApprovalItem,
+  AgentPresentationFileChangeItem,
   AgentPresentationItem,
+  AgentPresentationMessageItem,
+  AgentPresentationReasoningItem,
   AgentPresentationStatusItem,
+  AgentPresentationToolItem,
   AgentPresentationUsageItem,
 } from '@proma/shared'
 
@@ -27,8 +32,25 @@ export interface PresentationAssistantHistoryGroup {
     readonly text: string
     readonly summary: boolean
   }[]
+  /** 按事实源顺序排列的可见内容；usage/status 作为 turn 元数据单独保存。 */
+  readonly items: readonly PresentationAssistantContentItem[]
   readonly usage?: AgentPresentationUsageItem
   readonly status?: AgentPresentationStatusItem
+}
+
+export type PresentationAssistantContentItem =
+  | AgentPresentationMessageItem
+  | AgentPresentationReasoningItem
+  | AgentPresentationToolItem
+  | AgentPresentationFileChangeItem
+  | AgentPresentationApprovalItem
+
+export interface PresentationHistorySelectionOptions {
+  readonly streaming: boolean
+  readonly hasLiveMessages: boolean
+  readonly hasForkAction: boolean
+  readonly hasRewindAction: boolean
+  readonly hasCompactAction: boolean
 }
 
 export type PresentationHistoryGroup =
@@ -57,6 +79,7 @@ interface MutableAssistantHistoryGroup {
     readonly text: string
     readonly summary: boolean
   }>
+  readonly items: PresentationAssistantContentItem[]
   usage?: AgentPresentationUsageItem
   status?: AgentPresentationStatusItem
 }
@@ -94,6 +117,7 @@ function createAssistantGroup(item: AgentPresentationItem): MutableAssistantHist
     timestamp: item.timestamp,
     messages: [],
     reasoning: [],
+    items: [],
   }
 }
 
@@ -102,7 +126,7 @@ function finishAssistantGroup(
   groups: PresentationHistoryGroup[],
 ): boolean {
   if (!group) return true
-  if (group.messages.length === 0) return false
+  if (group.items.length === 0) return false
 
   groups.push({
     type: 'assistant',
@@ -110,6 +134,7 @@ function finishAssistantGroup(
     timestamp: group.timestamp,
     messages: group.messages,
     reasoning: group.reasoning,
+    items: group.items,
     ...(group.usage ? { usage: group.usage } : {}),
     ...(group.status ? { status: group.status } : {}),
   })
@@ -120,7 +145,7 @@ function finishAssistantGroup(
  * Builds the subset of persisted Presentation history that the renderer can
  * display without losing any capability from the legacy SDK message path.
  */
-export function buildPresentationTextHistory(
+export function buildPresentationHistory(
   items: readonly AgentPresentationItem[],
 ): readonly PresentationHistoryGroup[] | null {
   const collapsed = collapseUpdates(items)
@@ -148,7 +173,7 @@ export function buildPresentationTextHistory(
       case 'tool':
       case 'fileChange':
       case 'approval':
-        return null
+        break
       default: {
         const exhaustive: never = item
         return exhaustive
@@ -177,7 +202,16 @@ export function buildPresentationTextHistory(
     }
 
     if (!hasUserContext) return null
+
+    if (item.kind === 'usage' || item.kind === 'status') {
+      if (!assistantGroup) return null
+      if (item.kind === 'usage') assistantGroup.usage = item
+      else assistantGroup.status = item
+      continue
+    }
+
     assistantGroup ??= createAssistantGroup(item)
+    assistantGroup.items.push(item)
 
     switch (item.kind) {
       case 'message':
@@ -195,16 +229,10 @@ export function buildPresentationTextHistory(
           summary: item.summary,
         })
         break
-      case 'usage':
-        assistantGroup.usage = item
-        break
-      case 'status':
-        assistantGroup.status = item
-        break
       case 'tool':
       case 'fileChange':
       case 'approval':
-        return null
+        break
       default: {
         const exhaustive: never = item
         return exhaustive
@@ -213,5 +241,29 @@ export function buildPresentationTextHistory(
   }
 
   if (!finishAssistantGroup(assistantGroup, groups)) return null
+  return groups
+}
+
+/**
+ * Selects the V2 history only when the complete persisted transcript can move
+ * as one unit. A null result means the caller must render SDKMessage history.
+ */
+export function selectPresentationHistoryForRenderer(
+  items: readonly AgentPresentationItem[] | null | undefined,
+  options: PresentationHistorySelectionOptions,
+): readonly PresentationHistoryGroup[] | null {
+  if (
+    !items
+    || options.streaming
+    || options.hasLiveMessages
+    || options.hasForkAction
+    || options.hasRewindAction
+    || options.hasCompactAction
+  ) return null
+
+  const groups = buildPresentationHistory(items)
+  if (groups?.some(group => group.type === 'assistant' && group.status?.state === 'failed')) {
+    return null
+  }
   return groups
 }

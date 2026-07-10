@@ -9,7 +9,11 @@ import type {
   AgentPresentationToolItem,
   AgentPresentationUsageItem,
 } from '@proma/shared'
-import { buildPresentationTextHistory } from './agent-presentation-history'
+import {
+  buildPresentationHistory,
+  selectPresentationHistoryForRenderer,
+  type PresentationHistorySelectionOptions,
+} from './agent-presentation-history'
 
 const source = (sessionId = 'session-1') => ({
   runtime: 'codex-app-server' as const,
@@ -101,7 +105,7 @@ function status(
   }
 }
 
-describe('buildPresentationTextHistory', () => {
+describe('buildPresentationHistory', () => {
   test('collapses duplicate IDs at their first position using the complete last value', () => {
     const streamingAssistant = message('assistant-1', 'assistant', 'draft', {
       durability: 'transient',
@@ -123,7 +127,7 @@ describe('buildPresentationTextHistory', () => {
     ]
     const snapshot = input.slice()
 
-    const result = buildPresentationTextHistory(input)
+    const result = buildPresentationHistory(input)
 
     expect(input).toEqual(snapshot)
     expect(streamingAssistant).toMatchObject({ text: 'draft', state: 'streaming' })
@@ -138,6 +142,7 @@ describe('buildPresentationTextHistory', () => {
         text: 'final',
       }],
       reasoning: [],
+      items: [completedAssistant],
       usage: finalUsage,
       status: completed,
     })
@@ -148,16 +153,19 @@ describe('buildPresentationTextHistory', () => {
     const replacementUsage = usage('usage-2', 18)
     const firstStatus = status('status-1', 'completed')
     const replacementStatus = status('status-2', 'failed', { message: 'failed safely' })
-    const result = buildPresentationTextHistory([
+    const firstReasoning = reasoning('reasoning-1', 'Plan', { summary: true })
+    const firstAnswer = message('assistant-1', 'assistant', 'Answer one')
+    const secondAnswer = message('assistant-2', 'assistant', 'Answer two')
+    const result = buildPresentationHistory([
       message('user-1', 'user', 'First'),
-      reasoning('reasoning-1', 'Plan', { summary: true }),
-      message('assistant-1', 'assistant', 'Answer one'),
+      firstReasoning,
+      firstAnswer,
       firstUsage,
       replacementUsage,
       firstStatus,
       replacementStatus,
       message('user-2', 'user', 'Second'),
-      message('assistant-2', 'assistant', 'Answer two'),
+      secondAnswer,
       status('status-3', 'interrupted'),
     ])
 
@@ -169,6 +177,7 @@ describe('buildPresentationTextHistory', () => {
         timestamp: 1,
         messages: [{ id: 'assistant-1', timestamp: 1, text: 'Answer one' }],
         reasoning: [{ id: 'reasoning-1', timestamp: 1, text: 'Plan', summary: true }],
+        items: [firstReasoning, firstAnswer],
         usage: replacementUsage,
         status: replacementStatus,
       },
@@ -179,12 +188,13 @@ describe('buildPresentationTextHistory', () => {
         timestamp: 2,
         messages: [{ id: 'assistant-2', timestamp: 2, text: 'Answer two' }],
         reasoning: [],
+        items: [secondAnswer],
         status: expect.objectContaining({ id: 'status-3', state: 'interrupted' }),
       },
     ])
   })
 
-  test('rejects tool, fileChange, and approval histories', () => {
+  test('preserves tool, fileChange, and approval items in source order', () => {
     const base = {
       schemaVersion: 1 as const,
       projectionVersion: 1 as const,
@@ -220,30 +230,34 @@ describe('buildPresentationTextHistory', () => {
       } satisfies AgentPresentationApprovalItem,
     ]
 
-    for (const item of complexItems) {
-      expect(buildPresentationTextHistory([
-        message('user-1', 'user', 'Question'),
-        item,
-        message('assistant-1', 'assistant', 'Answer'),
-      ])).toBeNull()
-    }
+    const answer = message('assistant-1', 'assistant', 'Answer')
+    const result = buildPresentationHistory([
+      message('user-1', 'user', 'Question'),
+      ...complexItems,
+      answer,
+    ])
+
+    expect(result?.[1]).toMatchObject({
+      type: 'assistant',
+      items: [...complexItems, answer],
+    })
   })
 
   test('rejects remaining transient and streaming records', () => {
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       message('assistant-1', 'assistant', 'draft', { state: 'streaming' }),
     ])).toBeNull()
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       reasoning('reasoning-1', 'draft', { state: 'streaming' }),
       message('assistant-1', 'assistant', 'Answer'),
     ])).toBeNull()
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       message('assistant-1', 'assistant', 'Answer', { durability: 'transient' }),
     ])).toBeNull()
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       message('assistant-1', 'assistant', 'Answer'),
       status('status-1', 'started'),
@@ -257,7 +271,7 @@ describe('buildPresentationTextHistory', () => {
       '<quoted_context>',
       '<!--PROMA_SCHEDULED_RUN-->',
     ]) {
-      expect(buildPresentationTextHistory([
+      expect(buildPresentationHistory([
         message('user-1', 'user', `Question ${marker}`),
         message('assistant-1', 'assistant', 'Answer'),
       ])).toBeNull()
@@ -265,12 +279,12 @@ describe('buildPresentationTextHistory', () => {
   })
 
   test('rejects histories spanning more than one session', () => {
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       message('assistant-1', 'assistant', 'Answer', { source: source('session-2') }),
     ])).toBeNull()
 
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([
       message('user-1', 'user', 'Question'),
       message('assistant-1', 'assistant', 'hidden first session'),
       message('assistant-1', 'assistant', 'last update', { source: source('session-2') }),
@@ -281,17 +295,20 @@ describe('buildPresentationTextHistory', () => {
     const user = message('user-1', 'user', 'Question')
     const answer = message('assistant-1', 'assistant', 'Answer')
 
-    expect(buildPresentationTextHistory([usage('usage-1', 1), user, answer])).toBeNull()
-    expect(buildPresentationTextHistory([status('status-1', 'failed'), user, answer])).toBeNull()
-    expect(buildPresentationTextHistory([reasoning('reasoning-1', 'Plan'), user, answer])).toBeNull()
-    expect(buildPresentationTextHistory([user, usage('usage-1', 1)])).toBeNull()
-    expect(buildPresentationTextHistory([user, status('status-1', 'failed')])).toBeNull()
-    expect(buildPresentationTextHistory([user, reasoning('reasoning-1', 'Plan')])).toBeNull()
+    expect(buildPresentationHistory([usage('usage-1', 1), user, answer])).toBeNull()
+    expect(buildPresentationHistory([status('status-1', 'failed'), user, answer])).toBeNull()
+    expect(buildPresentationHistory([reasoning('reasoning-1', 'Plan'), user, answer])).toBeNull()
+    expect(buildPresentationHistory([user, usage('usage-1', 1)])).toBeNull()
+    expect(buildPresentationHistory([user, status('status-1', 'failed')])).toBeNull()
+    expect(buildPresentationHistory([user, reasoning('reasoning-1', 'Plan')])?.[1]).toMatchObject({
+      type: 'assistant',
+      items: [expect.objectContaining({ kind: 'reasoning' })],
+    })
   })
 
   test('rejects empty and message-free histories', () => {
-    expect(buildPresentationTextHistory([])).toBeNull()
-    expect(buildPresentationTextHistory([
+    expect(buildPresentationHistory([])).toBeNull()
+    expect(buildPresentationHistory([
       reasoning('reasoning-1', 'Plan'),
       usage('usage-1', 1),
       status('status-1', 'completed'),
@@ -302,7 +319,7 @@ describe('buildPresentationTextHistory', () => {
     'accepts the %s terminal state',
     (terminalState) => {
       const terminal = status('status-1', terminalState, { message: terminalState })
-      const result = buildPresentationTextHistory([
+      const result = buildPresentationHistory([
         message('user-1', 'user', 'Question'),
         message('assistant-1', 'assistant', 'Answer'),
         terminal,
@@ -314,4 +331,50 @@ describe('buildPresentationTextHistory', () => {
       })
     },
   )
+})
+
+describe('selectPresentationHistoryForRenderer', () => {
+  const idleOptions: PresentationHistorySelectionOptions = {
+    streaming: false,
+    hasLiveMessages: false,
+    hasForkAction: false,
+    hasRewindAction: false,
+    hasCompactAction: false,
+  }
+  const completedHistory = [
+    message('user-1', 'user', 'Question'),
+    message('assistant-1', 'assistant', 'Answer'),
+    status('status-1', 'completed'),
+  ]
+
+  test('selects an idle complete history and treats missing V2 data as SDK fallback', () => {
+    expect(selectPresentationHistoryForRenderer(completedHistory, idleOptions)).not.toBeNull()
+    expect(selectPresentationHistoryForRenderer(null, idleOptions)).toBeNull()
+    expect(selectPresentationHistoryForRenderer(undefined, idleOptions)).toBeNull()
+  })
+
+  test.each([
+    'streaming',
+    'hasLiveMessages',
+    'hasForkAction',
+    'hasRewindAction',
+    'hasCompactAction',
+  ] as const)('falls back when %s is active', (option) => {
+    expect(selectPresentationHistoryForRenderer(completedHistory, {
+      ...idleOptions,
+      [option]: true,
+    })).toBeNull()
+  })
+
+  test('keeps failed recovery on SDK while accepting interrupted terminal history', () => {
+    const prefix = completedHistory.slice(0, 2)
+    expect(selectPresentationHistoryForRenderer([
+      ...prefix,
+      status('status-failed', 'failed'),
+    ], idleOptions)).toBeNull()
+    expect(selectPresentationHistoryForRenderer([
+      ...prefix,
+      status('status-interrupted', 'interrupted'),
+    ], idleOptions)).not.toBeNull()
+  })
 })

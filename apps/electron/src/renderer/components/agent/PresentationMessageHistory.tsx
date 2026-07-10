@@ -23,6 +23,9 @@ import { channelsAtom, thinkingExpandedAtom } from '@/atoms/chat-atoms'
 import { userProfileAtom } from '@/atoms/user-profile'
 import { cn } from '@/lib/utils'
 import { getModelLogo, resolveModelDisplayName, resolveModelProvider } from '@/lib/model-logo'
+import { PresentationApprovalBlock } from './PresentationApprovalBlock'
+import { PresentationFileChangeBlock } from './PresentationFileChangeBlock'
+import { PresentationToolBlock } from './PresentationToolBlock'
 import type {
   PresentationAssistantHistoryGroup,
   PresentationHistoryGroup,
@@ -54,7 +57,13 @@ function AssistantLogo({ model }: { model?: string }): React.ReactElement {
   )
 }
 
-function PresentationReasoningBlock({ text }: { text: string }): React.ReactElement {
+function PresentationReasoningBlock({
+  text,
+  summary,
+}: {
+  text: string
+  summary: boolean
+}): React.ReactElement {
   const defaultOpen = useAtomValue(thinkingExpandedAtom)
   const [open, setOpen] = React.useState(defaultOpen)
 
@@ -70,7 +79,7 @@ function PresentationReasoningBlock({ text }: { text: string }): React.ReactElem
           )}
         />
         <Brain className="size-3.5 shrink-0" />
-        <span>Thinking</span>
+        <span>{summary ? '思考摘要' : 'Thinking'}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="ml-[5px] mt-1.5 border-l-2 border-dashed border-muted-foreground/20 pl-5 text-sm text-muted-foreground">
@@ -113,7 +122,6 @@ function AssistantHistoryGroup({
     ? resolveModelDisplayName(sessionModelId, channels)
     : runtimeModelLabel || undefined
   const text = group.messages.map(message => message.text).filter(Boolean).join('\n\n')
-  const reasoning = group.reasoning.map(item => item.text).filter(Boolean).join('\n\n')
   const terminalLabel = statusLabel(group.status)
   const totalTokens = group.usage?.total.totalTokens
 
@@ -125,16 +133,28 @@ function AssistantHistoryGroup({
         logo={<AssistantLogo model={sessionModelId} />}
       />
       <MessageContent>
-        {reasoning && <PresentationReasoningBlock text={reasoning} />}
-        {group.messages.map(message => (
-          message.text
-            ? (
-                <MessageResponse key={message.id} basePath={basePath} basePaths={basePaths}>
-                  {message.text}
-                </MessageResponse>
-              )
-            : null
-        ))}
+        {group.items.map(item => {
+          switch (item.kind) {
+            case 'message':
+              return item.role === 'assistant' && item.text
+                ? (
+                    <MessageResponse key={item.id} basePath={basePath} basePaths={basePaths}>
+                      {item.text}
+                    </MessageResponse>
+                  )
+                : null
+            case 'reasoning':
+              return item.text
+                ? <PresentationReasoningBlock key={item.id} text={item.text} summary={item.summary} />
+                : null
+            case 'tool':
+              return <PresentationToolBlock key={item.id} item={item} />
+            case 'fileChange':
+              return <PresentationFileChangeBlock key={item.id} item={item} basePath={basePath} />
+            case 'approval':
+              return <PresentationApprovalBlock key={item.id} item={item} />
+          }
+        })}
         {group.status?.state === 'failed' && group.status.message && (
           <p className="text-sm text-destructive">{group.status.message}</p>
         )}

@@ -39,7 +39,10 @@ import { ContentBlock } from './ContentBlock'
 import { parseThinkTagsFromText } from './thinking-tag-parser'
 import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
 import { PresentationMessageHistory } from './PresentationMessageHistory'
-import { buildPresentationTextHistory } from './agent-presentation-history'
+import {
+  selectPresentationHistoryForRenderer,
+  type PresentationHistoryGroup,
+} from './agent-presentation-history'
 import type {
   AgentEventUsage,
   AgentPresentationItem,
@@ -101,6 +104,24 @@ function hasCompactStatus(messages: SDKMessage[]): boolean {
     if (message.type !== 'system') return false
     return getSDKCompactStatus(message as SDKSystemMessage) != null
   })
+}
+
+function getPresentationGroupPreview(group: PresentationHistoryGroup): string {
+  if (group.type === 'user') return group.text.slice(0, 100)
+
+  const first = group.items[0]
+  if (!first) return ''
+  switch (first.kind) {
+    case 'message':
+    case 'reasoning':
+      return first.text.slice(0, 100)
+    case 'tool':
+      return first.progressText || first.name
+    case 'fileChange':
+      return first.changes[0]?.path ?? '文件变更'
+    case 'approval':
+      return first.title || '审批记录'
+  }
 }
 
 /** AgentMessages 属性接口 */
@@ -575,20 +596,13 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
   // Claude 专属历史操作、复杂项目或失败恢复语义都会整段回退 SDKMessage，
   // 从而避免重复渲染或能力缩水。
   const presentationGroups = React.useMemo(() => {
-    if (
-      !presentationItems
-      || streaming
-      || (liveMessages?.length ?? 0) > 0
-      || onFork
-      || onRewind
-      || onCompact
-    ) return null
-
-    const groups = buildPresentationTextHistory(presentationItems)
-    if (groups?.some(group => group.type === 'assistant' && group.status?.state === 'failed')) {
-      return null
-    }
-    return groups
+    return selectPresentationHistoryForRenderer(presentationItems, {
+      streaming,
+      hasLiveMessages: (liveMessages?.length ?? 0) > 0,
+      hasForkAction: onFork !== undefined,
+      hasRewindAction: onRewind !== undefined,
+      hasCompactAction: onCompact !== undefined,
+    })
   }, [presentationItems, streaming, liveMessages, onFork, onRewind, onCompact])
   const usingPresentationHistory = presentationGroups !== null
   const hasContent = usingPresentationHistory
@@ -617,9 +631,7 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
       ? presentationGroups.map(group => ({
           id: group.id,
           role: group.type,
-          preview: group.type === 'user'
-            ? group.text.slice(0, 100)
-            : (group.messages[0]?.text ?? group.reasoning[0]?.text ?? '').slice(0, 100),
+          preview: getPresentationGroupPreview(group),
           avatar: group.type === 'user' ? userProfile.avatar : undefined,
           model: group.type === 'assistant' ? (runtimeModelLabel ?? sessionModelId) : undefined,
         }))

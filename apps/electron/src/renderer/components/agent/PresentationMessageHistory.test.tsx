@@ -6,7 +6,10 @@ import { Provider, createStore } from 'jotai'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { thinkingExpandedAtom } from '@/atoms/chat-atoms'
 import { PresentationMessageHistory } from './PresentationMessageHistory'
-import type { PresentationHistoryGroup } from './agent-presentation-history'
+import {
+  buildPresentationHistory,
+  type PresentationHistoryGroup,
+} from './agent-presentation-history'
 
 const groups: readonly PresentationHistoryGroup[] = [
   {
@@ -30,6 +33,32 @@ const groups: readonly PresentationHistoryGroup[] = [
       timestamp: 1_725_000_000_200,
       text: 'Use the **Presentation** sidecar.',
     }],
+    items: [
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'reasoning:1',
+        kind: 'reasoning',
+        durability: 'persistent',
+        timestamp: 1_725_000_000_100,
+        source: { runtime: 'codex-app-server', sessionId: 'session-1' },
+        text: 'Check the stable event log first.',
+        summary: false,
+        state: 'completed',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'message:assistant:1',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 1_725_000_000_200,
+        source: { runtime: 'codex-app-server', sessionId: 'session-1' },
+        role: 'assistant',
+        text: 'Use the **Presentation** sidecar.',
+        state: 'completed',
+      },
+    ],
     usage: {
       schemaVersion: 1,
       projectionVersion: 1,
@@ -86,6 +115,92 @@ describe('PresentationMessageHistory', () => {
     expect(html).toContain('1,024 tokens')
     expect(html).toContain('已被用户中断')
   })
+
+  test('keeps tool, file change, approval, and message content in source order', () => {
+    const source = { runtime: 'codex-app-server' as const, sessionId: 'session-complex' }
+    const complexGroups = buildPresentationHistory([
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'user:complex',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 1,
+        source,
+        role: 'user',
+        text: 'Make the change',
+        state: 'completed',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'tool:complex',
+        kind: 'tool',
+        durability: 'persistent',
+        timestamp: 2,
+        source,
+        callId: 'call:tool',
+        category: 'command',
+        name: 'Run tests',
+        state: 'completed',
+        output: 'ok',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'file:complex',
+        kind: 'fileChange',
+        durability: 'persistent',
+        timestamp: 3,
+        source,
+        callId: 'call:file',
+        state: 'completed',
+        changes: [{ path: 'src/index.ts', operation: 'update', diff: '@@ -1 +1 @@\n-old\n+new\n' }],
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'approval:complex',
+        kind: 'approval',
+        durability: 'persistent',
+        timestamp: 4,
+        source,
+        requestId: 'request:private',
+        approvalKind: 'command',
+        state: 'approved',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'assistant:complex',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 5,
+        source,
+        role: 'assistant',
+        text: 'Done',
+        state: 'completed',
+      },
+    ])
+    expect(complexGroups).not.toBeNull()
+    if (!complexGroups) return
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <PresentationMessageHistory groups={complexGroups} runtimeModelLabel="Codex 默认模型" />
+      </TooltipProvider>,
+    )
+
+    const toolIndex = html.indexOf('Run tests')
+    const fileIndex = html.indexOf('src/index.ts')
+    const approvalIndex = html.indexOf('命令审批')
+    const messageIndex = html.indexOf('Done')
+    expect(toolIndex).toBeGreaterThan(-1)
+    expect(fileIndex).toBeGreaterThan(toolIndex)
+    expect(approvalIndex).toBeGreaterThan(fileIndex)
+    expect(messageIndex).toBeGreaterThan(approvalIndex)
+    expect(html).not.toContain('request:private')
+  })
 })
 
 describe('Presentation renderer integration contract', () => {
@@ -102,11 +217,11 @@ describe('Presentation renderer integration contract', () => {
 
   test('chooses one history renderer and fails closed for live or Claude-only behavior', () => {
     expect(agentMessages).toContain('const presentationGroups = React.useMemo')
-    expect(agentMessages).toContain('|| streaming')
-    expect(agentMessages).toContain("group.status?.state === 'failed'")
-    for (const callback of ['onFork', 'onRewind', 'onCompact']) {
-      expect(agentMessages).toContain(`|| ${callback}`)
-    }
+    expect(agentMessages).toContain('selectPresentationHistoryForRenderer(presentationItems')
+    expect(agentMessages).toContain('hasLiveMessages: (liveMessages?.length ?? 0) > 0')
+    expect(agentMessages).toContain('hasForkAction: onFork !== undefined')
+    expect(agentMessages).toContain('hasRewindAction: onRewind !== undefined')
+    expect(agentMessages).toContain('hasCompactAction: onCompact !== undefined')
     expect(agentMessages).toContain('presentationGroups ? (')
     expect(agentMessages).toContain('<PresentationMessageHistory')
     expect(agentMessages).toContain(': allGroups.map((group, idx) => {')
