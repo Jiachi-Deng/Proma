@@ -113,6 +113,18 @@ async function runScenario(enabled: boolean): Promise<void> {
       if (!Array.isArray(result) || result.length !== 1) {
         throw new Error(`${label} scenario returned an invalid SDKMessage history`)
       }
+      const presentation = await client.evaluate(
+        `window.electronAPI.getAgentSessionPresentationItems(${JSON.stringify(sessionId)})`,
+      )
+      if (enabled) {
+        if (!Array.isArray(presentation)
+          || presentation.length !== 1
+          || (presentation[0] as { kind?: unknown }).kind !== 'message') {
+          throw new Error('enabled scenario returned invalid Presentation items')
+        }
+      } else if (presentation !== null) {
+        throw new Error('disabled scenario exposed Presentation items')
+      }
     } finally {
       client.close()
     }

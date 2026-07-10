@@ -40,6 +40,7 @@ import type {
   RecentMessagesResult,
   MessageSearchResult,
   AgentSessionMeta,
+  AgentPresentationItem,
   SDKMessage,
   AgentSendInput,
   AgentStreamEvent,
@@ -464,6 +465,9 @@ export interface ElectronAPI {
 
   /** 获取 Agent 会话 SDKMessage（Phase 4 新格式） */
   getAgentSessionSDKMessages: (id: string) => Promise<SDKMessage[]>
+
+  /** 获取验证后的 runtime-neutral Presentation items；null 表示禁用或回退 */
+  getAgentSessionPresentationItems: (id: string) => Promise<AgentPresentationItem[] | null>
 
   /** 更新 Agent 会话标题 */
   updateAgentSessionTitle: (id: string, title: string) => Promise<AgentSessionMeta>
@@ -1549,6 +1553,10 @@ const electronAPI: ElectronAPI = {
 
   getAgentSessionSDKMessages: (id: string) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, id)
+  },
+
+  getAgentSessionPresentationItems: (id: string) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_PRESENTATION_ITEMS, id)
   },
 
   updateAgentSessionTitle: (id: string, title: string) => {

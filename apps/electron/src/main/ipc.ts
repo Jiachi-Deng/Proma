@@ -120,6 +120,7 @@ import { registerUpdaterIpc } from './lib/updater/updater-ipc'
 import { registerSimulatorHostAppIpc } from './lib/simulator-core/host-apps'
 import { registerCodexRuntimeIpc } from './lib/agent-runtimes/codex/codex-runtime-ipc'
 import { registerAgentHostInteractionIpc } from './lib/agent-host-interaction-ipc'
+import { registerAgentPresentationIpc } from './lib/agent-presentation-ipc'
 import { isTrustedAgentHostInteractionSender } from './lib/agent-host-interaction-trust'
 import {
   listChannels,
@@ -188,7 +189,7 @@ import {
   searchAgentSessionMessages,
   searchAgentSessionReferences,
 } from './lib/agent-session-manager'
-import { agentHostInteractionService, runAgent, stopAgent, generateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, rewindAgentSession, getAgentSessionRuntimeSDKMessages } from './lib/agent-service'
+import { agentHostInteractionService, runAgent, stopAgent, generateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, rewindAgentSession, getAgentSessionRuntimeSDKMessages, getAgentSessionPresentationItems } from './lib/agent-service'
 import { permissionService } from './lib/agent-permission-service'
 import { askUserService } from './lib/agent-ask-user-service'
 import { exitPlanService } from './lib/agent-exit-plan-service'
@@ -845,6 +846,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   registerAgentHostInteractionIpc({
     ipcMain,
     service: agentHostInteractionService,
+    isTrustedSender: (event) => isTrustedAgentHostInteractionSender(
+      event,
+      options.getMainWindow,
+    ),
+  })
+  registerAgentPresentationIpc({
+    ipcMain,
+    getItems: getAgentSessionPresentationItems,
     isTrustedSender: (event) => isTrustedAgentHostInteractionSender(
       event,
       options.getMainWindow,
