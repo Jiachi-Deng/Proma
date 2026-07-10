@@ -13,6 +13,8 @@ import {
 } from './codex-mcp-coordinator'
 import type { CodexMcpServersConfig } from './codex-mcp-config'
 import type { CodexProfileStore } from './profile-store'
+import type { ThreadLoadedListParams } from './protocol/0.139.0/v2/ThreadLoadedListParams'
+import type { ThreadLoadedListResponse } from './protocol/0.139.0/v2/ThreadLoadedListResponse'
 import type { ThreadResumeParams } from './protocol/0.139.0/v2/ThreadResumeParams'
 import type { ThreadResumeResponse } from './protocol/0.139.0/v2/ThreadResumeResponse'
 
@@ -22,6 +24,9 @@ const MAX_STATUS_SERVERS = 64
 const MAX_TOOLS_PER_SERVER = 256
 const MAX_TOOL_NAME_LENGTH = 256
 const MAX_CWD_LENGTH = 4_096
+const MAX_LOADED_THREAD_PAGE_SIZE = 256
+const MAX_LOADED_THREAD_PAGES = 16
+const MAX_PAGINATION_CURSOR_LENGTH = 1_024
 
 const PROFILE_ID_PATTERN = /^profile-[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u
 const THREAD_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u
@@ -161,7 +166,7 @@ export class CodexRuntimeMcpService {
     const owner = this.createOwner()
     try {
       const coordinator = await this.acquireCoordinator(validProfileId, owner)
-      await this.resumeThread(owner, validThreadId, validResumeContext)
+      await this.ensureThreadLoaded(owner, validThreadId, validResumeContext)
       const status = await coordinator.listStatus(validThreadId)
       this.assertOwnerActive(owner)
       return freezeStatusSummary(status)
@@ -187,7 +192,7 @@ export class CodexRuntimeMcpService {
 
     try {
       const coordinator = await this.acquireCoordinator(validProfileId, flow)
-      await this.resumeThread(flow, validThreadId, validResumeContext)
+      await this.ensureThreadLoaded(flow, validThreadId, validResumeContext)
       const status = freezeStatusSummary(
         await coordinator.listStatus(validThreadId),
       )
@@ -343,6 +348,47 @@ export class CodexRuntimeMcpService {
     }
   }
 
+  private async ensureThreadLoaded(
+    owner: ResourceOwner,
+    threadId: string,
+    context: CodexRuntimeMcpThreadResumeContext,
+  ): Promise<void> {
+    if (await this.isThreadLoaded(owner, threadId)) return
+    await this.resumeThread(owner, threadId, context)
+  }
+
+  private async isThreadLoaded(
+    owner: ResourceOwner,
+    threadId: string,
+  ): Promise<boolean> {
+    const lease = owner.lease
+    if (!lease) throw serviceError('operation_failed')
+    let cursor: string | null = null
+    const seenCursors = new Set<string>()
+
+    for (let page = 0; page < MAX_LOADED_THREAD_PAGES; page += 1) {
+      const params: ThreadLoadedListParams = {
+        cursor,
+        limit: MAX_LOADED_THREAD_PAGE_SIZE,
+      }
+      const response = await lease.transport.request<ThreadLoadedListResponse>(
+        'thread/loaded/list',
+        params,
+      )
+      this.assertOwnerActive(owner)
+      const loaded = parseLoadedThreadPage(response)
+      if (loaded.threadIds.includes(threadId)) return true
+      if (loaded.nextCursor === null) return false
+      if (seenCursors.has(loaded.nextCursor)) {
+        throw serviceError('operation_failed')
+      }
+      seenCursors.add(loaded.nextCursor)
+      cursor = loaded.nextCursor
+    }
+
+    throw serviceError('operation_failed')
+  }
+
   private closeFlow(flow: PendingOAuthFlow): void {
     if (this.flows.get(flow.key) === flow) this.flows.delete(flow.key)
     this.closeOwner(flow)
@@ -368,6 +414,103 @@ export class CodexRuntimeMcpService {
   private assertActive(): void {
     if (this.disposed) throw serviceError('disposed')
   }
+}
+
+interface LoadedThreadPage {
+  readonly threadIds: readonly string[]
+  readonly nextCursor: string | null
+}
+
+function parseLoadedThreadPage(value: unknown): LoadedThreadPage {
+  const page = snapshotProviderPlainRecord(value)
+  if (page.keys.length !== 2
+    || !page.values.has('data')
+    || !page.values.has('nextCursor')) {
+    throw serviceError('operation_failed')
+  }
+  const threadIds = snapshotProviderArray(
+    page.values.get('data'),
+    MAX_LOADED_THREAD_PAGE_SIZE,
+  ).map((threadId) => {
+    if (!isThreadId(threadId)) throw serviceError('operation_failed')
+    return threadId
+  })
+  const nextCursor = page.values.get('nextCursor')
+  if (nextCursor !== null
+    && (typeof nextCursor !== 'string'
+      || nextCursor.length === 0
+      || nextCursor.length > MAX_PAGINATION_CURSOR_LENGTH
+      || CONTROL_CHARACTER_PATTERN.test(nextCursor))) {
+    throw serviceError('operation_failed')
+  }
+  return {
+    threadIds,
+    nextCursor,
+  }
+}
+
+function snapshotProviderPlainRecord(value: unknown): FrozenPlainRecordSnapshot {
+  if (typeof value !== 'object'
+    || value === null
+    || Array.isArray(value)
+    || nodeUtilTypes.isProxy(value)) {
+    throw serviceError('operation_failed')
+  }
+  let prototype: object | null
+  let descriptors: PropertyDescriptorMap
+  try {
+    prototype = Object.getPrototypeOf(value)
+    descriptors = Object.getOwnPropertyDescriptors(value)
+  } catch {
+    throw serviceError('operation_failed')
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw serviceError('operation_failed')
+  }
+
+  const keys: string[] = []
+  const values = new Map<string, unknown>()
+  for (const key of Reflect.ownKeys(descriptors)) {
+    if (typeof key !== 'string') throw serviceError('operation_failed')
+    const descriptor = descriptors[key]
+    if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+      throw serviceError('operation_failed')
+    }
+    keys.push(key)
+    values.set(key, descriptor.value)
+  }
+  return { keys, values }
+}
+
+function snapshotProviderArray(value: unknown, maxLength: number): unknown[] {
+  if (!Array.isArray(value)
+    || nodeUtilTypes.isProxy(value)
+    || value.length > maxLength) {
+    throw serviceError('operation_failed')
+  }
+  let descriptors: Record<PropertyKey, PropertyDescriptor>
+  try {
+    descriptors = Object.getOwnPropertyDescriptors(value) as unknown as Record<
+      PropertyKey,
+      PropertyDescriptor
+    >
+  } catch {
+    throw serviceError('operation_failed')
+  }
+  if (Reflect.ownKeys(descriptors).length !== value.length + 1
+    || !('length' in descriptors)) {
+    throw serviceError('operation_failed')
+  }
+
+  const items: unknown[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = descriptors[String(index)]
+    if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+      throw serviceError('operation_failed')
+    }
+    items.push(descriptor.value)
+  }
+  return items
 }
 
 function freezeStatusSummary(
@@ -488,13 +631,17 @@ function requireProfileId(value: unknown): string {
 }
 
 function requireThreadId(value: unknown): string {
-  if (typeof value !== 'string'
-    || value.length === 0
-    || value.length > 256
-    || !THREAD_ID_PATTERN.test(value)) {
+  if (!isThreadId(value)) {
     throw serviceError('invalid_argument')
   }
   return value
+}
+
+function isThreadId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= 256
+    && THREAD_ID_PATTERN.test(value)
 }
 
 function requireServerName(value: unknown): string {

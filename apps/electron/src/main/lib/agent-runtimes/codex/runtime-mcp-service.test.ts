@@ -28,7 +28,7 @@ afterEach(() => {
 })
 
 describe('CodexRuntimeMcpService status', () => {
-  test('uses a short lease and returns a detached, deeply frozen summary', async () => {
+  test('resumes an unloaded thread and returns a detached, deeply frozen summary', async () => {
     const fixture = createFixture()
     fixture.queueCoordinator({
       statuses: [
@@ -63,10 +63,19 @@ describe('CodexRuntimeMcpService status', () => {
       expect(Object.isFrozen(server.toolNames)).toBe(true)
     }
     expect(fixture.timeline).toEqual([
+      'loaded:<first>',
       'resume:thread-status',
       'list:thread-status',
     ])
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+      'thread/resume',
+    ])
     expect(fixture.leases[0]?.transport.requestParams[0]).toEqual({
+      cursor: null,
+      limit: 256,
+    })
+    expect(fixture.leases[0]?.transport.requestParams[1]).toEqual({
       threadId: 'thread-status',
       cwd: '/workspace/project',
       approvalPolicy: 'on-request',
@@ -74,10 +83,153 @@ describe('CodexRuntimeMcpService status', () => {
       sandbox: 'workspace-write',
       config: { mcp_servers: EMPTY_MCP_SERVERS },
     })
-    expect((fixture.leases[0]?.transport.requestParams[0] as {
+    expect((fixture.leases[0]?.transport.requestParams[1] as {
       config: { mcp_servers: CodexMcpServersConfig }
     }).config.mcp_servers).toBe(EMPTY_MCP_SERVERS)
     expect(fixture.coordinators[0]?.calls).toEqual(['list:thread-status'])
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+  })
+
+  test('skips resume when the target thread is already loaded', async () => {
+    const fixture = createFixture({
+      loadedThreadPages: [{ data: ['thread-loaded'], nextCursor: null }],
+    })
+
+    await fixture.service.listStatus(
+      'profile-primary',
+      'thread-loaded',
+      DEFAULT_RESUME_CONTEXT,
+    )
+
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+    ])
+    expect(fixture.leases[0]?.transport.requestParams).toEqual([{
+      cursor: null,
+      limit: 256,
+    }])
+    expect(fixture.timeline).toEqual([
+      'loaded:<first>',
+      'list:thread-loaded',
+    ])
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+  })
+
+  test('finds a loaded thread across pages without resuming', async () => {
+    const fixture = createFixture({
+      loadedThreadPages: [
+        { data: ['thread-other'], nextCursor: 'page-two' },
+        { data: ['thread-paged'], nextCursor: null },
+      ],
+    })
+
+    await fixture.service.listStatus(
+      'profile-primary',
+      'thread-paged',
+      DEFAULT_RESUME_CONTEXT,
+    )
+
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+      'thread/loaded/list',
+    ])
+    expect(fixture.leases[0]?.transport.requestParams).toEqual([
+      { cursor: null, limit: 256 },
+      { cursor: 'page-two', limit: 256 },
+    ])
+    expect(fixture.timeline).toEqual([
+      'loaded:<first>',
+      'loaded:page-two',
+      'list:thread-paged',
+    ])
+  })
+
+  test('fails closed when loaded-thread pagination repeats a cursor', async () => {
+    const fixture = createFixture({
+      loadedThreadPages: [
+        { data: [], nextCursor: 'repeated' },
+        { data: [], nextCursor: 'repeated' },
+      ],
+    })
+
+    const outcome = await captureOutcome(fixture.service.listStatus(
+      'profile-primary',
+      'thread-missing',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+
+    expectFixedFailure(outcome, 'operation_failed')
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+      'thread/loaded/list',
+    ])
+    expect(fixture.timeline).toEqual([
+      'loaded:<first>',
+      'loaded:repeated',
+    ])
+    expect(fixture.coordinators[0]?.calls).toEqual([])
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+  })
+
+  test('fails closed on malformed loaded-thread pages', async () => {
+    const malformedPages: unknown[] = [
+      null,
+      { data: [], nextCursor: null, providerSecret: 'must-not-appear' },
+      { data: 'not-an-array', nextCursor: null },
+      { data: ['thread/invalid'], nextCursor: null },
+      { data: [], nextCursor: '' },
+    ]
+
+    for (const [index, page] of malformedPages.entries()) {
+      const fixture = createFixture({ loadedThreadPages: [page] })
+      const outcome = await captureOutcome(fixture.service.listStatus(
+        `profile-malformed${index}`,
+        `thread-malformed${index}`,
+        DEFAULT_RESUME_CONTEXT,
+      ))
+
+      expectFixedFailure(outcome, 'operation_failed')
+      expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+        'thread/loaded/list',
+      ])
+      expect(fixture.coordinators[0]?.calls).toEqual([])
+      expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+      expect(fixture.leases[0]?.releaseCount).toBe(1)
+      expect(JSON.stringify(outcome)).not.toContain('must-not-appear')
+    }
+  })
+
+  test('fails closed after the loaded-thread page cap', async () => {
+    const fixture = createFixture({
+      loadedThreadPages: Array.from({ length: 16 }, (_, index) => ({
+        data: [`thread-other${index}`],
+        nextCursor: `cursor-${index + 1}`,
+      })),
+    })
+
+    const outcome = await captureOutcome(fixture.service.listStatus(
+      'profile-primary',
+      'thread-beyond-cap',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+
+    expectFixedFailure(outcome, 'operation_failed')
+    expect(fixture.leases[0]?.transport.requestMethods).toHaveLength(16)
+    expect(fixture.leases[0]?.transport.requestMethods.every(
+      method => method === 'thread/loaded/list',
+    )).toBe(true)
+    expect(fixture.leases[0]?.transport.requestParams[0]).toEqual({
+      cursor: null,
+      limit: 256,
+    })
+    expect(fixture.leases[0]?.transport.requestParams[15]).toEqual({
+      cursor: 'cursor-15',
+      limit: 256,
+    })
+    expect(fixture.coordinators[0]?.calls).toEqual([])
     expect(fixture.coordinators[0]?.disposeCount).toBe(1)
     expect(fixture.leases[0]?.releaseCount).toBe(1)
   })
@@ -122,6 +274,21 @@ describe('CodexRuntimeMcpService status', () => {
     expectFixedFailure(factoryOutcome, 'operation_failed')
     expect(factoryFailure.leases[0]?.releaseCount).toBe(1)
 
+    const loadedListFailure = createFixture({
+      loadedListError: new Error('loaded-list-provider-secret'),
+    })
+    const loadedListOutcome = await captureOutcome(
+      loadedListFailure.service.listStatus(
+        'profile-primary',
+        'thread-loaded-list-failure',
+        DEFAULT_RESUME_CONTEXT,
+      ),
+    )
+    expectFixedFailure(loadedListOutcome, 'operation_failed')
+    expect(loadedListFailure.coordinators[0]?.calls).toEqual([])
+    expect(loadedListFailure.coordinators[0]?.disposeCount).toBe(1)
+    expect(loadedListFailure.leases[0]?.releaseCount).toBe(1)
+
     const listFailure = createFixture()
     listFailure.queueCoordinator({
       listError: new Error('list-provider-secret'),
@@ -141,6 +308,7 @@ describe('CodexRuntimeMcpService status', () => {
       profileOutcome,
       leaseOutcome,
       factoryOutcome,
+      loadedListOutcome,
       listOutcome,
     })).not.toContain('provider-secret')
   })
@@ -155,7 +323,7 @@ describe('CodexRuntimeMcpService status', () => {
       context,
     )
 
-    const params = fixture.leases[0]?.transport.requestParams[0] as {
+    const params = fixture.leases[0]?.transport.requestParams[1] as {
       config: { mcp_servers: CodexMcpServersConfig }
     }
     expect(params.config.mcp_servers).toBe(context.mcpServers)
@@ -215,12 +383,16 @@ describe('CodexRuntimeMcpService status', () => {
       DEFAULT_RESUME_CONTEXT,
     )
     await statusFixture.waitForResumeStart()
-    expect(statusFixture.timeline).toEqual(['resume:thread-status-gated'])
+    expect(statusFixture.timeline).toEqual([
+      'loaded:<first>',
+      'resume:thread-status-gated',
+    ])
     expect(statusFixture.coordinators[0]?.calls).toEqual([])
 
     statusResume.resolve('thread-status-gated')
     await listing
     expect(statusFixture.timeline).toEqual([
+      'loaded:<first>',
       'resume:thread-status-gated',
       'list:thread-status-gated',
     ])
@@ -234,12 +406,16 @@ describe('CodexRuntimeMcpService status', () => {
       'github',
     )
     await oauthFixture.waitForResumeStart()
-    expect(oauthFixture.timeline).toEqual(['resume:thread-oauth-gated'])
+    expect(oauthFixture.timeline).toEqual([
+      'loaded:<first>',
+      'resume:thread-oauth-gated',
+    ])
     expect(oauthFixture.coordinators[0]?.calls).toEqual([])
 
     oauthResume.resolve('thread-oauth-gated')
     await starting
     expect(oauthFixture.timeline).toEqual([
+      'loaded:<first>',
       'resume:thread-oauth-gated',
       'list:thread-oauth-gated',
       'start:github',
@@ -332,6 +508,7 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
       'start:github',
     ])
     expect(fixture.timeline).toEqual([
+      'loaded:<first>',
       'resume:thread-primary',
       'list:thread-primary',
       'start:github',
@@ -348,6 +525,31 @@ describe('CodexRuntimeMcpService OAuth lifecycle', () => {
       'start:github',
       'wait:github',
     ])
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+  })
+
+  test('skips resume before OAuth when the target thread is already loaded', async () => {
+    const fixture = createFixture({
+      loadedThreadPages: [{ data: ['thread-oauth-loaded'], nextCursor: null }],
+    })
+
+    await fixture.service.startOAuth(
+      'profile-primary',
+      'thread-oauth-loaded',
+      DEFAULT_RESUME_CONTEXT,
+      'github',
+    )
+
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+    ])
+    expect(fixture.timeline).toEqual([
+      'loaded:<first>',
+      'list:thread-oauth-loaded',
+      'start:github',
+    ])
+    fixture.service.cancelOAuth('profile-primary', 'github')
     expect(fixture.coordinators[0]?.disposeCount).toBe(1)
     expect(fixture.leases[0]?.releaseCount).toBe(1)
   })
@@ -711,6 +913,37 @@ describe('CodexRuntimeMcpService disposal', () => {
     expect(fixture.coordinators).toHaveLength(0)
   })
 
+  test('wins a dispose race during loaded-thread discovery before resume or status', async () => {
+    const loadedList = deferred<unknown>()
+    const fixture = createFixture({ loadedListPromise: loadedList.promise })
+    const listing = captureOutcome(fixture.service.listStatus(
+      'profile-primary',
+      'thread-loaded-dispose',
+      DEFAULT_RESUME_CONTEXT,
+    ))
+    await fixture.waitForLoadedListStart()
+    expect(fixture.timeline).toEqual(['loaded:<first>'])
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+    ])
+    expect(fixture.coordinators[0]?.calls).toEqual([])
+
+    fixture.service.dispose()
+    fixture.service.dispose()
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+
+    loadedList.resolve({ data: ['thread-loaded-dispose'], nextCursor: null })
+    expectFixedFailure(await listing, 'disposed')
+    expect(fixture.timeline).toEqual(['loaded:<first>'])
+    expect(fixture.leases[0]?.transport.requestMethods).toEqual([
+      'thread/loaded/list',
+    ])
+    expect(fixture.coordinators[0]?.calls).toEqual([])
+    expect(fixture.leases[0]?.releaseCount).toBe(1)
+    expect(fixture.coordinators[0]?.disposeCount).toBe(1)
+  })
+
   test('wins a dispose race during resume and releases each resource exactly once', async () => {
     const resume = deferred<string>()
     const fixture = createFixture({ resumePromise: resume.promise })
@@ -720,6 +953,10 @@ describe('CodexRuntimeMcpService disposal', () => {
       DEFAULT_RESUME_CONTEXT,
     ))
     await fixture.waitForResumeStart()
+    expect(fixture.timeline).toEqual([
+      'loaded:<first>',
+      'resume:thread-resume-dispose',
+    ])
     expect(fixture.coordinators[0]?.calls).toEqual([])
     expect(fixture.leases[0]?.releaseCount).toBe(0)
 
@@ -823,20 +1060,38 @@ class FakeCoordinator {
 class FakeTransport {
   readonly requestMethods: string[] = []
   readonly requestParams: unknown[] = []
+  private loadedPageIndex = 0
 
   constructor(
     private readonly options: FixtureOptions,
     private readonly timeline: string[],
+    private readonly loadedListStarted: ReturnType<typeof deferred<void>>,
     private readonly resumeStarted: ReturnType<typeof deferred<void>>,
   ) {}
 
   async request<TResult>(method: string, params?: unknown): Promise<TResult> {
     this.requestMethods.push(method)
     this.requestParams.push(params)
+
+    if (method === 'thread/loaded/list') {
+      const pageIndex = this.loadedPageIndex
+      this.loadedPageIndex += 1
+      this.timeline.push(`loaded:${readLoadedCursor(params)}`)
+      this.loadedListStarted.resolve(undefined)
+      if (this.options.loadedListError) throw this.options.loadedListError
+      if (this.options.loadedListPromise) {
+        if (pageIndex !== 0) throw new Error('unexpected loaded-list page')
+        return await this.options.loadedListPromise as TResult
+      }
+      const pages = this.options.loadedThreadPages ?? [{ data: [], nextCursor: null }]
+      if (pageIndex >= pages.length) throw new Error('unexpected loaded-list page')
+      return pages[pageIndex] as TResult
+    }
+
+    if (method !== 'thread/resume') throw new Error('unexpected transport method')
     const threadId = readThreadId(params)
     this.timeline.push(`resume:${threadId}`)
     this.resumeStarted.resolve(undefined)
-    if (method !== 'thread/resume') throw new Error('unexpected transport method')
     if (this.options.resumeError) throw this.options.resumeError
     const responseThreadId = this.options.resumePromise
       ? await this.options.resumePromise
@@ -854,10 +1109,11 @@ class FakeLease {
     readonly profileId: string,
     options: FixtureOptions,
     timeline: string[],
+    loadedListStarted: ReturnType<typeof deferred<void>>,
     resumeStarted: ReturnType<typeof deferred<void>>,
   ) {
     this.codexHome = `/private/codex/${profileId}`
-    this.transport = new FakeTransport(options, timeline, resumeStarted)
+    this.transport = new FakeTransport(options, timeline, loadedListStarted, resumeStarted)
   }
 
   acquireTurn(): Promise<never> {
@@ -878,6 +1134,9 @@ interface FixtureOptions {
   leaseError?: unknown
   factoryError?: unknown
   delayLease?: boolean
+  loadedListError?: unknown
+  loadedListPromise?: Promise<unknown>
+  loadedThreadPages?: readonly unknown[]
   resumeError?: unknown
   resumeThreadId?: string
   resumePromise?: Promise<string>
@@ -889,6 +1148,7 @@ function createFixture(options: FixtureOptions = {}) {
   const coordinatorQueue: FakeCoordinatorOptions[] = []
   const timeline: string[] = []
   const leaseGate = deferred<void>()
+  const loadedListStarted = deferred<void>()
   const resumeStarted = deferred<void>()
   const profileStore = {
     fixtureSecret: 'profile-store-fixture-secret',
@@ -904,7 +1164,13 @@ function createFixture(options: FixtureOptions = {}) {
     fixtureSecret: 'supervisor-fixture-secret',
     async getProfileLease(profile: { id: string; codexHome: string }) {
       if (options.leaseError) throw options.leaseError
-      const lease = new FakeLease(profile.id, options, timeline, resumeStarted)
+      const lease = new FakeLease(
+        profile.id,
+        options,
+        timeline,
+        loadedListStarted,
+        resumeStarted,
+      )
       leases.push(lease)
       if (options.delayLease) await leaseGate.promise
       return lease as unknown as CodexAppServerProfileLease
@@ -936,6 +1202,9 @@ function createFixture(options: FixtureOptions = {}) {
     },
     releaseLeaseGate() {
       leaseGate.resolve()
+    },
+    waitForLoadedListStart() {
+      return loadedListStarted.promise
     },
     waitForResumeStart() {
       return resumeStarted.promise
@@ -980,6 +1249,15 @@ function readThreadId(params: unknown): string {
   }
   const threadId = (params as { threadId?: unknown }).threadId
   return typeof threadId === 'string' ? threadId : '<invalid>'
+}
+
+function readLoadedCursor(params: unknown): string {
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+    return '<invalid>'
+  }
+  const cursor = (params as { cursor?: unknown }).cursor
+  if (cursor === null) return '<first>'
+  return typeof cursor === 'string' ? cursor : '<invalid>'
 }
 
 async function captureOutcome<T>(promise: Promise<T>): Promise<
