@@ -111,6 +111,22 @@ describe('RuntimeRouter', () => {
     })).rejects.toMatchObject({ code: 'queue_unsupported' })
   })
 
+  test('keeps queue compatibility results inside a routed controller operation', async () => {
+    const controller = new StubRuntimeController('claude-sdk', { queue: true })
+    const harness = createRouterHarness([controller])
+
+    const result = await harness.router.queueWithController({
+      sessionId: input.sessionId,
+      userMessage: 'queued',
+    }, async (selected) => {
+      expect(selected).toBe(controller)
+      return 'queue-uuid'
+    })
+
+    expect(result).toBe('queue-uuid')
+    expect(harness.bindCalls).toHaveLength(0)
+  })
+
   test('rejects a run that changes immutable binding identity', async () => {
     const controller = new StubRuntimeController('claude-sdk')
     controller.resultBinding = binding('claude-sdk', { profileId: 'other-profile' })

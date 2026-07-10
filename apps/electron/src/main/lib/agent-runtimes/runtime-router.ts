@@ -68,6 +68,11 @@ export type RuntimeControllerExecutor = (
   binding: AgentRuntimeBinding,
 ) => Promise<AgentRunResult>
 
+export type RuntimeControllerOperation<TResult> = (
+  controller: AgentRuntimeController,
+  binding: AgentRuntimeBinding,
+) => Promise<TResult> | TResult
+
 /**
  * Provider-neutral runtime selector. Binding persistence remains in the
  * injected resolver/binder, while this instance keeps an immutable snapshot
@@ -156,6 +161,13 @@ export class RuntimeRouter {
   }
 
   async queue(input: AgentQueueMessageInput): Promise<void> {
+    await this.queueWithController(input, (controller) => controller.queue!(input))
+  }
+
+  async queueWithController<TResult>(
+    input: AgentQueueMessageInput,
+    execute: RuntimeControllerOperation<TResult>,
+  ): Promise<TResult> {
     const { binding, controller } = this.executableRoute(input.sessionId)
     if (!controller.queue || !controller.capabilities(binding).queue) {
       throw new RuntimeRouterError(
@@ -165,7 +177,15 @@ export class RuntimeRouter {
         input.sessionId,
       )
     }
-    await controller.queue(input)
+    return execute(controller, binding)
+  }
+
+  async withController<TResult>(
+    sessionId: string,
+    execute: RuntimeControllerOperation<TResult>,
+  ): Promise<TResult> {
+    const { binding, controller } = this.executableRoute(sessionId)
+    return execute(controller, binding)
   }
 
   isActive(sessionId: string): boolean {
