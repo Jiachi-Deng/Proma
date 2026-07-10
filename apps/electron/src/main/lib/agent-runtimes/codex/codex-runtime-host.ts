@@ -18,6 +18,10 @@ import {
   type CodexRuntimeRunConfig,
 } from './codex-runtime-controller'
 import {
+  CodexRuntimeRecoveryService,
+  type CodexRuntimeRecoveryResult,
+} from './codex-runtime-recovery'
+import {
   createCodexRuntimeHostConfig,
   type CodexRuntimeHostConfig,
 } from './runtime-config'
@@ -46,6 +50,7 @@ export interface CodexRuntimeHost {
   eventStore: RuntimeEventStore
   controller: CodexRuntimeController
   setup: CodexRuntimeSetupService
+  recoverSession(sessionId: string): Promise<CodexRuntimeRecoveryResult>
   dispose(): Promise<void>
 }
 
@@ -63,6 +68,7 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     : null
   const profileStore = new CodexProfileStore({ rootDir: config.paths.profileRoot })
   const eventStore = new RuntimeEventStore({ rootDir: config.paths.eventRoot })
+  const recovery = new CodexRuntimeRecoveryService(eventStore)
   const supervisor = createManagedCodexAppServer({
     runtimeRoot: config.paths.rootDir,
     logRoot: config.paths.logRoot,
@@ -100,6 +106,9 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     eventStore,
     controller,
     setup,
+    recoverSession(sessionId) {
+      return recovery.recoverSession(sessionId)
+    },
     dispose() {
       if (disposePromise) return disposePromise
       disposePromise = (async () => {
