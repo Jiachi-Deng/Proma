@@ -88,6 +88,7 @@ describe('Proma 到 Codex MCP 配置适配器', () => {
         args: ['--mode', 'safe'],
         env: { API_TOKEN: 'stdio-secret', PATH: safeExecutablePath },
         required: false,
+        default_tools_approval_mode: 'prompt',
         startup_timeout_sec: 45,
       },
       remote_http: {
@@ -97,17 +98,20 @@ describe('Proma 到 Codex MCP 配置适配器', () => {
           'X-Workspace': 'proma',
         },
         required: false,
+        default_tools_approval_mode: 'prompt',
       },
     })
     expect(Object.keys(output)).toEqual(['local_tools', 'remote_http'])
     expect(Object.keys(output.local_tools!).sort()).toEqual([
       'args',
       'command',
+      'default_tools_approval_mode',
       'env',
       'required',
       'startup_timeout_sec',
     ])
     expect(Object.keys(output.remote_http!).sort()).toEqual([
+      'default_tools_approval_mode',
       'http_headers',
       'required',
       'url',
@@ -131,11 +135,13 @@ describe('Proma 到 Codex MCP 配置适配器', () => {
       default_stdio: {
         command: 'npx',
         required: false,
+        default_tools_approval_mode: 'prompt',
         startup_timeout_sec: CODEX_MCP_CONFIG_LIMITS.defaultStdioTimeoutSeconds,
       },
       no_headers: {
         url: 'https://mcp.example.test/v1',
         required: false,
+        default_tools_approval_mode: 'prompt',
       },
     })
   })
@@ -637,12 +643,14 @@ describe('Proma 到 Codex MCP 配置适配器', () => {
         args: ['--token', 'arg-secret'],
         env: { API_TOKEN: 'env-secret' },
         required: false,
+        default_tools_approval_mode: 'prompt',
         startup_timeout_sec: CODEX_MCP_CONFIG_LIMITS.defaultStdioTimeoutSeconds,
       },
       remote: {
         url: 'https://mcp.example.test/v1',
         http_headers: { Authorization: 'Bearer header-secret' },
         required: false,
+        default_tools_approval_mode: 'prompt',
       },
     })
   })

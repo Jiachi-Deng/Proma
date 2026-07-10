@@ -58,6 +58,7 @@ export interface CodexStdioMcpServerConfig {
   args?: string[]
   env?: Record<string, string>
   required: false
+  default_tools_approval_mode: 'prompt'
   startup_timeout_sec: number
 }
 
@@ -66,6 +67,7 @@ export interface CodexHttpMcpServerConfig {
   url: string
   http_headers?: Record<string, string>
   required: false
+  default_tools_approval_mode: 'prompt'
 }
 
 export type CodexMcpServerConfig =
@@ -494,6 +496,7 @@ function createStdioOutput(
   if (args) output.args = args
   if (env) output.env = env
   output.required = false
+  output.default_tools_approval_mode = 'prompt'
   output.startup_timeout_sec = timeout ?? CODEX_MCP_CONFIG_LIMITS.defaultStdioTimeoutSeconds
   return Object.freeze(output)
 }
@@ -506,6 +509,7 @@ function createHttpOutput(
   output.url = url
   if (headers) output.http_headers = headers
   output.required = false
+  output.default_tools_approval_mode = 'prompt'
   return Object.freeze(output)
 }
 
