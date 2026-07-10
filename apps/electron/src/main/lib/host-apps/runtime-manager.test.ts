@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -88,6 +88,69 @@ describe('HostAppRuntimeManager lifecycle', () => {
 
     const stop = await manager.stop('open-design')
     expect(stop.ok).toBe(true)
+  })
+
+  test('Given Host Agent access When OpenDesign starts and stops Then grant env follows only that process lifecycle', async () => {
+    const root = makeTempRoot()
+    const fakeBinDir = path.join(root, 'fake-runtime', 'bin')
+    const markerPath = path.join(root, 'host-agent-env.txt')
+    const tokenPath = path.join(root, 'private-grants', 'token')
+    const hostStateDir = path.join(root, '.state')
+    mkdirSync(path.join(root, 'vendor', 'open-design'), { recursive: true })
+    mkdirSync(fakeBinDir, { recursive: true })
+    writeFileSync(path.join(root, 'vendor', 'open-design', 'package.json'), '{"name":"open-design"}', 'utf-8')
+    writeExecutable(path.join(fakeBinDir, 'node'), '#!/bin/sh\necho v24.11.1\n')
+    writeExecutable(
+      path.join(fakeBinDir, 'corepack'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n%s\\n' "$PROMA_HOST_AGENT_BASE_URL" "$PROMA_HOST_AGENT_TOKEN_FILE" > ${shellQuote(markerPath)}`,
+        "trap 'exit 0' TERM INT",
+        'while true; do /bin/sleep 1; done',
+      ].join('\n'),
+    )
+
+    const issued: Array<{ lifecycleId: string; workspaceRoots: readonly string[] }> = []
+    const revoked: string[] = []
+    const manager = new HostAppRuntimeManager({
+      simulatorRoot: root,
+      hostStateDir,
+      allowedWorkspaceRoots: ['vendor'],
+      manifests: [createOpenDesignRuntimeManifest()],
+      runtimePathPrefixes: { 'open-design': [fakeBinDir] },
+      hostAgentAccess: {
+        issueForLaunch: async (input) => {
+          issued.push(structuredClone(input))
+          return {
+            grantId: 'private-grant-id',
+            env: {
+              PROMA_HOST_AGENT_BASE_URL: 'http://127.0.0.1:43123',
+              PROMA_HOST_AGENT_TOKEN_FILE: tokenPath,
+            },
+          }
+        },
+        revokeLifecycle: async (lifecycleId) => { revoked.push(lifecycleId) },
+      },
+    })
+
+    const start = await manager.start('open-design')
+    expect(start.ok).toBe(true)
+    await waitForFile(markerPath)
+    expect(readFileSync(markerPath, 'utf-8').trim().split('\n')).toEqual([
+      'http://127.0.0.1:43123',
+      tokenPath,
+    ])
+    expect(issued).toHaveLength(1)
+    expect(issued[0]?.lifecycleId).toMatch(/^open-design-[a-f0-9-]{36}$/)
+    const projectsRoot = realpathSync(path.join(hostStateDir, 'open-design', 'data', 'projects'))
+    expect(issued[0]?.workspaceRoots).toEqual([projectsRoot])
+    expect(lstatSync(projectsRoot).mode & 0o7777).toBe(0o700)
+    expect(JSON.stringify(manager.get('open-design'))).not.toContain(tokenPath)
+    expect(JSON.stringify(manager.get('open-design'))).not.toContain('43123')
+
+    const stop = await manager.stop('open-design')
+    expect(stop.ok).toBe(true)
+    expect(revoked).toEqual([issued[0]!.lifecycleId])
   })
 
   test('Given OpenDesign sidecar health fails while parent process is alive When monitor runs Then state becomes error', async () => {

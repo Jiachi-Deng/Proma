@@ -10,8 +10,12 @@ import {
   resolveHostAppRuntimeDependencyOptions,
 } from './host-apps-config'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
+import { openDesignHostAgentAccess } from '../agent-service'
 
-const hostAppRuntimeManager = new HostAppRuntimeManager(createSimulatorHostAppRuntimeOptions())
+const hostAppRuntimeManager = new HostAppRuntimeManager({
+  ...createSimulatorHostAppRuntimeOptions(),
+  hostAgentAccess: openDesignHostAgentAccess,
+})
 let catalogRefreshStarted = false
 
 export function registerSimulatorHostAppIpc(): void {

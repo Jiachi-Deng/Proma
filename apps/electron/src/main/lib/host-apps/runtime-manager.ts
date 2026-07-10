@@ -1,5 +1,7 @@
 import path from 'node:path'
 import os from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { chmod, lstat, mkdir, realpath } from 'node:fs/promises'
 import type {
   HostAppActionResult,
   HostAppErrorInfo,
@@ -38,6 +40,7 @@ import { resolveResourcePackDependencies } from './resource-packs'
 interface ManagedHostApp {
   state: HostAppState
   process?: HostAppProcessHandle
+  hostAgentLifecycleId?: string
 }
 
 type HostAppHealthMonitorTimer = ReturnType<typeof setInterval>
@@ -51,6 +54,21 @@ export interface HostAppRuntimeManagerOptions extends HostAppRegistryOptions {
   resourcePackResourcesDirs?: string[]
   adapterProfileOverrides?: Partial<Record<HostAppId, string>>
   healthMonitorIntervalMs?: number
+  hostAgentAccess?: HostAppAgentAccess | null
+}
+
+export interface HostAppAgentAccess {
+  issueForLaunch(input: {
+    readonly lifecycleId: string
+    readonly workspaceRoots: readonly string[]
+  }): Promise<{
+    readonly grantId: string
+    readonly env: Readonly<{
+      PROMA_HOST_AGENT_BASE_URL: string
+      PROMA_HOST_AGENT_TOKEN_FILE: string
+    }>
+  }>
+  revokeLifecycle(lifecycleId: string): Promise<void>
 }
 
 export interface HostAppInstallOptions {
@@ -71,6 +89,7 @@ export class HostAppRuntimeManager {
   private readonly resourcePackResourcesDirs: string[]
   private readonly adapterProfileOverrides: Partial<Record<HostAppId, string>>
   private readonly healthMonitorIntervalMs: number
+  private readonly hostAgentAccess: HostAppAgentAccess | null
   private readonly healthMonitorTimers = new Map<HostAppId, HostAppHealthMonitorTimer>()
   private readonly adapterReadinessChecks = new Set<HostAppId>()
   private readonly registryOptions: HostAppRegistryOptions
@@ -90,6 +109,7 @@ export class HostAppRuntimeManager {
     )
     this.adapterProfileOverrides = options.adapterProfileOverrides ?? {}
     this.healthMonitorIntervalMs = options.healthMonitorIntervalMs ?? 5000
+    this.hostAgentAccess = options.hostAgentAccess ?? null
     this.registryOptions = {
       simulatorRoot: this.simulatorRoot,
       manifests: options.manifests,
@@ -215,11 +235,22 @@ export class HostAppRuntimeManager {
       },
     })
 
+    let hostAgentLaunch: {
+      readonly lifecycleId: string
+      readonly env: NodeJS.ProcessEnv
+    } | undefined
     try {
       const adapter = getHostAppAdapter(manifest.adapter.type)
       const adapterContext = this.createAdapterContext(manifest, projectDir)
+      hostAgentLaunch = await this.prepareHostAgentLaunch(manifest)
       const processHandle = await startHostAppProcess(
-        this.createLaunchSpec(manifest, projectDir, adapter, adapterContext),
+        this.createLaunchSpec(
+          manifest,
+          projectDir,
+          adapter,
+          adapterContext,
+          hostAgentLaunch?.env,
+        ),
       )
 
       const spawnedState = this.updateState(id, {
@@ -234,16 +265,22 @@ export class HostAppRuntimeManager {
         },
       })
 
-      this.apps.set(id, { state: spawnedState, process: processHandle })
+      this.apps.set(id, {
+        state: spawnedState,
+        process: processHandle,
+        ...(hostAgentLaunch
+          ? { hostAgentLifecycleId: hostAgentLaunch.lifecycleId }
+          : {}),
+      })
       processHandle.child.once('exit', (code) => {
         this.clearHealthMonitor(id)
         this.adapterReadinessChecks.delete(id)
         const existing = this.apps.get(id)
         if (!existing) return
+        const hostAgentLifecycleId = existing.hostAgentLifecycleId
         const expectedStop = existing.state.status === 'stopping' || existing.state.status === 'stopped'
         const existingError = existing.state.status === 'error' ? existing.state.lastError : undefined
         this.apps.set(id, {
-          ...existing,
           state: {
             ...existing.state,
             status: expectedStop ? 'stopped' : 'error',
@@ -262,11 +299,17 @@ export class HostAppRuntimeManager {
                   },
           },
         })
+        if (hostAgentLifecycleId) {
+          void this.revokeHostAgentLifecycle(hostAgentLifecycleId)
+        }
       })
 
       if (!adapter) await this.applyHealthCheck(id)
       return { ok: true, app: this.get(id) ?? spawnedState }
     } catch (error) {
+      if (hostAgentLaunch) {
+        await this.revokeHostAgentLifecycle(hostAgentLaunch.lifecycleId)
+      }
       const errorInfo = toHostAppError('HOST_APP_START_FAILED', `模块启动失败: ${id}`, error)
       const failedState = this.updateState(id, {
         ...startingState,
@@ -475,6 +518,10 @@ export class HostAppRuntimeManager {
           updatedAt: new Date().toISOString(),
         },
       })
+      if (managed?.hostAgentLifecycleId) {
+        this.apps.set(id, { state: stoppedState })
+        await this.revokeHostAgentLifecycle(managed.hostAgentLifecycleId)
+      }
       return { ok: true, app: stoppedState }
     }
 
@@ -487,6 +534,10 @@ export class HostAppRuntimeManager {
       },
     })
 
+    if (managed.hostAgentLifecycleId) {
+      this.apps.set(id, { state: stoppingState, process: managed.process })
+      await this.revokeHostAgentLifecycle(managed.hostAgentLifecycleId)
+    }
     const result = await managed.process.stop()
     const stoppedState = this.updateState(id, {
       ...stoppingState,
@@ -783,6 +834,7 @@ export class HostAppRuntimeManager {
     projectDir: string | undefined,
     adapter: HostAppAdapter | null,
     adapterContext: HostAppAdapterContext,
+    hostAgentEnv?: NodeJS.ProcessEnv,
   ): HostAppProcessSpec {
     const spec = adapter
       ? adapter.buildLaunchSpec(adapterContext)
@@ -790,12 +842,62 @@ export class HostAppRuntimeManager {
 
     return {
       ...spec,
+      env: hostAgentEnv ? { ...spec.env, ...hostAgentEnv } : spec.env,
       onStdoutLine: (line) => {
         this.handleReadinessLine(manifest.id, adapter, adapterContext, 'stdout', line)
       },
       onStderrLine: (line) => {
         this.handleReadinessLine(manifest.id, adapter, adapterContext, 'stderr', line)
       },
+    }
+  }
+
+  private async prepareHostAgentLaunch(
+    manifest: HostAppManifest,
+  ): Promise<{ readonly lifecycleId: string; readonly env: NodeJS.ProcessEnv } | undefined> {
+    const access = this.hostAgentAccess
+    if (!access || manifest.id !== 'open-design') return undefined
+
+    const workspaceRoot = await this.ensureOpenDesignHostAgentWorkspaceRoot()
+    const lifecycleId = `open-design-${randomUUID()}`
+    const grant = await access.issueForLaunch({
+      lifecycleId,
+      workspaceRoots: [workspaceRoot],
+    })
+    return Object.freeze({
+      lifecycleId,
+      env: Object.freeze({ ...grant.env }),
+    })
+  }
+
+  private async ensureOpenDesignHostAgentWorkspaceRoot(): Promise<string> {
+    const hostStateDir = path.resolve(this.hostStateDir)
+    const projectsRoot = path.join(hostStateDir, 'open-design', 'data', 'projects')
+    await mkdir(projectsRoot, { recursive: true, mode: 0o700 })
+    await chmod(projectsRoot, 0o700)
+    const metadata = await lstat(projectsRoot)
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new Error('OpenDesign Host Agent workspace root is unsafe')
+    }
+    const canonicalHostStateDir = await realpath(hostStateDir)
+    const canonicalProjectsRoot = await realpath(projectsRoot)
+    const relativePath = path.relative(canonicalHostStateDir, canonicalProjectsRoot)
+    if (
+      !relativePath
+      || relativePath === '..'
+      || relativePath.startsWith(`..${path.sep}`)
+      || path.isAbsolute(relativePath)
+    ) {
+      throw new Error('OpenDesign Host Agent workspace escaped Host state')
+    }
+    return canonicalProjectsRoot
+  }
+
+  private async revokeHostAgentLifecycle(lifecycleId: string): Promise<void> {
+    try {
+      await this.hostAgentAccess?.revokeLifecycle(lifecycleId)
+    } catch {
+      // The module process is still stopped below; never surface grant internals.
     }
   }
 
