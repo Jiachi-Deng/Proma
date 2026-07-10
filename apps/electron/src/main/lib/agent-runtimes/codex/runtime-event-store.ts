@@ -1,13 +1,21 @@
 import type { AgentRuntimeEvent } from '@proma/shared'
 import { constants, type Stats } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, stat } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 export const DEFAULT_RUNTIME_EVENT_MAX_LINE_BYTES = 8 * 1024 * 1024
+const MAX_PRESENTATION_SOURCE_SNAPSHOT_BYTES = 512 * 1024 * 1024
+const MAX_PRESENTATION_SOURCE_RECORDS = 100_000
 
 export interface RuntimeEventStoreOptions {
   rootDir: string
   maxLineBytes?: number
+}
+
+export interface RuntimeEventSourceSnapshot {
+  readonly events: readonly AgentRuntimeEvent[]
+  readonly sourceRecordBytes: readonly Buffer[]
 }
 
 export type RuntimeEventStoreErrorCode =
@@ -18,6 +26,7 @@ export type RuntimeEventStoreErrorCode =
   | 'line_too_large'
   | 'out_of_order_sequence'
   | 'serialization_error'
+  | 'snapshot_too_large'
 
 export class RuntimeEventStoreError extends Error {
   constructor(
@@ -92,6 +101,16 @@ function sameFingerprint(
     && left.ctimeMs === right.ctimeMs
 }
 
+function fingerprintFromStats(metadata: Stats): FileFingerprint {
+  return {
+    dev: metadata.dev,
+    ino: metadata.ino,
+    size: metadata.size,
+    mtimeMs: metadata.mtimeMs,
+    ctimeMs: metadata.ctimeMs,
+  }
+}
+
 function invalidEventReason(value: unknown): string | undefined {
   if (!isRecord(value)) return 'event must be an object'
   if (value.schemaVersion !== 1) return 'schemaVersion must be 1'
@@ -126,6 +145,12 @@ function enqueueRunOperation<T>(key: string, operation: () => Promise<T>): Promi
     if (runTails.get(key) === tail) runTails.delete(key)
   })
   return result
+}
+
+function detachedRecordBytes(record: Buffer): Buffer {
+  const detached = Buffer.allocUnsafeSlow(record.byteLength)
+  record.copy(detached)
+  return detached
 }
 
 async function appendAndSync(filePath: string, data: Buffer): Promise<void> {
@@ -242,6 +267,16 @@ export class RuntimeEventStore {
       this.states.set(filePath, loaded.state)
       return loaded.events
     })
+  }
+
+  async readPresentationSourceSnapshot(
+    sessionId: string,
+    runId: string,
+  ): Promise<RuntimeEventSourceSnapshot> {
+    const filePath = this.getRunFilePath(sessionId, runId)
+    return enqueueRunOperation(filePath, () => (
+      this.loadPresentationSourceSnapshot(filePath, sessionId, runId)
+    ))
   }
 
   async listRunIds(sessionId: string): Promise<string[]> {
@@ -566,6 +601,115 @@ export class RuntimeEventStore {
     }
   }
 
+  private async loadPresentationSourceSnapshot(
+    filePath: string,
+    sessionId: string,
+    runId: string,
+  ): Promise<RuntimeEventSourceSnapshot> {
+    const rootMetadata = await this.realDirectoryMetadata(this.rootDir, 'root')
+    if (!rootMetadata) return { events: [], sourceRecordBytes: [] }
+
+    const sessionPath = dirname(filePath)
+    const sessionMetadata = await this.realDirectoryMetadata(sessionPath, 'session path')
+    if (!sessionMetadata) return { events: [], sourceRecordBytes: [] }
+
+    let contents: Buffer
+    let handle: FileHandle | undefined
+    try {
+      handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        return { events: [], sourceRecordBytes: [] }
+      }
+      if (isNodeError(error) && error.code === 'ELOOP') {
+        throw new RuntimeEventStoreError(
+          'corrupt_log',
+          'Runtime event log must not be a symbolic link',
+        )
+      }
+      throw error
+    }
+
+    try {
+      const before = await handle.stat()
+      if (!before.isFile()) {
+        throw new RuntimeEventStoreError('corrupt_log', 'Runtime event log must be a regular file')
+      }
+      if (before.size > MAX_PRESENTATION_SOURCE_SNAPSHOT_BYTES) {
+        throw new RuntimeEventStoreError(
+          'snapshot_too_large',
+          'Runtime event Presentation source snapshot exceeds its size limit',
+        )
+      }
+
+      contents = await handle.readFile()
+      const after = await handle.stat()
+      const pathMetadata = await lstat(filePath)
+      if (!pathMetadata.isFile()
+        || pathMetadata.isSymbolicLink()
+        || !sameFingerprint(fingerprintFromStats(before), fingerprintFromStats(after))
+        || !sameFingerprint(fingerprintFromStats(after), fingerprintFromStats(pathMetadata))
+        || contents.byteLength !== after.size) {
+        throw new RuntimeEventStoreError(
+          'corrupt_log',
+          'Runtime event log changed while reading its Presentation source snapshot',
+        )
+      }
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        throw new RuntimeEventStoreError(
+          'corrupt_log',
+          'Runtime event log disappeared while reading its Presentation source snapshot',
+        )
+      }
+      throw error
+    } finally {
+      await handle?.close()
+    }
+
+    const events: AgentRuntimeEvent[] = []
+    const sourceRecordBytes: Buffer[] = []
+    const eventIds = new Set<string>()
+    let lineStart = 0
+    let lineNumber = 0
+
+    const addRecord = (record: Buffer): void => {
+      if (events.length >= MAX_PRESENTATION_SOURCE_RECORDS) {
+        throw new RuntimeEventStoreError(
+          'snapshot_too_large',
+          'Runtime event Presentation source snapshot has too many records',
+        )
+      }
+      lineNumber += 1
+      const event = this.parseCompleteLine(record, lineNumber)
+      this.validatePersistedEvent(
+        event,
+        sessionId,
+        runId,
+        events.length + 1,
+        eventIds,
+        lineNumber,
+      )
+      events.push(event)
+      sourceRecordBytes.push(detachedRecordBytes(record))
+      eventIds.add(event.eventId)
+    }
+
+    for (let index = 0; index < contents.byteLength; index += 1) {
+      if (contents[index] !== 0x0a) continue
+      addRecord(contents.subarray(lineStart, index))
+      lineStart = index + 1
+    }
+
+    if (lineStart < contents.byteLength) {
+      addRecord(contents.subarray(lineStart))
+    }
+
+    await this.assertDirectoryUnchanged(this.rootDir, rootMetadata, 'root')
+    await this.assertDirectoryUnchanged(sessionPath, sessionMetadata, 'session path')
+    return { events, sourceRecordBytes }
+  }
+
   private parseCompleteLine(line: Buffer, lineNumber: number): AgentRuntimeEvent {
     this.assertLineSize(line, lineNumber)
     const parsed = this.tryParseJson(line)
@@ -629,6 +773,7 @@ export class RuntimeEventStore {
 
 export type CodexRuntimeEventStoreOptions = RuntimeEventStoreOptions
 export type CodexRuntimeEventStoreErrorCode = RuntimeEventStoreErrorCode
+export type CodexRuntimeEventSourceSnapshot = RuntimeEventSourceSnapshot
 export {
   RuntimeEventStore as CodexRuntimeEventStore,
   RuntimeEventStoreError as CodexRuntimeEventStoreError,

@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -51,6 +52,10 @@ function runtimeEvent(
     payload: { sequence },
     ...overrides,
   }
+}
+
+function sourceRecordBytes(events: readonly AgentRuntimeEvent[]): Buffer[] {
+  return events.map(event => Buffer.from(JSON.stringify(event), 'utf8'))
 }
 
 async function rejectionOf(promise: Promise<unknown>): Promise<RuntimeEventStoreError> {
@@ -245,6 +250,149 @@ describe('RuntimeEventStore', () => {
       expect(existsSync(join(outside, 'run-1.jsonl'))).toBe(false)
     },
   )
+
+  describe('readPresentationSourceSnapshot', () => {
+    test('returns validated events with matching newline-free source bytes without modifying the log', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const events = [runtimeEvent(1), runtimeEvent(2)]
+      for (const event of events) await store.append(event)
+
+      const filePath = store.getRunFilePath('session-1', 'run-1')
+      const before = readFileSync(filePath)
+      const snapshot = await store.readPresentationSourceSnapshot('session-1', 'run-1')
+
+      expect(snapshot.events).toEqual(events)
+      expect(snapshot.sourceRecordBytes).toEqual(sourceRecordBytes(events))
+      expect(snapshot.sourceRecordBytes.every(record => Buffer.isBuffer(record))).toBe(true)
+      expect(snapshot.sourceRecordBytes.every(record => !record.includes(0x0a))).toBe(true)
+      expect(readFileSync(filePath)).toEqual(before)
+    })
+
+    test('reads a complete final JSON record without appending its missing newline', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const events = [runtimeEvent(1), runtimeEvent(2)]
+      const filePath = store.getRunFilePath('session-1', 'run-1')
+      const contents = events.map(event => JSON.stringify(event)).join('\n')
+      mkdirSync(dirname(filePath), { recursive: true })
+      writeFileSync(filePath, contents, 'utf8')
+
+      const snapshot = await store.readPresentationSourceSnapshot('session-1', 'run-1')
+
+      expect(snapshot.events).toEqual(events)
+      expect(snapshot.sourceRecordBytes).toEqual(sourceRecordBytes(events))
+      expect(readFileSync(filePath, 'utf8')).toBe(contents)
+    })
+
+    test('reports a corrupt partial final record without truncating it', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const first = runtimeEvent(1)
+      const partialSecond = JSON.stringify(runtimeEvent(2)).slice(0, -1)
+      const contents = `${JSON.stringify(first)}\n${partialSecond}`
+      const filePath = store.getRunFilePath('session-1', 'run-1')
+      mkdirSync(dirname(filePath), { recursive: true })
+      writeFileSync(filePath, contents, 'utf8')
+
+      const error = await rejectionOf(
+        store.readPresentationSourceSnapshot('session-1', 'run-1'),
+      )
+
+      expect(error).toMatchObject({ code: 'corrupt_log' })
+      expect(error.message).toContain('line 2')
+      expect(readFileSync(filePath, 'utf8')).toBe(contents)
+    })
+
+    test('returns detached Buffer records', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const events = [runtimeEvent(1), runtimeEvent(2)]
+      for (const event of events) await store.append(event)
+
+      const filePath = store.getRunFilePath('session-1', 'run-1')
+      const before = readFileSync(filePath)
+      const snapshot = await store.readPresentationSourceSnapshot('session-1', 'run-1')
+      expect(snapshot.sourceRecordBytes[0]!.buffer)
+        .not.toBe(snapshot.sourceRecordBytes[1]!.buffer)
+
+      snapshot.sourceRecordBytes[0]!.fill(0)
+      const freshSnapshot = await store.readPresentationSourceSnapshot('session-1', 'run-1')
+
+      expect(snapshot.events).toEqual(events)
+      expect(snapshot.sourceRecordBytes[1]).toEqual(sourceRecordBytes(events)[1])
+      expect(freshSnapshot.sourceRecordBytes).toEqual(sourceRecordBytes(events))
+      expect(readFileSync(filePath)).toEqual(before)
+    })
+
+    test('waits behind concurrent appends on the shared run queue', async () => {
+      const root = createRoot()
+      const appendStore = new RuntimeEventStore(root)
+      const snapshotStore = new RuntimeEventStore(root)
+      const events = Array.from({ length: 12 }, (_, index) => runtimeEvent(index + 1))
+
+      const appendTasks = events.map(event => appendStore.append(event))
+      const snapshot = await snapshotStore.readPresentationSourceSnapshot('session-1', 'run-1')
+      await Promise.all(appendTasks)
+
+      expect(snapshot.events).toEqual(events)
+      expect(snapshot.sourceRecordBytes).toEqual(sourceRecordBytes(events))
+      expect(readFileSync(appendStore.getRunFilePath('session-1', 'run-1'), 'utf8'))
+        .toBe(`${events.map(event => JSON.stringify(event)).join('\n')}\n`)
+    })
+
+    test('inherits invalid path and symlink protections without touching outside data', async () => {
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const outsidePath = resolve(root, '../escaped-session/run-1.jsonl')
+
+      expect(await rejectionOf(
+        store.readPresentationSourceSnapshot('../escaped-session', 'run-1'),
+      )).toMatchObject({ code: 'invalid_path' })
+      expect(await rejectionOf(
+        store.readPresentationSourceSnapshot('session-1', '..\\escaped-run'),
+      )).toMatchObject({ code: 'invalid_path' })
+      expect(existsSync(outsidePath)).toBe(false)
+
+      if (process.platform !== 'win32') {
+        const outside = createRoot()
+        const outsideFile = join(outside, 'run-1.jsonl')
+        const outsideContents = `${JSON.stringify(runtimeEvent(1))}\n`
+        writeFileSync(outsideFile, outsideContents, 'utf8')
+        symlinkSync(outside, join(root, 'session-1'))
+
+        expect(await rejectionOf(
+          store.readPresentationSourceSnapshot('session-1', 'run-1'),
+        )).toMatchObject({ code: 'invalid_path' })
+        expect(readFileSync(outsideFile, 'utf8')).toBe(outsideContents)
+      }
+    })
+
+    test('rejects a symlinked run file and an oversized sparse snapshot before reading bytes', async () => {
+      if (process.platform === 'win32') return
+
+      const root = createRoot()
+      const store = new RuntimeEventStore(root)
+      const filePath = store.getRunFilePath('session-1', 'run-1')
+      const outside = join(createRoot(), 'outside.jsonl')
+      const outsideContents = `${JSON.stringify(runtimeEvent(1))}\n`
+      mkdirSync(dirname(filePath), { recursive: true })
+      writeFileSync(outside, outsideContents, 'utf8')
+      symlinkSync(outside, filePath)
+
+      expect(await rejectionOf(
+        store.readPresentationSourceSnapshot('session-1', 'run-1'),
+      )).toMatchObject({ code: 'corrupt_log' })
+      expect(readFileSync(outside, 'utf8')).toBe(outsideContents)
+
+      rmSync(filePath)
+      writeFileSync(filePath, '')
+      truncateSync(filePath, 512 * 1024 * 1024 + 1)
+      expect(await rejectionOf(
+        store.readPresentationSourceSnapshot('session-1', 'run-1'),
+      )).toMatchObject({ code: 'snapshot_too_large' })
+    })
+  })
 
   describe('listRunIds', () => {
     test('returns [] for missing root or session without creating directories', async () => {
