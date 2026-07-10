@@ -47,12 +47,14 @@ describe('CodexAppServerSupervisor', () => {
     const spawn = fixture.spawnCalls[0]!
     expect(spawn.command).toBe('/opt/proma/codex')
     expect(spawn.args).toEqual(CODEX_APP_SERVER_ARGS)
-    expect(spawn.args.slice(0, 4)).toEqual([
+    expect(spawn.args.slice(0, 5)).toEqual([
       'app-server',
       '--listen',
       'stdio://',
-      '--strict-config',
+      '-c',
+      'cli_auth_credentials_store="keyring"',
     ])
+    expect(spawn.args[5]).toBe('--strict-config')
     expect(spawn).toMatchObject({
       cwd: profile.codexHome,
       shell: false,

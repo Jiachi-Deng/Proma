@@ -11,6 +11,8 @@ export const CODEX_APP_SERVER_ARGS = Object.freeze([
   'app-server',
   '--listen',
   'stdio://',
+  '-c',
+  'cli_auth_credentials_store="keyring"',
   '--strict-config',
   '-c',
   'analytics.enabled=false',
