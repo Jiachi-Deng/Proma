@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import type {
+  AgentRuntimeBinding,
+  AgentSessionMeta,
   CodexRuntimeInstallProgressPayload,
   CodexRuntimeLoginCompletion,
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import {
+  applyCodexRuntimeBindingToSessions,
   canAttemptCodexRuntimeSessionBinding,
   formatCodexRuntimeByteCount,
   getCodexRuntimeErrorMessage,
@@ -58,6 +61,31 @@ describe('Codex Runtime install progress', () => {
 })
 
 describe('Codex Runtime login and session binding affordances', () => {
+  test('applies the returned Codex binding to the renderer session immediately', () => {
+    const sessions = [{ id: 'session-1', title: 'Session' }] as AgentSessionMeta[]
+    const binding: AgentRuntimeBinding = {
+      schemaVersion: 1,
+      kind: 'codex-app-server',
+      profileId: 'profile-1',
+      adapterVersion: '1',
+      capabilitySetVersion: 'codex-workspace-write-v1',
+      boundAt: 1,
+      binaryVersion: '0.139.0',
+      protocolVersion: '0.139.0-stable',
+    }
+
+    const next = applyCodexRuntimeBindingToSessions(sessions, 'session-1', binding)
+
+    expect(next).not.toBe(sessions)
+    expect(next[0]).not.toBe(sessions[0])
+    expect(next[0]?.runtimeBinding).toEqual(binding)
+    expect(next[0]?.runtimeBinding).not.toBe(binding)
+    expect(() => applyCodexRuntimeBindingToSessions(sessions, 'session-1', {
+      ...binding,
+      kind: 'claude-sdk',
+    })).toThrow('binding kind is invalid')
+  })
+
   test('given a signed-in installed profile and current session when checking binding then API attempt is allowed', () => {
     const snapshot = createSnapshot({
       installed: true,

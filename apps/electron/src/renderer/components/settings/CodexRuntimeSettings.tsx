@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useAtomValue } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import {
   CheckCircle2,
   Download,
@@ -15,13 +15,15 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  AgentRuntimeBinding,
+  AgentSessionMeta,
   CodexRuntimeBindSessionInput,
   CodexRuntimeInstallProgressPayload,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
-import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { agentSessionsAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { SettingsCard, SettingsSection } from './primitives'
@@ -112,8 +114,24 @@ export function formatCodexRuntimeByteCount(bytes: number): string {
   return `${value >= 10 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`
 }
 
+export function applyCodexRuntimeBindingToSessions(
+  sessions: readonly AgentSessionMeta[],
+  sessionId: string,
+  runtimeBinding: AgentRuntimeBinding,
+): AgentSessionMeta[] {
+  if (runtimeBinding.kind !== 'codex-app-server') {
+    throw new TypeError('Codex Runtime binding kind is invalid')
+  }
+  return sessions.map(session => (
+    session.id === sessionId
+      ? { ...session, runtimeBinding: { ...runtimeBinding } }
+      : session
+  ))
+}
+
 export function CodexRuntimeSettings(): React.ReactElement | null {
   const currentSessionId = useAtomValue(currentAgentSessionIdAtom)
+  const setAgentSessions = useSetAtom(agentSessionsAtom)
   const mountedRef = React.useRef(false)
   const activeLoginRef = React.useRef<ActiveLogin | null>(null)
   const installRequestActiveRef = React.useRef(false)
@@ -368,7 +386,12 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
     setBoundSessionId(null)
 
     try {
-      await window.electronAPI.bindCodexRuntimeSession(input)
+      const runtimeBinding = await window.electronAPI.bindCodexRuntimeSession(input)
+      setAgentSessions(sessions => applyCodexRuntimeBindingToSessions(
+        sessions,
+        sessionId,
+        runtimeBinding,
+      ))
       if (mountedRef.current) setBoundSessionId(sessionId)
     } catch (bindError) {
       if (mountedRef.current) {
