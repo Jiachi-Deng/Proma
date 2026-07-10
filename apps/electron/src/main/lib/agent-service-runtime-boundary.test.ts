@@ -1,27 +1,244 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import * as ts from 'typescript'
 
 const source = readFileSync(new URL('./agent-service.ts', import.meta.url), 'utf-8')
+const sourceFile = ts.createSourceFile(
+  'agent-service.ts',
+  source,
+  ts.ScriptTarget.Latest,
+  true,
+  ts.ScriptKind.TS,
+)
 
 describe('Agent service runtime boundary', () => {
-  test('routes renderer and headless runs through the same Router entrypoint', () => {
-    expect(source).toContain('async function runAgentWithCallbacks(')
-    expect(source.match(/await runAgentWithCallbacks\(/g)).toHaveLength(2)
-    expect(source).toContain('runtimeRouter.runWithController(input')
+  test('creates and registers the Codex host only behind codexRuntime', () => {
+    const hostInitializer = variableInitializer('codexRuntimeHost')
+    expect(ts.isConditionalExpression(hostInitializer)).toBe(true)
+    if (!ts.isConditionalExpression(hostInitializer)) return
+
+    expect(compact(hostInitializer.condition.getText(sourceFile))).toBe(
+      'runtimeFeaturePolicy.codexRuntime',
+    )
+    expect(compact(hostInitializer.whenTrue.getText(sourceFile))).toMatch(
+      /^createCodexRuntimeHost\s*\(\s*\{/,
+    )
+    expect(compact(hostInitializer.whenFalse.getText(sourceFile))).toMatch(
+      /^(?:null|undefined)$/,
+    )
+
+    const routerOptions = runtimeRouterOptions()
+    const controllers = propertyInitializer(routerOptions, 'controllers').getText(sourceFile)
+    expect(controllers).toContain('claudeRuntimeController')
+    expect(controllers).toMatch(
+      /\.\.\.\(\s*codexRuntimeHost\s*\?\s*\[\s*codexRuntimeHost\.controller\s*\]\s*:\s*\[\s*\]\s*\)/,
+    )
+    expect(propertyInitializer(routerOptions, 'enabled').getText(sourceFile)).toContain(
+      "'codex-app-server': runtimeFeaturePolicy.codexRuntime",
+    )
+    expect(source).not.toContain('new CodexRuntimeController(')
   })
 
-  test('keeps an explicit Claude-only rollback path without Codex fallback', () => {
-    expect(source).toContain('if (!runtimeFeaturePolicy.agentRuntimeRouter)')
-    expect(source).toContain('assertLegacyClaudePathAllowed(input.sessionId)')
-    expect(source).toContain("binding.kind === 'claude-sdk'")
-    expect(source).toContain('不能执行已绑定的 ${binding.kind} 会话')
+  test('selects runtimes only from persisted runtimeBinding, never from modelId', () => {
+    const routerOptions = runtimeRouterOptions()
+    expect(compact(propertyInitializer(routerOptions, 'resolveBinding').getText(sourceFile))).toBe(
+      '(sessionId) => getAgentSessionMeta(sessionId)?.runtimeBinding',
+    )
+    expect(compact(propertyInitializer(routerOptions, 'createDefaultBinding').getText(sourceFile))).toBe(
+      'resolveDefaultRuntimeBinding',
+    )
+
+    const defaultBinding = functionBody('resolveDefaultRuntimeBinding')
+    expect(defaultBinding).toContain('resolveAgentSessionRuntimeBinding(meta)')
+    expect(defaultBinding).toContain('createDefaultClaudeRuntimeBinding()')
+    expect(defaultBinding).not.toMatch(/\bmodel(?:Id|Name)?\b/i)
+    expect(defaultBinding).not.toContain("'codex-app-server'")
+    expect(functionBody('runAgentWithCallbacks')).not.toContain('input.modelId')
   })
 
-  test('routes lifecycle and compatibility operations by session binding', () => {
-    expect(source).toContain('runtimeRouter.stop(sessionId)')
-    expect(source).toContain('runtimeRouter.isActive(sessionId)')
-    expect(source).toContain('runtimeRouter.queueWithController(input')
-    expect(source.match(/runtimeRouter\.withController\(sessionId/g)).toHaveLength(2)
-    expect(source).toContain('runtimeRouter.dispose()')
+  test('rejects Codex headless runs before either runtime execution branch', () => {
+    const headlessRun = functionText('runAgentHeadless')
+    expect(headlessRun).toMatch(
+      /await\s+runAgentWithCallbacks\([\s\S]*,\s*'headless'\s*\)/,
+    )
+
+    const controlledRun = functionText('runAgentWithCallbacks')
+    expect(controlledRun).toContain("requiredCapability?: 'headless'")
+
+    const routed = routedBranch('runAgentWithCallbacks', 'runtimeRouter.runWithController')
+    expect(compact(routed)).toContain(
+      'requiredCapability && !controller.capabilities(binding)[requiredCapability]',
+    )
+    expect(routed).toContain('throw new Error')
+    expect(routed.indexOf('controller.capabilities(binding)')).toBeLessThan(
+      routed.indexOf("binding.kind === 'claude-sdk'"),
+    )
+    expect(routed).not.toContain('orchestrator.')
+  })
+
+  test('rejects queue, permission, and rewind on the bound runtime without Claude fallback', () => {
+    const queued = routedBranch('queueAgentMessage', 'runtimeRouter.queueWithController')
+    expect(queued).toContain('requireClaudeController(controller, binding)')
+    expect(queued).not.toContain('orchestrator.queueMessage')
+
+    const permission = routedBranch('updateAgentPermissionMode', 'runtimeRouter.withController')
+    expect(permission).toContain('!controller.capabilities(binding).approvals')
+    expect(permission).toContain('throw new Error')
+    expect(permission).toContain('requireClaudeController(controller, binding)')
+    expect(permission).not.toContain('orchestrator.updateSessionPermissionMode')
+
+    const rewind = routedBranch('rewindAgentSession', 'runtimeRouter.withController')
+    expect(rewind).toContain('!controller.capabilities(binding).fileRewind')
+    expect(rewind).toContain('throw new Error')
+    expect(rewind).toContain('requireClaudeController(controller, binding)')
+    expect(rewind).not.toContain('orchestrator.rewindSession')
+  })
+
+  test('derives Codex cwd from persisted workspace and session paths', () => {
+    const hostInitializer = variableInitializer('codexRuntimeHost').getText(sourceFile)
+    expect(hostInitializer).toContain('resolveRunConfig: resolveCodexRunConfig')
+
+    const resolver = functionText('resolveCodexRunConfig')
+    const compactResolver = compact(resolver)
+    expect(compactResolver).toContain(
+      'const session = getAgentSessionMeta(input.sessionId)',
+    )
+    expect(compactResolver).toContain('const workspaceId = session.workspaceId')
+    expect(compactResolver).toContain('const workspace = getAgentWorkspace(workspaceId)')
+    expect(resolver).toMatch(
+      /getAgentSessionWorkspacePath\(\s*workspace\.slug,\s*session\.id\s*\)/,
+    )
+    expect(compactResolver).toContain(
+      'input.workspaceId !== undefined && input.workspaceId !== workspaceId',
+    )
+    expect(compactResolver).toContain('cwd: canonicalSessionRoot')
+    expect(resolver).toContain('realpathSync')
+    expect(resolver).toContain('assertStrictDescendant')
+    expect(resolver).not.toContain('input.cwd')
+    expect(resolver).not.toMatch(/const\s+workspaceId\s*=\s*input\.workspaceId/)
+    expect(resolver).not.toMatch(/cwd\s*:\s*input\./)
+    expect(resolver).not.toContain('process.cwd()')
+  })
+
+  test('keeps Claude runWithCallbacks while Codex uses the hidden host controller', () => {
+    const routed = routedBranch('runAgentWithCallbacks', 'runtimeRouter.runWithController')
+    expect(routed).toContain("binding.kind === 'claude-sdk'")
+    expect(routed).toContain(
+      'requireClaudeController(controller, binding).runWithCallbacks(input, callbacks)',
+    )
+    expect(routed).toContain(
+      'runCodexWithCallbacks(requireCodexController(controller, binding), input, callbacks)',
+    )
+    expect(routed.indexOf("binding.kind === 'claude-sdk'")).toBeLessThan(
+      routed.indexOf('runCodexWithCallbacks('),
+    )
+
+    expect(countOccurrences(functionBody('runAgent'), 'runAgentWithCallbacks(')).toBe(1)
+    expect(countOccurrences(functionBody('runAgentHeadless'), 'runAgentWithCallbacks(')).toBe(1)
+  })
+
+  test('keeps the disabled-router rollback path Claude-only', () => {
+    const guard = functionBody('assertLegacyClaudePathAllowed')
+    expect(guard).toContain('getAgentSessionMeta(sessionId)?.runtimeBinding')
+    expect(guard).toContain("!binding || binding.kind === 'claude-sdk'")
+    expect(guard).toContain('不能执行已绑定的 ${binding.kind} 会话')
+
+    expect(functionBody('runAgentWithCallbacks')).toContain(
+      'assertLegacyClaudePathAllowed(input.sessionId)',
+    )
+    expect(functionBody('queueAgentMessage')).toContain(
+      'assertLegacyClaudePathAllowed(input.sessionId)',
+    )
+    for (const name of ['stopAgent', 'rewindAgentSession', 'updateAgentPermissionMode']) {
+      expect(functionBody(name)).toContain('assertLegacyClaudePathAllowed(sessionId)')
+    }
+  })
+
+  test('routes lifecycle operations by session binding', () => {
+    expect(functionBody('stopAgent')).toContain('runtimeRouter.stop(sessionId)')
+    expect(functionBody('isRuntimeSessionActive')).toContain('runtimeRouter.isActive(sessionId)')
+    expect(functionBody('stopAllAgents')).toContain('runtimeRouter.dispose()')
   })
 })
+
+function namedFunction(name: string): ts.FunctionDeclaration {
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isFunctionDeclaration(statement)
+      && statement.name?.text === name
+      && statement.body
+    ) {
+      return statement
+    }
+  }
+  throw new Error(`Expected top-level function ${name} in agent-service.ts`)
+}
+
+function functionText(name: string): string {
+  return namedFunction(name).getText(sourceFile)
+}
+
+function functionBody(name: string): string {
+  const declaration = namedFunction(name)
+  if (!declaration.body) throw new Error(`Expected ${name} to have a body`)
+  return declaration.body.getText(sourceFile)
+}
+
+function variableInitializer(name: string): ts.Expression {
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (
+        ts.isIdentifier(declaration.name)
+        && declaration.name.text === name
+        && declaration.initializer
+      ) {
+        return declaration.initializer
+      }
+    }
+  }
+  throw new Error(`Expected top-level variable ${name} in agent-service.ts`)
+}
+
+function runtimeRouterOptions(): ts.ObjectLiteralExpression {
+  const initializer = variableInitializer('runtimeRouter')
+  if (!ts.isNewExpression(initializer) || initializer.expression.getText(sourceFile) !== 'RuntimeRouter') {
+    throw new Error('Expected runtimeRouter to be constructed with RuntimeRouter')
+  }
+  const options = initializer.arguments?.[0]
+  if (!options || !ts.isObjectLiteralExpression(options)) {
+    throw new Error('Expected RuntimeRouter options object')
+  }
+  return options
+}
+
+function propertyInitializer(
+  object: ts.ObjectLiteralExpression,
+  name: string,
+): ts.Expression {
+  for (const property of object.properties) {
+    if (!ts.isPropertyAssignment(property)) continue
+    const propertyName = ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)
+      ? property.name.text
+      : undefined
+    if (propertyName === name) return property.initializer
+  }
+  throw new Error(`Expected property ${name}`)
+}
+
+function routedBranch(functionName: string, marker: string): string {
+  const body = functionBody(functionName)
+  const index = body.indexOf(marker)
+  if (index === -1) {
+    throw new Error(`Expected ${functionName} to contain ${marker}`)
+  }
+  return body.slice(index)
+}
+
+function compact(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+function countOccurrences(value: string, needle: string): number {
+  return value.split(needle).length - 1
+}
