@@ -87,6 +87,27 @@ describe('CodexMcpCoordinator status', () => {
     expect(rendered).not.toContain('description')
   })
 
+  test('accepts multiline tool descriptions and projects only the tool name', async () => {
+    const { coordinator, transport } = createHarness()
+    const tool = createTool('read_notes')
+    tool.description = 'Reads notes.\nSupports filters.\r\n\tReturns matching notes.'
+    transport.onRequest = () => ({
+      data: [createStatus('codex_apps', { tools: [tool] })],
+      nextCursor: null,
+    })
+
+    const summary = await coordinator.listStatus('thread-multiline-description')
+
+    expect(summary).toEqual([{
+      name: 'codex_apps',
+      connected: true,
+      authStatus: 'unsupported',
+      toolNames: ['read_notes'],
+    }])
+    expect(JSON.stringify(summary)).not.toContain('Reads notes')
+    expect(JSON.stringify(summary)).not.toContain('Supports filters')
+  })
+
   test('rejects invalid thread ids without using the transport', async () => {
     const { coordinator, transport } = createHarness()
     const invalidIds: unknown[] = [
@@ -137,6 +158,34 @@ describe('CodexMcpCoordinator status', () => {
         },
       })
       expect(JSON.stringify(outcome)).not.toContain('secret')
+    }
+  })
+
+  test('rejects NUL, ESC, malformed Unicode, and over-64-KiB tool descriptions', async () => {
+    const { coordinator, transport } = createHarness()
+    const invalidDescriptions = [
+      'safe\u0000unsafe',
+      'safe\u001bunsafe',
+      'safe\ud800unsafe',
+      'x'.repeat((64 * 1024) + 1),
+    ]
+    const responses = invalidDescriptions.map((description, index) => {
+      const tool = createTool(`unsafe_${index}`)
+      tool.description = description
+      return {
+        data: [createStatus(`server_${index}`, { tools: [tool] })],
+        nextCursor: null,
+      }
+    })
+    transport.onRequest = () => responses.shift()
+
+    for (let index = 0; index < invalidDescriptions.length; index += 1) {
+      await expect(
+        coordinator.listStatus(`thread-invalid-description-${index}`),
+      ).rejects.toMatchObject({
+        code: 'invalid_response',
+        message: 'Codex returned an invalid MCP response',
+      })
     }
   })
 

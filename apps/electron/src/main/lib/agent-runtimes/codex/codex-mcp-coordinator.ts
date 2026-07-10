@@ -30,6 +30,8 @@ const PROFILE_ID_PATTERN = /^profile-[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u
 const THREAD_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u
 const SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f-\u009f]/u
+const UNSAFE_PROVIDER_TEXT_CONTROL_PATTERN =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u
 const POISON_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 const MCP_AUTH_STATUSES = new Set<McpAuthStatus>([
   'unsupported',
@@ -870,7 +872,11 @@ function isOptionalToolText(
   field: 'title' | 'description',
 ): boolean {
   if (!tool.values.has(field)) return true
-  return isBoundedText(tool.values.get(field), 64 * 1024, true)
+  const value = tool.values.get(field)
+  return typeof value === 'string'
+    && value.length <= 64 * 1024
+    && hasWellFormedUnicode(value)
+    && !UNSAFE_PROVIDER_TEXT_CONTROL_PATTERN.test(value)
 }
 
 function isBoundedText(
