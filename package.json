@@ -16,6 +16,7 @@
     "build": "bun run --filter='*' build",
     "typecheck": "bun run --filter='*' typecheck",
     "quality:agent-runtimes": "bun run --filter='@proma/electron' quality:agent-runtimes",
+    "smoke:codex-runtime": "bun run --filter='@proma/electron' smoke:codex-runtime",
     "quality:host-apps": "bun run --filter='@proma/electron' quality:host-apps",
     "test": "bun test"
   },
