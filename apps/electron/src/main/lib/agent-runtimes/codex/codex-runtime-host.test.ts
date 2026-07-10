@@ -1,13 +1,45 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { AgentRuntimeBinding, AgentRuntimeEvent } from '@proma/shared'
+import { PassThrough } from 'node:stream'
+import type {
+  AgentHostInteractionRequest,
+  AgentRuntimeBinding,
+  AgentRuntimeEvent,
+} from '@proma/shared'
+import {
+  AgentHostInteractionService,
+  type AgentHostInteractionEvent,
+} from '../../agent-host-interaction-service'
+import type {
+  AppServerRequest,
+  AppServerRequestHandler,
+  AppServerRequestId,
+} from './app-server-transport'
+import type {
+  CodexAppServerSupervisorOptions,
+  CodexAppServerTransport,
+} from './app-server-supervisor'
+import { CodexHostInteractionCoordinator } from './codex-host-interaction-coordinator'
 import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
 } from './codex-runtime-controller'
 import { CODEX_COMPAT_PROJECTION_VERSION } from './codex-compat-projector'
-import { createCodexRuntimeHost } from './codex-runtime-host'
+import {
+  createCodexRuntimeHost,
+  type CodexRuntimeHost,
+  type CodexRuntimeHostOptions,
+} from './codex-runtime-host'
+import type { NodeCodexAppServerProcess } from './node-process-adapter'
 
 let root = ''
 
@@ -46,6 +78,168 @@ describe('Codex runtime host composition', () => {
       channelId: 'codex-internal',
       userMessage: 'hello',
     }, () => undefined)).rejects.toThrow('disposed')
+  })
+
+  test('keeps the app-server handler absent while Host interactions are disabled', async () => {
+    const interactionService = createInteractionService()
+    const { host } = createHost({}, { interactionService })
+    const transport = createHostTransport(host, 'disabled-profile')
+
+    try {
+      expect(readHostInternals(host).hostInteractionLifecycle).toBeUndefined()
+      expect(transport.serverRequestHandler).toBeUndefined()
+
+      transport.send({
+        id: 'disabled-request',
+        method: 'item/commandExecution/requestApproval',
+        params: {},
+      })
+      expect(await transport.waitForFrame('disabled-request')).toEqual({
+        id: 'disabled-request',
+        error: {
+          code: -32601,
+          message: 'App-server request is not supported',
+        },
+      })
+    } finally {
+      transport.dispose()
+      await host.dispose()
+      interactionService.dispose()
+    }
+  })
+
+  test('injects a distinct profile-aware handler only when explicitly enabled', async () => {
+    const published: PublishedInteraction[] = []
+    const interactionService = createInteractionService(published, true)
+    const { binding, host } = createHost({}, {
+      hostInteractionsEnabled: true,
+      interactionService,
+    })
+    const coordinator = requireHostInteractionCoordinator(host)
+    const primaryWorkspace = createCanonicalDirectory('workspace-primary')
+    const workWorkspace = createCanonicalDirectory('workspace-work')
+    const primary = createHostTransport(host, 'primary')
+    const work = createHostTransport(host, 'work')
+
+    coordinator.beginRun({
+      profileId: 'primary',
+      sessionId: 'session-primary',
+      runId: 'run-primary',
+      workspaceRoot: primaryWorkspace,
+    })
+    coordinator.bindThread('run-primary', 'thread-primary')
+    coordinator.bindTurn('run-primary', 'turn-primary')
+    coordinator.beginRun({
+      profileId: 'work',
+      sessionId: 'session-work',
+      runId: 'run-work',
+      workspaceRoot: workWorkspace,
+    })
+    coordinator.bindThread('run-work', 'thread-work')
+    coordinator.bindTurn('run-work', 'turn-work')
+
+    try {
+      expect(host.controller.capabilities(binding)).toMatchObject({
+        commandExecution: false,
+        fileChanges: false,
+        approvals: false,
+      })
+      expect(primary.serverRequestHandler).toBeFunction()
+      expect(work.serverRequestHandler).toBeFunction()
+      expect(primary.serverRequestHandler).not.toBe(work.serverRequestHandler)
+
+      primary.send(commandApprovalRequest(
+        'approval-primary',
+        'thread-primary',
+        'turn-primary',
+        primaryWorkspace,
+      ))
+      work.send(commandApprovalRequest(
+        'approval-work',
+        'thread-work',
+        'turn-work',
+        workWorkspace,
+      ))
+
+      expect(await primary.waitForFrame('approval-primary')).toEqual({
+        id: 'approval-primary',
+        result: { decision: 'accept' },
+      })
+      expect(await work.waitForFrame('approval-work')).toEqual({
+        id: 'approval-work',
+        result: { decision: 'accept' },
+      })
+      expect(requestedInteractions(published).map(({ sessionId, request }) => ({
+        sessionId,
+        runId: request.runId,
+        providerSessionId: request.providerSessionId,
+      }))).toEqual([
+        {
+          sessionId: 'session-primary',
+          runId: 'run-primary',
+          providerSessionId: 'thread-primary',
+        },
+        {
+          sessionId: 'session-work',
+          runId: 'run-work',
+          providerSessionId: 'thread-work',
+        },
+      ])
+    } finally {
+      primary.dispose()
+      work.dispose()
+      await host.dispose()
+      interactionService.dispose()
+    }
+  })
+
+  test('fails closed when Host interactions are enabled without the app-wide service', () => {
+    expect(() => createHost({}, { hostInteractionsEnabled: true })).toThrow(
+      'Codex Host interactions require an app-wide interaction service',
+    )
+  })
+
+  test('disposes controller before coordinator without taking ownership of the service', async () => {
+    const interactionService = createInteractionService()
+    const { host } = createHost({}, {
+      hostInteractionsEnabled: true,
+      interactionService,
+    })
+    const coordinator = requireHostInteractionCoordinator(host)
+    const order: string[] = []
+    let controllerDisposeCount = 0
+    let coordinatorDisposeCount = 0
+    let serviceDisposeCount = 0
+    const originalControllerDispose = host.controller.dispose.bind(host.controller)
+    const originalCoordinatorDispose = coordinator.dispose.bind(coordinator)
+    const originalServiceDispose = interactionService.dispose.bind(interactionService)
+
+    host.controller.dispose = async () => {
+      controllerDisposeCount += 1
+      order.push('controller')
+      await originalControllerDispose()
+    }
+    coordinator.dispose = () => {
+      coordinatorDisposeCount += 1
+      order.push('coordinator')
+      originalCoordinatorDispose()
+    }
+    interactionService.dispose = () => {
+      serviceDisposeCount += 1
+      originalServiceDispose()
+    }
+
+    const firstDispose = host.dispose()
+    expect(host.dispose()).toBe(firstDispose)
+    await firstDispose
+
+    expect(order).toEqual(['controller', 'coordinator'])
+    expect(controllerDisposeCount).toBe(1)
+    expect(coordinatorDisposeCount).toBe(1)
+    expect(serviceDisposeCount).toBe(0)
+
+    interactionService.dispose()
+    expect(serviceDisposeCount).toBe(1)
   })
 
   test('creates distribution only when a release catalog is configured', async () => {
@@ -125,7 +319,27 @@ describe('Codex runtime host composition', () => {
   })
 })
 
-function createHost(env: Readonly<NodeJS.ProcessEnv> = {}) {
+type HostInteractionOptions = Pick<
+  CodexRuntimeHostOptions,
+  'hostInteractionsEnabled' | 'interactionService'
+>
+
+interface PublishedInteraction {
+  readonly sessionId: string
+  readonly event: AgentHostInteractionEvent
+}
+
+interface HostControllerInternals {
+  readonly supervisor: {
+    readonly options: CodexAppServerSupervisorOptions
+  }
+  readonly hostInteractionLifecycle?: CodexHostInteractionCoordinator
+}
+
+function createHost(
+  env: Readonly<NodeJS.ProcessEnv> = {},
+  interactionOptions: HostInteractionOptions = {},
+) {
   root = mkdtempSync(path.join(tmpdir(), 'proma-codex-host-'))
   const binding = createBinding()
   const calls = { persistMessages: 0, emit: 0 }
@@ -142,8 +356,179 @@ function createHost(env: Readonly<NodeJS.ProcessEnv> = {}) {
     emit: () => {
       calls.emit += 1
     },
+    ...interactionOptions,
   })
   return { binding, calls, host }
+}
+
+function createInteractionService(
+  published: PublishedInteraction[] = [],
+  autoApprove = false,
+): AgentHostInteractionService {
+  let service!: AgentHostInteractionService
+  service = new AgentHostInteractionService({
+    publish(sessionId, event) {
+      published.push({ sessionId, event: structuredClone(event) })
+      if (!autoApprove || event.type !== 'host_interaction_requested') return
+      const request = event.request
+      service.respond({
+        type: 'approval',
+        interactionKind: request.interaction.kind,
+        action: 'allow_once',
+        requestId: request.requestId,
+        sessionId: request.sessionId,
+        turnId: request.turnId,
+        itemId: request.itemId,
+      })
+    },
+  })
+  return service
+}
+
+function readHostInternals(host: CodexRuntimeHost): HostControllerInternals {
+  return host.controller as unknown as HostControllerInternals
+}
+
+function requireHostInteractionCoordinator(
+  host: CodexRuntimeHost,
+): CodexHostInteractionCoordinator {
+  const coordinator = readHostInternals(host).hostInteractionLifecycle
+  if (!coordinator) throw new Error('Missing Codex Host interaction coordinator')
+  return coordinator
+}
+
+function createCanonicalDirectory(name: string): string {
+  const directory = path.join(root, name)
+  mkdirSync(directory, { recursive: true })
+  return realpathSync.native(directory)
+}
+
+function commandApprovalRequest(
+  id: AppServerRequestId,
+  threadId: string,
+  turnId: string,
+  workspaceRoot: string,
+): AppServerRequest {
+  return {
+    id,
+    method: 'item/commandExecution/requestApproval',
+    params: {
+      threadId,
+      turnId,
+      itemId: `item-${String(id)}`,
+      startedAtMs: 1_725_000_000_000,
+      command: 'pwd',
+      cwd: workspaceRoot,
+      reason: 'Verify profile-aware Host interaction wiring',
+    },
+  }
+}
+
+function requestedInteractions(
+  published: readonly PublishedInteraction[],
+): Array<{ readonly sessionId: string; readonly request: AgentHostInteractionRequest }> {
+  return published.flatMap(({ sessionId, event }) => (
+    event.type === 'host_interaction_requested'
+      ? [{ sessionId, request: event.request }]
+      : []
+  ))
+}
+
+class HostTransportHarness {
+  readonly serverRequestHandler?: AppServerRequestHandler
+
+  private readonly frames: Array<Record<string, unknown>> = []
+  private inputBuffer = ''
+
+  constructor(
+    private readonly transport: CodexAppServerTransport,
+    private readonly child: FakeNodeChildProcess,
+  ) {
+    this.serverRequestHandler = (
+      transport as unknown as { serverRequestHandler?: AppServerRequestHandler }
+    ).serverRequestHandler
+    child.stdin.on('data', (chunk: Buffer | string) => this.captureFrame(chunk))
+  }
+
+  send(request: AppServerRequest): void {
+    this.child.stdout.write(`${JSON.stringify(request)}\n`)
+  }
+
+  async waitForFrame(id: AppServerRequestId): Promise<Record<string, unknown>> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const frame = this.frames.find(candidate => candidate.id === id)
+      if (frame) return frame
+      await new Promise<void>(resolve => setTimeout(resolve, 1))
+    }
+    throw new Error(`Timed out waiting for app-server frame ${String(id)}`)
+  }
+
+  dispose(): void {
+    this.transport.dispose()
+  }
+
+  private captureFrame(chunk: Buffer | string): void {
+    this.inputBuffer += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk
+    while (true) {
+      const newline = this.inputBuffer.indexOf('\n')
+      if (newline === -1) return
+      const line = this.inputBuffer.slice(0, newline)
+      this.inputBuffer = this.inputBuffer.slice(newline + 1)
+      if (line) this.frames.push(JSON.parse(line) as Record<string, unknown>)
+    }
+  }
+}
+
+function createHostTransport(
+  host: CodexRuntimeHost,
+  profileId: string,
+): HostTransportHarness {
+  const child = new FakeNodeChildProcess()
+  const processHandle: NodeCodexAppServerProcess = {
+    childProcess: child.asChildProcess(),
+    pid: child.pid,
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    exited: Promise.resolve({ code: null, signal: null }),
+    terminate(signal) {
+      child.kill(signal)
+    },
+    killTree(signal) {
+      child.kill(signal)
+    },
+  }
+  const transport = readHostInternals(host).supervisor.options.createTransport({
+    profile: Object.freeze({
+      id: profileId,
+      codexHome: path.join(root, `profile-${profileId}`),
+    }),
+    process: processHandle,
+    stdin: child.stdin,
+    stdout: child.stdout,
+  })
+  return new HostTransportHarness(transport, child)
+}
+
+let nextFakePid = 48_000
+
+class FakeNodeChildProcess extends EventEmitter {
+  readonly pid = nextFakePid++
+  readonly stdin = new PassThrough()
+  readonly stdout = new PassThrough()
+  readonly stderr = new PassThrough()
+  killed = false
+
+  kill(signal?: number | NodeJS.Signals): boolean {
+    if (this.killed) return false
+    this.killed = true
+    this.emit('exit', null, typeof signal === 'string' ? signal : null)
+    return true
+  }
+
+  asChildProcess(): ChildProcessWithoutNullStreams {
+    return this as unknown as ChildProcessWithoutNullStreams
+  }
 }
 
 function userEvent(sessionId: string, runId: string, text: string): AgentRuntimeEvent {

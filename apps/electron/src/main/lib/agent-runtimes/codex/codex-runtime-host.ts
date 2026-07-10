@@ -5,6 +5,7 @@ import type {
   AgentStreamPayload,
   SDKMessage,
 } from '@proma/shared'
+import { AgentHostInteractionService } from '../../agent-host-interaction-service'
 import type { ClientInfo } from './protocol/0.139.0'
 import { CodexRuntimeDistributionManager } from './artifacts/distribution-manager'
 import { createManagedCodexAppServer } from './managed-app-server'
@@ -13,6 +14,7 @@ import { RuntimeEventStore } from './runtime-event-store'
 import {
   CodexCompatibilityBridge,
 } from './codex-compatibility-bridge'
+import { CodexHostInteractionCoordinator } from './codex-host-interaction-coordinator'
 import {
   CodexRuntimeController,
   type CodexRuntimeRunConfig,
@@ -41,6 +43,8 @@ export interface CodexRuntimeHostOptions {
   configDir?: string
   env?: Readonly<NodeJS.ProcessEnv>
   onRuntimeEvent?: (event: AgentRuntimeEvent) => void | Promise<void>
+  interactionService?: AgentHostInteractionService
+  hostInteractionsEnabled?: boolean
 }
 
 export interface CodexRuntimeHost {
@@ -59,6 +63,14 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
   if (!options || typeof options !== 'object') {
     throw new TypeError('Codex runtime host options are required')
   }
+  if (options.hostInteractionsEnabled !== undefined
+    && typeof options.hostInteractionsEnabled !== 'boolean') {
+    throw new TypeError('Codex Host interactions enabled flag must be a boolean')
+  }
+  if (options.hostInteractionsEnabled
+    && !(options.interactionService instanceof AgentHostInteractionService)) {
+    throw new TypeError('Codex Host interactions require an app-wide interaction service')
+  }
   const config = options.config ?? createCodexRuntimeHostConfig({
     configDir: options.configDir,
     env: options.env,
@@ -69,11 +81,23 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
   const profileStore = new CodexProfileStore({ rootDir: config.paths.profileRoot })
   const eventStore = new RuntimeEventStore({ rootDir: config.paths.eventRoot })
   const recovery = new CodexRuntimeRecoveryService(eventStore)
+  const hostInteractionCoordinator = options.hostInteractionsEnabled
+    ? new CodexHostInteractionCoordinator({
+        interactionService: options.interactionService!,
+      })
+    : null
   const supervisor = createManagedCodexAppServer({
     runtimeRoot: config.paths.rootDir,
     logRoot: config.paths.logRoot,
     clientInfo: options.clientInfo,
     environment: options.env,
+    ...(hostInteractionCoordinator
+      ? {
+          createServerRequestHandler: profile => (
+            hostInteractionCoordinator.createServerRequestHandler(profile)
+          ),
+        }
+      : {}),
   })
   const compatibilityBridge = new CodexCompatibilityBridge({
     persistMessages: options.persistMessages,
@@ -86,6 +110,9 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     supervisor,
     eventStore,
     resolveRunConfig: options.resolveRunConfig,
+    ...(hostInteractionCoordinator
+      ? { hostInteractionLifecycle: hostInteractionCoordinator }
+      : {}),
     afterPersist: async (event) => {
       compatibilityBridge.handle(event)
       await options.onRuntimeEvent?.(event)
@@ -118,7 +145,11 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
           try {
             await controller.dispose()
           } finally {
-            compatibilityBridge.dispose()
+            try {
+              hostInteractionCoordinator?.dispose()
+            } finally {
+              compatibilityBridge.dispose()
+            }
           }
         }
       })()
