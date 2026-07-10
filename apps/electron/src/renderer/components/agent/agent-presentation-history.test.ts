@@ -11,6 +11,7 @@ import type {
 } from '@proma/shared'
 import {
   buildPresentationHistory,
+  getPresentationAssistantActionId,
   selectPresentationHistoryForRenderer,
   type PresentationHistorySelectionOptions,
 } from './agent-presentation-history'
@@ -376,5 +377,41 @@ describe('selectPresentationHistoryForRenderer', () => {
       ...prefix,
       status('status-interrupted', 'interrupted'),
     ], idleOptions)).not.toBeNull()
+  })
+})
+
+describe('getPresentationAssistantActionId', () => {
+  test('returns only the last mainline Claude assistant event ID', () => {
+    const first = message('assistant-1', 'assistant', 'First', {
+      source: { ...source(), runtime: 'claude-sdk', eventId: 'uuid-1' },
+    })
+    const second = message('assistant-2', 'assistant', 'Second', {
+      source: { ...source(), runtime: 'claude-sdk', eventId: 'uuid-2' },
+    })
+    const result = buildPresentationHistory([
+      message('user-1', 'user', 'Question'),
+      first,
+      second,
+    ])
+    const group = result?.[1]
+    expect(group?.type).toBe('assistant')
+    if (!group || group.type !== 'assistant') return
+
+    expect(getPresentationAssistantActionId(group, new Set(['uuid-1', 'uuid-2']))).toBe('uuid-2')
+    expect(getPresentationAssistantActionId(group, new Set(['uuid-1']))).toBe('uuid-1')
+    expect(getPresentationAssistantActionId(group, new Set())).toBeNull()
+  })
+
+  test('never treats a Codex provider event ID as a Claude history action ID', () => {
+    const result = buildPresentationHistory([
+      message('user-1', 'user', 'Question'),
+      message('assistant-1', 'assistant', 'Answer', {
+        source: { ...source(), eventId: 'provider-event' },
+      }),
+    ])
+    const group = result?.[1]
+    expect(group?.type).toBe('assistant')
+    if (!group || group.type !== 'assistant') return
+    expect(getPresentationAssistantActionId(group, new Set(['provider-event']))).toBeNull()
   })
 })

@@ -267,3 +267,21 @@ export function selectPresentationHistoryForRenderer(
   }
   return groups
 }
+
+/** Returns the last mainline Claude UUID that remains safe for fork/rewind. */
+export function getPresentationAssistantActionId(
+  group: PresentationAssistantHistoryGroup,
+  actionableEventIds: ReadonlySet<string>,
+): string | null {
+  for (let index = group.items.length - 1; index >= 0; index -= 1) {
+    const item = group.items[index]
+    if (
+      item?.kind === 'message'
+      && item.role === 'assistant'
+      && item.source.runtime === 'claude-sdk'
+      && item.source.eventId
+      && actionableEventIds.has(item.source.eventId)
+    ) return item.source.eventId
+  }
+  return null
+}

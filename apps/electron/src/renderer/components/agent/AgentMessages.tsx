@@ -592,6 +592,23 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
     return groupIntoTurns(allSDKMessages, sessionModelId)
   }, [allSDKMessages, sessionModelId])
 
+  const actionableAssistantEventIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const message of allSDKMessages) {
+      if (message.type !== 'assistant') continue
+      const record = message as unknown as {
+        uuid?: unknown
+        parent_tool_use_id?: unknown
+      }
+      if (
+        typeof record.uuid === 'string'
+        && record.uuid.length > 0
+        && !record.parent_tool_use_id
+      ) ids.add(record.uuid)
+    }
+    return ids
+  }, [allSDKMessages])
+
   // 首个 Presentation UI 切片只接管已完成的纯文本历史。任何实时消息、
   // Claude 专属历史操作、复杂项目或失败恢复语义都会整段回退 SDKMessage，
   // 从而避免重复渲染或能力缩水。
@@ -703,6 +720,9 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
                   runtimeModelLabel={runtimeModelLabel}
                   basePath={sessionPath || undefined}
                   basePaths={attachedDirs}
+                  actionableAssistantEventIds={actionableAssistantEventIds}
+                  onFork={onFork}
+                  onRewind={onRewind}
                 />
               ) : allGroups.map((group, idx) => {
                 const isLive = liveGroupSet.has(group)

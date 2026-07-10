@@ -1,9 +1,10 @@
 import * as React from 'react'
 import { useAtomValue } from 'jotai'
-import { Bot, Brain, ChevronRight } from 'lucide-react'
+import { Bot, Brain, ChevronRight, Split, Undo2 } from 'lucide-react'
 import {
   Message,
   MessageActions,
+  MessageAction,
   MessageContent,
   MessageHeader,
   MessageResponse,
@@ -30,6 +31,7 @@ import type {
   PresentationAssistantHistoryGroup,
   PresentationHistoryGroup,
 } from './agent-presentation-history'
+import { getPresentationAssistantActionId } from './agent-presentation-history'
 
 interface PresentationMessageHistoryProps {
   groups: readonly PresentationHistoryGroup[]
@@ -37,6 +39,9 @@ interface PresentationMessageHistoryProps {
   runtimeModelLabel?: string | null
   basePath?: string
   basePaths?: string[]
+  actionableAssistantEventIds?: ReadonlySet<string>
+  onFork?: (eventId: string) => void
+  onRewind?: (eventId: string) => void
 }
 
 function AssistantLogo({ model }: { model?: string }): React.ReactElement {
@@ -110,12 +115,18 @@ function AssistantHistoryGroup({
   runtimeModelLabel,
   basePath,
   basePaths,
+  actionableAssistantEventIds,
+  onFork,
+  onRewind,
 }: {
   group: PresentationAssistantHistoryGroup
   sessionModelId?: string
   runtimeModelLabel?: string | null
   basePath?: string
   basePaths?: string[]
+  actionableAssistantEventIds?: ReadonlySet<string>
+  onFork?: (eventId: string) => void
+  onRewind?: (eventId: string) => void
 }): React.ReactElement {
   const channels = useAtomValue(channelsAtom)
   const model = sessionModelId
@@ -124,6 +135,9 @@ function AssistantHistoryGroup({
   const text = group.messages.map(message => message.text).filter(Boolean).join('\n\n')
   const terminalLabel = statusLabel(group.status)
   const totalTokens = group.usage?.total.totalTokens
+  const actionId = actionableAssistantEventIds
+    ? getPresentationAssistantActionId(group, actionableAssistantEventIds)
+    : null
 
   return (
     <Message from="assistant" data-presentation-group-id={group.id}>
@@ -159,7 +173,7 @@ function AssistantHistoryGroup({
           <p className="text-sm text-destructive">{group.status.message}</p>
         )}
       </MessageContent>
-      {(text || totalTokens !== undefined || terminalLabel) && (
+      {(text || totalTokens !== undefined || terminalLabel || (actionId && (onFork || onRewind))) && (
         <MessageActions className="min-h-[28px] justify-start pl-[46px] mt-0.5">
           {totalTokens !== undefined && (
             <Tooltip>
@@ -180,6 +194,16 @@ function AssistantHistoryGroup({
             </Tooltip>
           )}
           {text && <CopyButton content={text} />}
+          {actionId && onFork && (
+            <MessageAction tooltip="按当前模型从此处分叉" onClick={() => onFork(actionId)}>
+              <Split className="size-3.5" />
+            </MessageAction>
+          )}
+          {actionId && onRewind && (
+            <MessageAction tooltip="回退到此处" onClick={() => onRewind(actionId)}>
+              <Undo2 className="size-3.5" />
+            </MessageAction>
+          )}
           {terminalLabel && (
             <Badge
               variant="outline"
@@ -205,6 +229,9 @@ export function PresentationMessageHistory({
   runtimeModelLabel,
   basePath,
   basePaths,
+  actionableAssistantEventIds,
+  onFork,
+  onRewind,
 }: PresentationMessageHistoryProps): React.ReactElement {
   const userProfile = useAtomValue(userProfileAtom)
 
@@ -220,6 +247,9 @@ export function PresentationMessageHistory({
               runtimeModelLabel={runtimeModelLabel}
               basePath={basePath}
               basePaths={basePaths}
+              actionableAssistantEventIds={actionableAssistantEventIds}
+              onFork={onFork}
+              onRewind={onRewind}
             />
           )
         }

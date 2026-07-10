@@ -201,6 +201,70 @@ describe('PresentationMessageHistory', () => {
     expect(messageIndex).toBeGreaterThan(approvalIndex)
     expect(html).not.toContain('request:private')
   })
+
+  test('restores Claude fork and rewind only for correlated mainline UUIDs', () => {
+    const source = {
+      runtime: 'claude-sdk' as const,
+      sessionId: 'session-claude',
+      eventId: 'assistant-mainline-uuid',
+    }
+    const claudeGroups = buildPresentationHistory([
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'user:claude',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 1,
+        source: { runtime: 'claude-sdk', sessionId: 'session-claude', eventId: 'user-uuid' },
+        role: 'user',
+        text: 'Question',
+        state: 'completed',
+      },
+      {
+        schemaVersion: 1,
+        projectionVersion: 1,
+        id: 'assistant:claude',
+        kind: 'message',
+        durability: 'persistent',
+        timestamp: 2,
+        source,
+        role: 'assistant',
+        text: 'Answer',
+        state: 'completed',
+      },
+    ])
+    expect(claudeGroups).not.toBeNull()
+    if (!claudeGroups) return
+
+    const withActions = renderToStaticMarkup(
+      <TooltipProvider>
+        <PresentationMessageHistory
+          groups={claudeGroups}
+          actionableAssistantEventIds={new Set(['assistant-mainline-uuid'])}
+          onFork={() => undefined}
+          onRewind={() => undefined}
+        />
+      </TooltipProvider>,
+    )
+    const withoutActions = renderToStaticMarkup(
+      <TooltipProvider>
+        <PresentationMessageHistory
+          groups={claudeGroups}
+          actionableAssistantEventIds={new Set()}
+          onFork={() => undefined}
+          onRewind={() => undefined}
+        />
+      </TooltipProvider>,
+    )
+
+    expect(withActions).toContain('lucide-split')
+    expect(withActions).toContain('lucide-undo2')
+    expect(withActions).toContain('按当前模型从此处分叉')
+    expect(withActions).toContain('回退到此处')
+    expect(withoutActions).not.toContain('lucide-split')
+    expect(withoutActions).not.toContain('lucide-undo2')
+  })
 })
 
 describe('Presentation renderer integration contract', () => {
