@@ -149,6 +149,18 @@ describe('Agent presentation shared contract', () => {
       ...validItems[0],
       text: 'x'.repeat((2 * 1024 * 1024) + 1),
     })).toBe(false)
+
+    const sharedLargeText = 'x'.repeat(2 * 1024 * 1024)
+    expect(isAgentPresentationItem({
+      ...validItems[2],
+      input: {
+        first: sharedLargeText,
+        second: sharedLargeText,
+        third: sharedLargeText,
+        fourth: sharedLargeText,
+        fifth: sharedLargeText,
+      },
+    })).toBe(false)
   })
 
   test('rejects unknown or extra fields at every closed schema layer', () => {

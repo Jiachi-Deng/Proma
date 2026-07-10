@@ -158,6 +158,7 @@ const MAX_TEXT_LENGTH = 2 * 1024 * 1024
 const MAX_JSON_DEPTH = 256
 const MAX_JSON_NODES = 100_000
 const MAX_JSON_CONTAINER_ENTRIES = 50_000
+const MAX_PRESENTATION_TEXT_UNITS = 8 * 1024 * 1024
 
 type DataRecord = ReadonlyMap<string, unknown>
 
@@ -302,6 +303,57 @@ function isPath(value: unknown): value is string {
 
 interface JsonValidationBudget {
   remainingNodes: number
+}
+
+interface PresentationValidationBudget {
+  remainingNodes: number
+  remainingTextUnits: number
+}
+
+function isBoundedPresentationData(
+  value: unknown,
+  ancestors = new Set<object>(),
+  depth = 0,
+  budget: PresentationValidationBudget = {
+    remainingNodes: MAX_JSON_NODES,
+    remainingTextUnits: MAX_PRESENTATION_TEXT_UNITS,
+  },
+): boolean {
+  if (depth > MAX_JSON_DEPTH || budget.remainingNodes <= 0) return false
+  budget.remainingNodes -= 1
+
+  if (value === null || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value === 'string') {
+    if (value.length > budget.remainingTextUnits) return false
+    budget.remainingTextUnits -= value.length
+    return true
+  }
+  if (typeof value !== 'object' || ancestors.has(value)) return false
+
+  const array = Array.isArray(value) ? snapshotArray(value) : null
+  const record = array === null && !Array.isArray(value) ? snapshotRecord(value) : null
+  if (array === null && record === null) return false
+
+  ancestors.add(value)
+  try {
+    if (array) {
+      return array.every(child => isBoundedPresentationData(
+        child,
+        ancestors,
+        depth + 1,
+        budget,
+      ))
+    }
+    for (const [key, child] of record!) {
+      if (key.length > budget.remainingTextUnits) return false
+      budget.remainingTextUnits -= key.length
+      if (!isBoundedPresentationData(child, ancestors, depth + 1, budget)) return false
+    }
+    return true
+  } finally {
+    ancestors.delete(value)
+  }
 }
 
 function isJsonValue(
@@ -499,6 +551,7 @@ function hasValidVariant(value: DataRecord): boolean {
  */
 export function isAgentPresentationItem(value: unknown): value is AgentPresentationItem {
   try {
+    if (!isBoundedPresentationData(value)) return false
     const item = snapshotRecord(value)
     if (!item || !hasValidVariant(item)) return false
     structuredClone(value)
