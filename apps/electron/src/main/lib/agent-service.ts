@@ -63,6 +63,7 @@ import { setAgentStopper, setHeadlessAgentRunner } from './agent-headless-runner
 import { ClaudeRuntimeController } from './agent-runtimes/claude/claude-runtime-controller'
 import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
 } from './agent-runtimes/codex/codex-runtime-controller'
 import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
 import { needsProjectionRebuild } from './agent-runtimes/codex/codex-runtime-recovery'
@@ -427,7 +428,9 @@ export async function bindInternalCodexRuntimeSession(
     binaryVersion: CODEX_APP_SERVER_PROTOCOL.codexVersion,
     protocolVersion: CODEX_APP_SERVER_PROTOCOL.protocolVersion,
     adapterVersion: CODEX_APP_SERVER_PROTOCOL.adapterVersion,
-    capabilitySetVersion: CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+    capabilitySetVersion: runtimeFeaturePolicy.codexWorkspaceWrite
+      ? CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION
+      : CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
     boundAt: Date.now(),
   })
 }

@@ -194,6 +194,12 @@ describe('Agent service runtime boundary', () => {
     expect(binding).toContain('getAgentSessionSDKMessages(sessionId).length > 0')
     expect(binding).toContain('isRuntimeSessionActive(sessionId)')
     expect(binding).toContain('只能绑定空会话')
+    expect(binding).toContain('runtimeFeaturePolicy.codexWorkspaceWrite')
+    expect(binding).toContain('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION')
+    expect(binding).toContain('CODEX_READ_ONLY_CAPABILITY_SET_VERSION')
+    expect(binding.indexOf('meta.runtimeBinding !== undefined')).toBeLessThan(
+      binding.indexOf('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION'),
+    )
   })
 })
 
