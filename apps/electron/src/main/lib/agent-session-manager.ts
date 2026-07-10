@@ -8,7 +8,24 @@
  * 照搬 conversation-manager.ts 的模式。
  */
 
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, type WriteStream } from 'node:fs'
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  fchmodSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  type WriteStream,
+} from 'node:fs'
 import { createInterface } from 'node:readline'
 import { writeJsonFileAtomic, readJsonFileSafe } from './safe-file'
 import { randomUUID } from 'node:crypto'
@@ -439,6 +456,37 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
   } catch (error) {
     console.error(`[Agent 会话] 追加 SDKMessage 失败 (${id}):`, error)
     throw new Error('追加 SDKMessage 失败')
+  }
+}
+
+/**
+ * 原子替换会话的全部 SDKMessage 缓存，不修改会话元数据。
+ */
+export function replaceAgentSessionSDKMessages(id: string, messages: SDKMessage[]): void {
+  const filePath = getAgentSessionMessagesPath(id)
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`
+  let fileDescriptor: number | undefined
+
+  try {
+    fileDescriptor = openSync(
+      temporaryPath,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+      0o600,
+    )
+    fchmodSync(fileDescriptor, 0o600)
+    for (const message of messages) {
+      writeFileSync(fileDescriptor, serializeSDKMessageForStorage(message) + '\n', 'utf-8')
+    }
+    fsyncSync(fileDescriptor)
+    closeSync(fileDescriptor)
+    fileDescriptor = undefined
+    renameSync(temporaryPath, filePath)
+  } catch {
+    if (fileDescriptor !== undefined) {
+      try { closeSync(fileDescriptor) } catch { /* 已关闭或关闭失败，继续清理临时文件 */ }
+    }
+    try { unlinkSync(temporaryPath) } catch { /* 临时文件尚未创建或已被移除 */ }
+    throw new Error('替换 SDKMessage 失败')
   }
 }
 

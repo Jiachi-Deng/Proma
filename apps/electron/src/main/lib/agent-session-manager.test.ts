@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import * as os from 'node:os'
-import { join } from 'node:path'
-import type { AgentRuntimeBinding, AgentSessionMeta } from '@proma/shared'
+import { dirname, join } from 'node:path'
+import type { AgentRuntimeBinding, AgentSessionMeta, SDKMessage } from '@proma/shared'
 
 type AgentSessionManager = typeof import('./agent-session-manager')
 
@@ -42,10 +43,14 @@ function jsonl(rows: string[]): string {
   return rows.join('\n') + '\n'
 }
 
+function getAgentSessionJsonlPath(sessionId: string): string {
+  return join(tempHome, '.proma', 'agent-sessions', `${sessionId}.jsonl`)
+}
+
 function writeAgentSessionJsonl(sessionId: string, rows: string[]): void {
   const dir = join(tempHome, '.proma', 'agent-sessions')
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, `${sessionId}.jsonl`), jsonl(rows), 'utf-8')
+  writeFileSync(getAgentSessionJsonlPath(sessionId), jsonl(rows), 'utf-8')
 }
 
 function writeSdkSessionJsonl(sdkSessionId: string, rows: string[]): void {
@@ -165,6 +170,111 @@ describe('Agent 会话 JSONL 读取', () => {
 
     expect(() => manager.truncateSDKMessages('session-truncate-bad-line', 'assistant-1'))
       .toThrow('JSONL 第 2 行解析失败')
+  })
+})
+
+describe('Agent 会话 SDKMessage 原子替换', () => {
+  test('Given 已有缓存 When 用空列表替换 Then 留下空 JSONL 文件', () => {
+    const sessionId = 'session-replace-empty'
+    writeAgentSessionJsonl(sessionId, [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '旧消息' }] } }),
+    ])
+
+    const result = manager.replaceAgentSessionSDKMessages(sessionId, [])
+
+    expect(result).toBeUndefined()
+    expect(readFileSync(getAgentSessionJsonlPath(sessionId), 'utf-8')).toBe('')
+    expect(manager.getAgentSessionSDKMessages(sessionId)).toEqual([])
+  })
+
+  test('Given 普通 SDKMessage 与归档元数据 When 原子替换 Then 消息完整往返且索引不变', () => {
+    const sessionId = 'session-replace-round-trip'
+    const meta = createSessionMeta({
+      id: sessionId,
+      updatedAt: 987,
+      archived: true,
+    })
+    const messages = [
+      {
+        type: 'user',
+        message: { content: [{ type: 'text', text: '恢复问题' }] },
+        parent_tool_use_id: null,
+        session_id: 'thread-1',
+      },
+      {
+        type: 'assistant',
+        uuid: 'assistant-1',
+        message: { content: [{ type: 'text', text: '恢复回答' }] },
+        parent_tool_use_id: null,
+        session_id: 'thread-1',
+      },
+    ] as SDKMessage[]
+    writeAgentSessionsIndex([meta])
+    const indexBeforeReplace = readFileSync(getAgentSessionsIndexPath(), 'utf-8')
+
+    manager.replaceAgentSessionSDKMessages(sessionId, messages)
+
+    expect(manager.getAgentSessionSDKMessages(sessionId)).toEqual(messages)
+    expect(readFileSync(getAgentSessionsIndexPath(), 'utf-8')).toBe(indexBeforeReplace)
+    expect(statSync(getAgentSessionJsonlPath(sessionId)).mode & 0o777).toBe(0o600)
+  })
+
+  test('Given 超大 SDKMessage When 原子替换 Then 复用既有存储截断限制', () => {
+    const sessionId = 'session-replace-oversized'
+    const message = {
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: 'x'.repeat(300 * 1024) }] },
+      parent_tool_use_id: null,
+    } as SDKMessage
+
+    manager.replaceAgentSessionSDKMessages(sessionId, [message])
+
+    const stored = manager.getAgentSessionSDKMessages(sessionId)[0] as {
+      message: { content: Array<{ text: string }> }
+    }
+    const text = stored.message.content[0]!.text
+    expect(text).toContain('[内容已截断:')
+    expect(readFileSync(getAgentSessionJsonlPath(sessionId), 'utf-8').length).toBeLessThan(256 * 1024)
+  })
+
+  test('Given atomic rename 失败 When 替换缓存 Then 保留旧缓存并清理同目录 0600 临时文件', () => {
+    const sessionId = 'session-replace-failure'
+    const oldMessage = {
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: '仍需保留' }] },
+      parent_tool_use_id: null,
+    }
+    writeAgentSessionJsonl(sessionId, [JSON.stringify(oldMessage)])
+    const oldCache = readFileSync(getAgentSessionJsonlPath(sessionId), 'utf-8')
+    let temporaryPath: string | undefined
+    let targetPath: string | undefined
+    let temporaryMode: number | undefined
+    const renameSpy = spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      temporaryPath = String(source)
+      targetPath = String(destination)
+      temporaryMode = statSync(source).mode & 0o777
+      throw new Error('injected rename failure')
+    })
+    let caughtError: unknown
+
+    try {
+      manager.replaceAgentSessionSDKMessages(sessionId, [
+        { type: 'user', message: { content: '新缓存' } } as SDKMessage,
+      ])
+    } catch (error) {
+      caughtError = error
+    } finally {
+      renameSpy.mockRestore()
+    }
+
+    expect(caughtError).toBeInstanceOf(Error)
+    expect((caughtError as Error).message).toBe('替换 SDKMessage 失败')
+    expect(targetPath).toBe(getAgentSessionJsonlPath(sessionId))
+    expect(dirname(temporaryPath!)).toBe(dirname(targetPath!))
+    expect(temporaryMode).toBe(0o600)
+    expect(readFileSync(getAgentSessionJsonlPath(sessionId), 'utf-8')).toBe(oldCache)
+    expect(readdirSync(join(tempHome, '.proma', 'agent-sessions'))
+      .filter((name) => name.startsWith(`${sessionId}.jsonl.tmp-`))).toEqual([])
   })
 })
 
