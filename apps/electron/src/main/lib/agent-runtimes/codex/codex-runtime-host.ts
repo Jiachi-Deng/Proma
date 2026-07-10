@@ -110,6 +110,7 @@ export function createCodexRuntimeHost(options: CodexRuntimeHostOptions): CodexR
     supervisor,
     eventStore,
     resolveRunConfig: options.resolveRunConfig,
+    workspaceWriteEnabled: options.hostInteractionsEnabled ?? false,
     ...(hostInteractionCoordinator
       ? { hostInteractionLifecycle: hostInteractionCoordinator }
       : {}),

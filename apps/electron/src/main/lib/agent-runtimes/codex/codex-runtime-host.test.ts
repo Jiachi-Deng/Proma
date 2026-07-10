@@ -32,6 +32,8 @@ import type {
 import { CodexHostInteractionCoordinator } from './codex-host-interaction-coordinator'
 import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
 } from './codex-runtime-controller'
 import { CODEX_COMPAT_PROJECTION_VERSION } from './codex-compat-projector'
 import {
@@ -88,6 +90,10 @@ describe('Codex runtime host composition', () => {
     try {
       expect(readHostInternals(host).hostInteractionLifecycle).toBeUndefined()
       expect(transport.serverRequestHandler).toBeUndefined()
+      expect(() => host.controller.capabilities({
+        ...createBinding(),
+        capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+      })).toThrow('workspace-write execution policy is disabled')
 
       transport.send({
         id: 'disabled-request',
@@ -144,6 +150,10 @@ describe('Codex runtime host composition', () => {
         fileChanges: false,
         approvals: false,
       })
+      expect(host.controller.capabilities({
+        ...binding,
+        capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+      })).toEqual(CODEX_WORKSPACE_WRITE_CAPABILITIES)
       expect(primary.serverRequestHandler).toBeFunction()
       expect(work.serverRequestHandler).toBeFunction()
       expect(primary.serverRequestHandler).not.toBe(work.serverRequestHandler)
