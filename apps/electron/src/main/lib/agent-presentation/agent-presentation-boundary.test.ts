@@ -1,0 +1,51 @@
+import { describe, expect, test } from 'bun:test'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+
+const repoRoot = path.resolve(import.meta.dir, '../../../../../..')
+const productionRoots = [
+  'apps/electron/src/main',
+  'apps/electron/src/preload',
+  'apps/electron/src/renderer',
+] as const
+const dormantModuleNames = [
+  'claude-presentation-projector',
+  'codex-presentation-projector',
+  'presentation-sidecar-store',
+] as const
+
+function sourceFiles(root: string): string[] {
+  const result: string[] = []
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const absolutePath = path.join(directory, entry.name)
+      if (entry.isDirectory()) {
+        visit(absolutePath)
+      } else if (
+        /\.(?:ts|tsx)$/u.test(entry.name)
+        && !/\.test\.(?:ts|tsx)$/u.test(entry.name)
+      ) {
+        result.push(absolutePath)
+      }
+    }
+  }
+  visit(root)
+  return result
+}
+
+describe('Agent Presentation Phase 5 boundary', () => {
+  test('keeps projectors and sidecar outside every production caller', () => {
+    const callers: string[] = []
+
+    for (const relativeRoot of productionRoots) {
+      for (const filePath of sourceFiles(path.join(repoRoot, relativeRoot))) {
+        const source = readFileSync(filePath, 'utf8')
+        if (dormantModuleNames.some(moduleName => source.includes(moduleName))) {
+          callers.push(path.relative(repoRoot, filePath))
+        }
+      }
+    }
+
+    expect(callers).toEqual([])
+  })
+})
