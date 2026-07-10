@@ -44,6 +44,7 @@ export type RuntimeRouterErrorCode =
   | 'runtime_killed'
   | 'queue_unsupported'
   | 'binding_mismatch'
+  | 'session_active'
   | 'router_disposed'
 
 export class RuntimeRouterError extends Error {
@@ -191,6 +192,22 @@ export class RuntimeRouter {
   isActive(sessionId: string): boolean {
     const { controller } = this.registeredRoute(sessionId)
     return controller.isActive(sessionId)
+  }
+
+  /** Releases only the Router's immutable cache after an ephemeral session ends. */
+  releaseSession(sessionId: string): boolean {
+    this.assertNotDisposed()
+    for (const controller of this.controllers.values()) {
+      if (controller.isActive(sessionId)) {
+        throw new RuntimeRouterError(
+          'session_active',
+          `Cannot release an active Agent runtime session: sessionId=${sessionId}`,
+          controller.kind,
+          sessionId,
+        )
+      }
+    }
+    return this.bindings.delete(sessionId)
   }
 
   dispose(): Promise<void> {

@@ -81,6 +81,7 @@ describe('HostAgentRuntimeExecutor', () => {
     }])
     expect(fixture.registry.bindingFor('host-session').profileId).toBe('profile-private')
     await session.dispose()
+    expect(fixture.bridge.releaseCalls).toEqual(['host-session'])
     expect(fixture.registry.get('host-session')).toBeUndefined()
   })
 
@@ -165,6 +166,7 @@ describe('HostAgentRuntimeExecutor', () => {
 
     expect(fixture.bridge.inputs).toEqual([])
     expect(fixture.bridge.stopCalls).toEqual([])
+    expect(fixture.bridge.releaseCalls).toEqual(['host-session'])
     expect(fixture.registry.get('host-session')).toBeUndefined()
   })
 
@@ -194,6 +196,7 @@ describe('HostAgentRuntimeExecutor', () => {
 class FakeBridge implements HostAgentRuntimeBridge {
   readonly inputs: AgentSendInput[] = []
   readonly stopCalls: string[] = []
+  readonly releaseCalls: string[] = []
   nextBinding: AgentRuntimeBinding = binding()
   nextResult: AgentRunResult['status'] = 'completed'
   pauseRun = false
@@ -243,6 +246,11 @@ class FakeBridge implements HostAgentRuntimeBridge {
 
   isActive(sessionId: string): boolean {
     return this.active.has(sessionId)
+  }
+
+  releaseSession(sessionId: string): void {
+    if (this.active.has(sessionId)) throw new Error('cannot release active session')
+    this.releaseCalls.push(sessionId)
   }
 
   waitUntilStarted(): Promise<void> {

@@ -167,6 +167,25 @@ describe('RuntimeRouter', () => {
     expect(harness.bindCalls).toHaveLength(1)
   })
 
+  test('releases an inactive ephemeral binding cache but never an active session', () => {
+    const controller = new StubRuntimeController('codex-app-server')
+    const initial = binding('codex-app-server', { profileId: 'profile-1' })
+    const harness = createRouterHarness([controller], initial)
+    expect(harness.router.bindingFor(input.sessionId).profileId).toBe('profile-1')
+
+    controller.active = true
+    expect(() => harness.router.releaseSession(input.sessionId)).toThrow(
+      expect.objectContaining({ code: 'session_active' }),
+    )
+
+    controller.active = false
+    harness.bindings.set(input.sessionId, binding('codex-app-server', { profileId: 'profile-2' }))
+    expect(harness.router.bindingFor(input.sessionId).profileId).toBe('profile-1')
+    expect(harness.router.releaseSession(input.sessionId)).toBe(true)
+    expect(harness.router.bindingFor(input.sessionId).profileId).toBe('profile-2')
+    expect(harness.router.releaseSession('uncached-session')).toBe(false)
+  })
+
   test('rejects use after dispose and disposes every registered controller once', async () => {
     const claude = new StubRuntimeController('claude-sdk')
     const codex = new StubRuntimeController('codex-app-server')

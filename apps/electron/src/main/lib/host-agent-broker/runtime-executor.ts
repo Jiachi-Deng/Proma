@@ -37,6 +37,7 @@ export interface HostAgentRuntimeBridge {
   run(input: AgentSendInput, sink: AgentRuntimeEventSink): Promise<AgentRunResult>
   stop(sessionId: string): Promise<void>
   isActive(sessionId: string): boolean
+  releaseSession(sessionId: string): void
 }
 
 export interface HostAgentRuntimeExecutorOptions {
@@ -224,6 +225,7 @@ class RuntimeExecutionSession implements HostAgentExecutionSession {
         await this.bridge.stop(this.sessionId).catch(() => undefined)
       }
       await active?.done.catch(() => undefined)
+      this.bridge.releaseSession(this.sessionId)
       this.registry.remove(this.sessionId)
     })()
     return this.disposePromise
@@ -264,6 +266,7 @@ function isBridge(value: unknown): value is HostAgentRuntimeBridge {
     && typeof candidate.run === 'function'
     && typeof candidate.stop === 'function'
     && typeof candidate.isActive === 'function'
+    && typeof candidate.releaseSession === 'function'
 }
 
 function sameBinding(left: AgentRuntimeBinding, right: AgentRuntimeBinding): boolean {
