@@ -1,8 +1,11 @@
 import type {
+  CodexRuntimeApiKeyLoginInput,
   CodexRuntimeBindSessionInput,
   CodexRuntimeInstallProgressPayload,
 } from '@proma/shared'
 import type { CodexRuntimeInstallProgress } from './artifacts'
+
+const MAX_CODEX_API_KEY_LENGTH = 8 * 1024
 
 export function toRendererInstallProgress(
   progress: CodexRuntimeInstallProgress,
@@ -31,6 +34,25 @@ export function parseCodexRuntimeBindSessionInput(
     sessionId: parseCodexRuntimeOpaqueId(value.sessionId, 'sessionId'),
     profileId: parseCodexRuntimeOpaqueId(value.profileId, 'profileId'),
   }
+}
+
+export function parseCodexRuntimeApiKeyLoginInput(
+  value: unknown,
+): CodexRuntimeApiKeyLoginInput {
+  if (!isRecord(value)) throw new TypeError('Codex Runtime API Key input 必须是对象')
+  const keys = Object.keys(value)
+  if (keys.length !== 1 || keys[0] !== 'apiKey') {
+    throw new TypeError('Codex Runtime API Key input 字段无效')
+  }
+  if (
+    typeof value.apiKey !== 'string'
+    || value.apiKey.length === 0
+    || value.apiKey.length > MAX_CODEX_API_KEY_LENGTH
+    || /[^\x21-\x7e]/.test(value.apiKey)
+  ) {
+    throw new TypeError('Codex Runtime API Key 无效')
+  }
+  return { apiKey: value.apiKey }
 }
 
 export function parseCodexRuntimeOpaqueId(value: unknown, label: string): string {

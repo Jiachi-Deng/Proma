@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   AGENT_IPC_CHANNELS,
+  type CodexRuntimeApiKeyLoginInput,
   type CodexRuntimeBindSessionInput,
   type CodexRuntimeInstallProgressPayload,
   type CodexRuntimeInstallStage,
@@ -69,7 +70,11 @@ const contractShapeAssertions: [
     CodexRuntimeBindSessionInput,
     Readonly<{ sessionId: string; profileId: string }>
   >>,
-] = [true, true, true, true, true, true, true, true]
+  Assert<Equal<
+    CodexRuntimeApiKeyLoginInput,
+    Readonly<{ apiKey: string }>
+  >>,
+] = [true, true, true, true, true, true, true, true, true]
 
 const expectedChannels = {
   CODEX_RUNTIME_SNAPSHOT: 'agent:codex-runtime:snapshot',
@@ -79,6 +84,7 @@ const expectedChannels = {
   CODEX_RUNTIME_LOGIN_START: 'agent:codex-runtime:login-start',
   CODEX_RUNTIME_LOGIN_WAIT: 'agent:codex-runtime:login-wait',
   CODEX_RUNTIME_LOGIN_CANCEL: 'agent:codex-runtime:login-cancel',
+  CODEX_RUNTIME_API_KEY_LOGIN: 'agent:codex-runtime:api-key-login',
   CODEX_RUNTIME_ACCOUNT_REFRESH: 'agent:codex-runtime:account-refresh',
   CODEX_RUNTIME_LOGOUT: 'agent:codex-runtime:logout',
   CODEX_RUNTIME_BIND_SESSION: 'agent:codex-runtime:bind-session',
@@ -96,6 +102,6 @@ describe('Codex runtime setup shared contract', () => {
     )
 
     expect(actualChannels).toEqual(expectedChannels)
-    expect(new Set(Object.values(actualChannels)).size).toBe(10)
+    expect(new Set(Object.values(actualChannels)).size).toBe(11)
   })
 })

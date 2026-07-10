@@ -50,6 +50,11 @@ export interface CodexRuntimeLoginCompletion {
   readonly status: CodexRuntimeLoginCompletionStatus
 }
 
+/** 仅用于可信 setup IPC 的瞬时 API Key 输入；不得持久化或回显。 */
+export interface CodexRuntimeApiKeyLoginInput {
+  readonly apiKey: string
+}
+
 /** 将 Proma 会话绑定到 Codex profile 的 renderer 输入。 */
 export interface CodexRuntimeBindSessionInput {
   readonly sessionId: string

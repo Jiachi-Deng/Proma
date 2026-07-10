@@ -1610,6 +1610,8 @@ export const AGENT_IPC_CHANNELS = {
   CODEX_RUNTIME_LOGIN_WAIT: 'agent:codex-runtime:login-wait',
   /** 取消 Codex 登录 */
   CODEX_RUNTIME_LOGIN_CANCEL: 'agent:codex-runtime:login-cancel',
+  /** 使用 API Key 登录 Codex；输入只允许停留在可信 setup IPC */
+  CODEX_RUNTIME_API_KEY_LOGIN: 'agent:codex-runtime:api-key-login',
   /** 刷新 Codex account 状态 */
   CODEX_RUNTIME_ACCOUNT_REFRESH: 'agent:codex-runtime:account-refresh',
   /** 登出 Codex account */

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  parseCodexRuntimeApiKeyLoginInput,
   parseCodexRuntimeBindSessionInput,
   parseCodexRuntimeOpaqueId,
   toRendererInstallProgress,
@@ -48,5 +49,29 @@ describe('Codex runtime IPC contract', () => {
       expect(() => parseCodexRuntimeOpaqueId(value, 'loginId')).toThrow('loginId 无效')
     }
     expect(parseCodexRuntimeOpaqueId('login:valid-1', 'loginId')).toBe('login:valid-1')
+  })
+
+  test('accepts only one bounded printable API Key field without reflecting secrets', () => {
+    const apiKey = 'sk-test-secret-value'
+    expect(parseCodexRuntimeApiKeyLoginInput({ apiKey })).toEqual({ apiKey })
+
+    for (const value of [
+      null,
+      {},
+      { apiKey, profileId: 'profile-secret' },
+      { apiKey: '' },
+      { apiKey: ' padded' },
+      { apiKey: 'line\nbreak' },
+      { apiKey: 'x'.repeat(8 * 1024 + 1) },
+    ]) {
+      try {
+        parseCodexRuntimeApiKeyLoginInput(value)
+        throw new Error('Expected API Key input to fail')
+      } catch (error) {
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).not.toContain(apiKey)
+        expect((error as Error).message).not.toContain('profile-secret')
+      }
+    }
   })
 })
