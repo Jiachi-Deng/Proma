@@ -3,6 +3,7 @@ import { isAgentPresentationItem } from '@proma/shared'
 import type { AgentPresentationItem, SDKMessage, SDKToolUseBlock } from '@proma/shared'
 import { createAgentPresentationId } from './presentation-id'
 import {
+  projectClaudePresentationHistory,
   projectClaudePresentationMessage,
   type ClaudePresentationProjectionContext,
 } from './claude-presentation-projector'
@@ -370,5 +371,72 @@ describe('projectClaudePresentationMessage', () => {
     expect(projectClaudePresentationMessage(assistant([
       { type: 'text', text: 'bad\ud800' },
     ]), context())).toEqual([])
+  })
+})
+
+describe('projectClaudePresentationHistory', () => {
+  test('correlates tools and legacy records across one deterministic history replay', () => {
+    const bash = tool('history-bash', 'Bash', { command: 'bun test' })
+    const start = assistant([bash], { uuid: undefined })
+    delete (start as unknown as Record<string, unknown>).uuid
+    const result = user([{
+      type: 'tool_result',
+      tool_use_id: 'history-bash',
+      content: { status: 'ok' },
+    }], { uuid: undefined })
+    delete (result as unknown as Record<string, unknown>).uuid
+    const duplicateText = user([{ type: 'text', text: 'same legacy text' }], { uuid: undefined })
+    delete (duplicateText as unknown as Record<string, unknown>).uuid
+    const messages = [start, result, duplicateText, structuredClone(duplicateText)]
+    const projectionContext = {
+      sessionId: 'proma-session',
+      fallbackTimestamp: TIMESTAMP,
+    }
+
+    const first = projectClaudePresentationHistory(messages, projectionContext)
+    const replay = projectClaudePresentationHistory(structuredClone(messages), projectionContext)
+
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(first))
+    expect(first[0]).toMatchObject({ kind: 'tool', state: 'started', source: { sequence: 1 } })
+    expect(first[1]).toMatchObject({
+      id: first[0]!.id,
+      kind: 'tool',
+      state: 'completed',
+      output: { status: 'ok' },
+      source: { sequence: 2 },
+    })
+    expect(first[2]).toMatchObject({ kind: 'message', source: { sequence: 3 } })
+    expect(first[3]).toMatchObject({ kind: 'message', source: { sequence: 4 } })
+    expect(first[2]!.id).not.toBe(first[3]!.id)
+  })
+
+  test('fails closed for malformed history containers without invoking accessors', () => {
+    let getterCalls = 0
+    const accessorMessage = user([{ type: 'text', text: 'hidden' }]) as Record<string, unknown>
+    Object.defineProperty(accessorMessage, 'secret', {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return 'secret'
+      },
+    })
+    const projectionContext = {
+      sessionId: 'proma-session',
+      fallbackTimestamp: TIMESTAMP,
+    }
+
+    expect(projectClaudePresentationHistory(
+      [accessorMessage as SDKMessage],
+      projectionContext,
+    )).toEqual([])
+    expect(projectClaudePresentationHistory(
+      new Proxy([user([{ type: 'text', text: 'hidden' }])], {}),
+      projectionContext,
+    )).toEqual([])
+    expect(projectClaudePresentationHistory([], {
+      ...projectionContext,
+      unexpected: true,
+    } as typeof projectionContext)).toEqual([])
+    expect(getterCalls).toBe(0)
   })
 })

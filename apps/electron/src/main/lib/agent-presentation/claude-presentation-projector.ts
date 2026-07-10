@@ -70,6 +70,13 @@ export interface ClaudePresentationProjectionContext {
   readonly toolUseBlocks?: readonly SDKToolUseBlock[]
 }
 
+export interface ClaudePresentationHistoryProjectionContext {
+  /** Proma-owned session ID. */
+  readonly sessionId: string
+  /** Deterministic timestamp used only by legacy records without `_createdAt`. */
+  readonly fallbackTimestamp: number
+}
+
 /** Pure, fail-closed projection of one Claude SDK message. */
 export function projectClaudePresentationMessage(
   message: SDKMessage,
@@ -92,6 +99,75 @@ export function projectClaudePresentationMessage(
     default:
       return []
   }
+}
+
+/** Projects one ordered, persisted Claude history without exposing provider objects. */
+export function projectClaudePresentationHistory(
+  messages: readonly SDKMessage[],
+  context: ClaudePresentationHistoryProjectionContext,
+): AgentPresentationItem[] {
+  const parsedMessages = array(messages)
+  const parsedContext = parseHistoryContext(context)
+  if (!parsedMessages || !parsedContext) return []
+
+  const toolUseBlocks = collectHistoryToolUseBlocks(
+    parsedMessages,
+    parsedContext.fallbackTimestamp,
+  )
+  const projected: AgentPresentationItem[] = []
+  for (let sourceRecordIndex = 0; sourceRecordIndex < parsedMessages.length; sourceRecordIndex += 1) {
+    projected.push(...projectClaudePresentationMessage(
+      parsedMessages[sourceRecordIndex] as SDKMessage,
+      {
+        ...parsedContext,
+        sourceRecordIndex,
+        toolUseBlocks,
+      },
+    ))
+  }
+  return projected
+}
+
+function parseHistoryContext(value: unknown): ClaudePresentationHistoryProjectionContext | null {
+  const context = record(value)
+  if (
+    !context
+    || context.size !== 2
+    || !context.has('sessionId')
+    || !context.has('fallbackTimestamp')
+    || !isId(context.get('sessionId'))
+    || !isTimestamp(context.get('fallbackTimestamp'))
+  ) return null
+  return {
+    sessionId: context.get('sessionId') as string,
+    fallbackTimestamp: context.get('fallbackTimestamp') as number,
+  }
+}
+
+function collectHistoryToolUseBlocks(
+  messages: readonly unknown[],
+  fallbackTimestamp: number,
+): SDKToolUseBlock[] {
+  const tools: SDKToolUseBlock[] = []
+  for (const rawMessage of messages) {
+    const envelope = parseEnvelope(rawMessage, fallbackTimestamp)
+    if (!envelope || envelope.record.get('type') !== 'assistant') continue
+    const message = record(envelope.record.get('message'))
+    const content = message ? array(message.get('content')) : null
+    if (!content) continue
+
+    for (const rawBlock of content) {
+      const tool = parseTool(rawBlock)
+      if (!tool || tool.input === null || Array.isArray(tool.input)) continue
+      tools.push({
+        type: 'tool_use',
+        id: tool.callId,
+        name: tool.name,
+        input: tool.input as Record<string, unknown>,
+      })
+    }
+  }
+  return tools
 }
 
 function projectAssistant(envelope: Envelope, context: ParsedContext): AgentPresentationItem[] {
