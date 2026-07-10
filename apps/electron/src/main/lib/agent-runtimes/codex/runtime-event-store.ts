@@ -1,5 +1,6 @@
 import type { AgentRuntimeEvent } from '@proma/shared'
-import { mkdir, open, readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, lstat, mkdir, open, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 export const DEFAULT_RUNTIME_EVENT_MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -121,8 +122,13 @@ function enqueueRunOperation<T>(key: string, operation: () => Promise<T>): Promi
 }
 
 async function appendAndSync(filePath: string, data: Buffer): Promise<void> {
-  const handle = await open(filePath, 'a')
+  const handle = await open(
+    filePath,
+    constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+    0o600,
+  )
   try {
+    await handle.chmod(0o600)
     await handle.writeFile(data)
     await handle.sync()
   } finally {
@@ -131,7 +137,7 @@ async function appendAndSync(filePath: string, data: Buffer): Promise<void> {
 }
 
 async function truncateAndSync(filePath: string, size: number): Promise<void> {
-  const handle = await open(filePath, 'r+')
+  const handle = await open(filePath, constants.O_RDWR | constants.O_NOFOLLOW)
   try {
     await handle.truncate(size)
     await handle.sync()
@@ -212,7 +218,7 @@ export class RuntimeEventStore {
         )
       }
 
-      await mkdir(dirname(filePath), { recursive: true })
+      await this.ensurePrivateRunDirectory(dirname(filePath))
       await appendAndSync(filePath, serialized.line)
 
       state.eventIds.add(serialized.event.eventId)
@@ -319,6 +325,21 @@ export class RuntimeEventStore {
     return loaded.state
   }
 
+  private async ensurePrivateRunDirectory(runDirectory: string): Promise<void> {
+    await mkdir(this.rootDir, { recursive: true, mode: 0o700 })
+    const rootMetadata = await lstat(this.rootDir)
+    if (!rootMetadata.isDirectory() || rootMetadata.isSymbolicLink()) {
+      throw new RuntimeEventStoreError('invalid_path', 'Runtime event root must be a real directory')
+    }
+    await chmod(this.rootDir, 0o700)
+    await mkdir(runDirectory, { recursive: true, mode: 0o700 })
+    const runMetadata = await lstat(runDirectory)
+    if (!runMetadata.isDirectory() || runMetadata.isSymbolicLink()) {
+      throw new RuntimeEventStoreError('invalid_path', 'Runtime event session path must be a real directory')
+    }
+    await chmod(runDirectory, 0o700)
+  }
+
   private async fileFingerprint(filePath: string): Promise<FileFingerprint | null> {
     try {
       const metadata = await stat(filePath)
@@ -351,6 +372,10 @@ export class RuntimeEventStore {
   ): Promise<LoadedRun> {
     let contents: Buffer
     try {
+      const metadata = await lstat(filePath)
+      if (!metadata.isFile() || metadata.isSymbolicLink()) {
+        throw new RuntimeEventStoreError('corrupt_log', 'Runtime event log must be a regular file')
+      }
       contents = await readFile(filePath)
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') {

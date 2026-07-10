@@ -6,6 +6,8 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -71,6 +73,9 @@ describe('RuntimeEventStore', () => {
     const filePath = firstStore.getRunFilePath('session-1', 'run-1')
     expect(filePath).toBe(join(root, 'session-1', 'run-1.jsonl'))
     expect(readFileSync(filePath, 'utf8')).toBe(`${JSON.stringify(first)}\n`)
+    expect(statSync(root).mode & 0o777).toBe(0o700)
+    expect(statSync(dirname(filePath)).mode & 0o777).toBe(0o700)
+    expect(statSync(filePath).mode & 0o777).toBe(0o600)
 
     await firstStore.append(second)
     const restartedStore = new RuntimeEventStore({ rootDir: root })
@@ -225,5 +230,16 @@ describe('RuntimeEventStore', () => {
       .toMatchObject({ code: 'invalid_path' })
     expect(existsSync(outsidePath)).toBe(false)
     expect(existsSync(dirname(outsidePath))).toBe(false)
+  })
+
+  test('rejects a symlinked session directory instead of following it outside storage', async () => {
+    const root = createRoot()
+    const outside = createRoot()
+    symlinkSync(outside, join(root, 'session-1'))
+    const store = new RuntimeEventStore(root)
+
+    expect(await rejectionOf(store.append(runtimeEvent(1))))
+      .toMatchObject({ code: 'invalid_path' })
+    expect(existsSync(join(outside, 'run-1.jsonl'))).toBe(false)
   })
 })
