@@ -228,6 +228,13 @@ async function createSignedCatalogFixture(): Promise<{
       },
       buildInputs: resolveReleaseBuildInputs(),
     })
+    for (const artifact of assembly.artifacts) {
+      const flatAssetPath = path.join(releaseDir, path.basename(artifact.path))
+      if (existsSync(flatAssetPath)) {
+        throw new Error(`duplicate flattened release asset: ${path.basename(artifact.path)}`)
+      }
+      copyFileSync(artifact.path, flatAssetPath)
+    }
     const catalogContent = readFileSync(assembly.catalogPath, 'utf-8')
     const signaturePath = `${assembly.catalogPath}.sig`
     writeFileSync(signaturePath, sign(null, Buffer.from(catalogContent, 'utf-8'), privateKey).toString('base64'), 'utf-8')
