@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  AGENT_IPC_CHANNELS,
   AGENT_PRESENTATION_PROJECTION_VERSION,
   AGENT_PRESENTATION_SCHEMA_VERSION,
   isAgentPresentationItem,
@@ -120,6 +121,11 @@ const validItems = [
 ] as const satisfies readonly AgentPresentationItem[]
 
 describe('Agent presentation shared contract', () => {
+  test('locks the presentation retrieval IPC channel independently from SDK messages', () => {
+    expect(AGENT_IPC_CHANNELS.GET_PRESENTATION_ITEMS).toBe('agent:get-presentation-items')
+    expect(AGENT_IPC_CHANNELS.GET_PRESENTATION_ITEMS).not.toBe(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES)
+  })
+
   test('exports v1 constants and the exact seven-kind union', () => {
     expect(AGENT_PRESENTATION_SCHEMA_VERSION).toBe(1)
     expect(AGENT_PRESENTATION_PROJECTION_VERSION).toBe(1)

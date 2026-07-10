@@ -1372,6 +1372,8 @@ export const AGENT_IPC_CHANNELS = {
   CREATE_SESSION: 'agent:create-session',
   /** 获取会话 SDKMessage（Phase 4 新格式） */
   GET_SDK_MESSAGES: 'agent:get-sdk-messages',
+  /** 获取会话 Presentation items */
+  GET_PRESENTATION_ITEMS: 'agent:get-presentation-items',
   /** 更新会话标题 */
   UPDATE_TITLE: 'agent:update-title',
   /** 删除会话 */
