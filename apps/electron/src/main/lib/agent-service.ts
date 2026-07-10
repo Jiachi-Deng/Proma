@@ -34,6 +34,7 @@ import type {
   AgentRuntimeBinding,
   AgentRuntimeController,
   AgentRunResult,
+  SDKMessage,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
   CodexRuntimeSetupSnapshot,
@@ -51,7 +52,9 @@ import {
   attachAgentSessionProviderSessionId,
   bindAgentSessionRuntimeBinding,
   getAgentSessionMessages,
+  getAgentSessionSDKMessages,
   getAgentSessionMeta,
+  replaceAgentSessionSDKMessages,
   resolveAgentSessionRuntimeBinding,
   updateAgentSessionMeta,
 } from './agent-session-manager'
@@ -62,6 +65,7 @@ import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
 } from './agent-runtimes/codex/codex-runtime-controller'
 import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
+import { needsProjectionRebuild } from './agent-runtimes/codex/codex-runtime-recovery'
 import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifacts'
 import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metadata'
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
@@ -401,6 +405,12 @@ export async function bindInternalCodexRuntimeSession(
     }
     throw new Error(`Agent 会话 runtime binding 已锁定，不能更改: ${sessionId}`)
   }
+  if (meta.sdkSessionId || getAgentSessionSDKMessages(sessionId).length > 0) {
+    throw new Error(`Codex Runtime 只能绑定空会话: ${sessionId}`)
+  }
+  if (isRuntimeSessionActive(sessionId)) {
+    throw new Error(`Agent 会话正在运行，不能绑定 Codex Runtime: ${sessionId}`)
+  }
 
   return bindAgentSessionRuntimeBinding(sessionId, {
     schemaVersion: 1,
@@ -412,6 +422,30 @@ export async function bindInternalCodexRuntimeSession(
     capabilitySetVersion: CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
     boundAt: Date.now(),
   })
+}
+
+/**
+ * Codex Runtime Event 是事实源；SDKMessage 只是现有 UI 的可重建缓存。
+ * 活动 turn 期间由 live stream + append 路径负责展示，避免恢复覆盖并发写入。
+ */
+export async function getAgentSessionRuntimeSDKMessages(
+  sessionId: string,
+): Promise<SDKMessage[]> {
+  const cached = getAgentSessionSDKMessages(sessionId)
+  if (!runtimeFeaturePolicy.agentRuntimeRouter || !codexRuntimeHost) return cached
+
+  const binding = getAgentSessionMeta(sessionId)?.runtimeBinding
+  if (binding?.kind !== 'codex-app-server') return cached
+  if (runtimeRouter.isActive(sessionId)) return cached
+
+  const recovered = await codexRuntimeHost.recoverSession(sessionId)
+  if (!needsProjectionRebuild(cached, recovered.messages)) return recovered.messages
+
+  // recoverSession awaits filesystem I/O; re-check synchronously before replacing
+  // the cache so a turn that started meanwhile keeps sole ownership of appends.
+  if (runtimeRouter.isActive(sessionId)) return getAgentSessionSDKMessages(sessionId)
+  replaceAgentSessionSDKMessages(sessionId, recovered.messages)
+  return recovered.messages
 }
 
 function isRuntimeSessionActive(sessionId: string): boolean {

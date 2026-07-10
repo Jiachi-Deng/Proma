@@ -159,6 +159,25 @@ describe('Agent service runtime boundary', () => {
     expect(functionBody('isRuntimeSessionActive')).toContain('runtimeRouter.isActive(sessionId)')
     expect(functionBody('stopAllAgents')).toContain('runtimeRouter.dispose()')
   })
+
+  test('rebuilds inactive Codex SDKMessage cache from Runtime Events without fallback', () => {
+    const recovery = functionBody('getAgentSessionRuntimeSDKMessages')
+    expect(recovery).toContain("binding?.kind !== 'codex-app-server'")
+    expect(countOccurrences(recovery, 'runtimeRouter.isActive(sessionId)')).toBe(2)
+    expect(recovery).toContain('codexRuntimeHost.recoverSession(sessionId)')
+    expect(recovery).toContain('needsProjectionRebuild(cached, recovered.messages)')
+    expect(recovery).toContain('replaceAgentSessionSDKMessages(sessionId, recovered.messages)')
+    expect(recovery).not.toContain('claudeRuntimeController')
+    expect(recovery).not.toContain('orchestrator')
+  })
+
+  test('allows a new Codex binding only on an idle empty session', () => {
+    const binding = functionBody('bindInternalCodexRuntimeSession')
+    expect(binding).toContain('meta.sdkSessionId')
+    expect(binding).toContain('getAgentSessionSDKMessages(sessionId).length > 0')
+    expect(binding).toContain('isRuntimeSessionActive(sessionId)')
+    expect(binding).toContain('只能绑定空会话')
+  })
 })
 
 function namedFunction(name: string): ts.FunctionDeclaration {
