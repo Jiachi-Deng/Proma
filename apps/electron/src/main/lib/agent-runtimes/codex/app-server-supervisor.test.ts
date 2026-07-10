@@ -75,7 +75,8 @@ describe('CodexAppServerSupervisor', () => {
     fixture.transports[0]!.resolveInitialize()
     const [first, second] = await Promise.all([firstPromise, secondPromise])
 
-    expect(first.transport).toBe(second.transport)
+    expect(first.transport).not.toBe(second.transport)
+    expect(fixture.transports).toHaveLength(1)
     expect(fixture.transports[0]!.trace).toEqual([
       'request:initialize',
       'notify:initialized',
@@ -137,6 +138,35 @@ describe('CodexAppServerSupervisor', () => {
     second.release()
     third.release()
     lease.release()
+  })
+
+  test('requires a turn lease, permits one turn start, and revokes released transport views', async () => {
+    fixture = createFixture()
+    const profileLease = await fixture.supervisor.getProfileLease(createProfile('guarded'))
+    const rawTransport = fixture.transports[0]!
+
+    expect('dispose' in profileLease.transport).toBe(false)
+    await expect(profileLease.transport.request('turn/start', {})).rejects.toMatchObject({
+      code: 'turn_lease_required',
+    })
+    expect(rawTransport.requestLog.some((entry) => entry.method === 'turn/start')).toBe(false)
+
+    const turnLease = await profileLease.acquireTurn()
+    await turnLease.transport.request('turn/start', { threadId: 'thread-1' })
+    await expect(turnLease.transport.request('turn/start', { threadId: 'thread-2' }))
+      .rejects.toMatchObject({ code: 'turn_already_started' })
+    expect(rawTransport.requestLog.filter((entry) => entry.method === 'turn/start')).toHaveLength(1)
+
+    turnLease.release()
+    await expect(turnLease.transport.request('thread/list', {})).rejects.toMatchObject({
+      code: 'lease_released',
+    })
+    profileLease.release()
+    await expect(profileLease.transport.request('account/read', {})).rejects.toMatchObject({
+      code: 'lease_released',
+    })
+
+    await fixture.supervisor.dispose()
   })
 
   test('resets the ten-minute idle deadline on reacquire and then terminates gracefully', async () => {

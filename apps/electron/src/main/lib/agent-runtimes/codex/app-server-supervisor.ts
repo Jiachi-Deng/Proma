@@ -86,9 +86,14 @@ export type CodexAppServerProcessFactory = (
   spec: Readonly<CodexAppServerSpawnSpec>,
 ) => CodexAppServerProcess | Promise<CodexAppServerProcess>
 
-export type CodexAppServerTransport = Pick<
+export type CodexAppServerClientTransport = Pick<
   AppServerTransport,
-  'request' | 'notify' | 'subscribeNotifications' | 'dispose'
+  'request' | 'notify' | 'subscribeNotifications'
+>
+
+export type CodexAppServerTransport = CodexAppServerClientTransport & Pick<
+  AppServerTransport,
+  'dispose'
 >
 
 export type CodexAppServerTransportFactory = (io: Readonly<{
@@ -128,16 +133,16 @@ export interface CodexAppServerSupervisorOptions {
 }
 
 export interface CodexAppServerTurnLease {
-  readonly transport: CodexAppServerTransport
+  readonly transport: CodexAppServerClientTransport
   release(): void
 }
 
 export interface CodexAppServerProfileLease {
   readonly profileId: string
   readonly codexHome: string
-  readonly transport: CodexAppServerTransport
+  readonly transport: CodexAppServerClientTransport
   acquireTurn(): Promise<CodexAppServerTurnLease>
-  withTurn<T>(operation: (transport: CodexAppServerTransport) => Promise<T>): Promise<T>
+  withTurn<T>(operation: (transport: CodexAppServerClientTransport) => Promise<T>): Promise<T>
   release(): void
 }
 
@@ -148,6 +153,8 @@ export type CodexAppServerSupervisorErrorCode =
   | 'profile_mismatch'
   | 'stale_lease'
   | 'lease_released'
+  | 'turn_lease_required'
+  | 'turn_already_started'
   | 'crash_loop'
   | 'startup_failed'
 
@@ -194,6 +201,7 @@ interface ServerGeneration {
 
 interface ProfileLeaseState {
   readonly generation: ServerGeneration
+  closeTransportView?: () => void
   released: boolean
 }
 
@@ -467,14 +475,19 @@ export class CodexAppServerSupervisor {
 
   private createProfileLease(generation: ServerGeneration): CodexAppServerProfileLease {
     const owner: ProfileLeaseState = { generation, released: false }
-    const transport = requireTransport(generation)
+    const transportView = this.createTransportView(
+      generation,
+      () => this.profileLeaseError(owner),
+      false,
+    )
+    owner.closeTransportView = transportView.close
 
     return Object.freeze({
       profileId: generation.profile.id,
       codexHome: generation.profile.codexHome,
-      transport,
+      transport: transportView.transport,
       acquireTurn: async () => this.acquireTurn(owner),
-      withTurn: async <T>(operation: (value: CodexAppServerTransport) => Promise<T>) => {
+      withTurn: async <T>(operation: (value: CodexAppServerClientTransport) => Promise<T>) => {
         const turn = await this.acquireTurn(owner)
         try {
           return await operation(turn.transport)
@@ -510,11 +523,19 @@ export class CodexAppServerSupervisor {
 
   private createTurnLease(generation: ServerGeneration): CodexAppServerTurnLease {
     let released = false
+    const transportView = this.createTransportView(
+      generation,
+      () => released
+        ? leaseReleasedError(generation.profile.id)
+        : this.generationError(generation),
+      true,
+    )
     return Object.freeze({
-      transport: requireTransport(generation),
+      transport: transportView.transport,
       release: () => {
         if (released) return
         released = true
+        transportView.close()
         generation.activeTurns = Math.max(0, generation.activeTurns - 1)
         this.drainTurnWaiters(generation)
         this.scheduleIdleIfUnused(generation)
@@ -541,6 +562,7 @@ export class CodexAppServerSupervisor {
   private releaseProfileLease(owner: ProfileLeaseState): void {
     if (owner.released) return
     owner.released = true
+    owner.closeTransportView?.()
     const generation = owner.generation
     generation.leaseCount = Math.max(0, generation.leaseCount - 1)
 
@@ -551,6 +573,87 @@ export class CodexAppServerSupervisor {
     }
     generation.turnWaiters = retained
     this.scheduleIdleIfUnused(generation)
+  }
+
+  private createTransportView(
+    generation: ServerGeneration,
+    leaseError: () => Error | undefined,
+    allowTurnStart: boolean,
+  ): { transport: CodexAppServerClientTransport; close(): void } {
+    const source = requireTransport(generation)
+    const subscriptions = new Set<() => void>()
+    let turnStarted = false
+
+    const request: CodexAppServerClientTransport['request'] = async <TResult = unknown>(
+      method: string,
+      params?: unknown,
+      options?: Parameters<CodexAppServerTransport['request']>[2],
+    ): Promise<TResult> => {
+      const unavailable = leaseError()
+      if (unavailable) throw unavailable
+      if (method !== 'turn/start') return source.request<TResult>(method, params, options)
+      if (!allowTurnStart) {
+        throw new CodexAppServerSupervisorError(
+          'turn_lease_required',
+          'Codex turn/start requires an acquired turn lease',
+        )
+      }
+      if (turnStarted) {
+        throw new CodexAppServerSupervisorError(
+          'turn_already_started',
+          'Codex turn lease may start only one turn',
+        )
+      }
+
+      turnStarted = true
+      try {
+        return await source.request<TResult>(method, params, options)
+      } catch (error) {
+        turnStarted = false
+        throw error
+      }
+    }
+
+    const transport: CodexAppServerClientTransport = Object.freeze({
+      request,
+      notify: (method, params) => {
+        const unavailable = leaseError()
+        return unavailable
+          ? Promise.reject(unavailable)
+          : source.notify(method, params)
+      },
+      subscribeNotifications: (handler) => {
+        const unavailable = leaseError()
+        if (unavailable) throw unavailable
+        const unsubscribe = source.subscribeNotifications(handler)
+        subscriptions.add(unsubscribe)
+        let subscribed = true
+        return () => {
+          if (!subscribed) return
+          subscribed = false
+          subscriptions.delete(unsubscribe)
+          unsubscribe()
+        }
+      },
+    })
+
+    return {
+      transport,
+      close: () => {
+        for (const unsubscribe of subscriptions) unsubscribe()
+        subscriptions.clear()
+      },
+    }
+  }
+
+  private profileLeaseError(owner: ProfileLeaseState): Error | undefined {
+    if (owner.released) return leaseReleasedError(owner.generation.profile.id)
+    return this.generationError(owner.generation)
+  }
+
+  private generationError(generation: ServerGeneration): Error | undefined {
+    if (generation.status === 'running' && generation.profile.current === generation) return undefined
+    return staleLeaseError(generation.profile.id)
   }
 
   private scheduleIdleIfUnused(generation: ServerGeneration): void {
