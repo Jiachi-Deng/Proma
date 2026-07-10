@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { isAgentRuntimeBinding } from '@proma/shared'
 import type {
+  AgentQueueMessageInput,
   AgentRunResult,
   AgentRuntimeBinding,
   AgentRuntimeCapabilities,
@@ -34,9 +35,12 @@ import type { ThreadStartParams } from './protocol/0.139.0/v2/ThreadStartParams'
 import type { ThreadStartResponse } from './protocol/0.139.0/v2/ThreadStartResponse'
 import type { TurnStartParams } from './protocol/0.139.0/v2/TurnStartParams'
 import type { TurnStartResponse } from './protocol/0.139.0/v2/TurnStartResponse'
+import type { TurnSteerParams } from './protocol/0.139.0/v2/TurnSteerParams'
+import type { TurnSteerResponse } from './protocol/0.139.0/v2/TurnSteerResponse'
 import { CODEX_APP_SERVER_PROTOCOL } from './protocol-metadata'
 import {
   CODEX_READ_ONLY_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
   resolveCodexExecutionPolicy,
   type CodexExecutionPolicy,
 } from './codex-execution-policy'
@@ -46,12 +50,25 @@ export {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
   CODEX_WORKSPACE_WRITE_CAPABILITIES,
   CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
 } from './codex-execution-policy'
 
 export const DEFAULT_CODEX_TURN_TIMEOUT_MS = 30 * 60_000
 export const DEFAULT_CODEX_MAX_BUFFERED_NOTIFICATIONS = 1_024
 /** Backward-compatible name for the original read-only capability set. */
 export const CODEX_RUNTIME_CAPABILITIES = CODEX_READ_ONLY_CAPABILITIES
+
+const CODEX_QUEUE_INPUT_FIELDS: ReadonlySet<string> = new Set([
+  'sessionId',
+  'userMessage',
+  'rawUserMessage',
+  'uuid',
+  'interrupt',
+  'mentionedSkills',
+  'mentionedMcpServers',
+  'mentionedSessionIds',
+])
 
 export interface CodexRuntimeRunConfig {
   cwd: string
@@ -359,6 +376,61 @@ export class CodexRuntimeController implements AgentRuntimeController {
       return this.interrupt(state, true)
     })
     return state.stopPromise
+  }
+
+  async queue(input: AgentQueueMessageInput): Promise<void> {
+    this.assertNotDisposed()
+    this.assertSupportedQueueInput(input)
+
+    const state = this.activeRuns.get(input.sessionId)
+    if (!state) {
+      throw new Error('Codex queue requires an active workspace-write turn')
+    }
+    if (
+      state.binding.capabilitySetVersion !== CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
+      || state.executionPolicy.capabilitySetVersion !== CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
+      || !state.executionPolicy.capabilities.queue
+    ) {
+      throw new Error('Codex queue capability requires a workspace-write binding')
+    }
+
+    const { threadId, turnId, turnLease } = state
+    if (
+      state.closing
+      || state.closed
+      || state.terminalSeen
+      || state.stopRequested
+      || state.interruptPromise
+      || !turnLease
+      || !threadId
+      || !turnId
+    ) {
+      throw new Error('Codex queue requires an active turn with verified threadId and turnId')
+    }
+
+    const params: TurnSteerParams = {
+      threadId,
+      input: [{ type: 'text', text: input.userMessage, text_elements: [] }],
+      expectedTurnId: turnId,
+    }
+
+    let response: TurnSteerResponse
+    try {
+      response = await this.guarded(
+        state,
+        turnLease.transport.request<TurnSteerResponse>('turn/steer', params),
+      )
+    } catch {
+      throw new Error('Codex turn/steer request failed')
+    }
+
+    const acceptedTurnId = requireResponseId(
+      response?.turnId,
+      'Codex turn/steer response turn id',
+    )
+    if (acceptedTurnId !== turnId) {
+      throw new Error('Codex turn/steer accepted a different active turn')
+    }
   }
 
   isActive(sessionId: string): boolean {
@@ -884,6 +956,34 @@ export class CodexRuntimeController implements AgentRuntimeController {
     }
   }
 
+  private assertSupportedQueueInput(input: AgentQueueMessageInput): void {
+    if (
+      !isRecord(input)
+      || typeof input.sessionId !== 'string'
+      || input.sessionId.length === 0
+      || typeof input.userMessage !== 'string'
+      || input.userMessage.length === 0
+      || (input.rawUserMessage !== undefined && typeof input.rawUserMessage !== 'string')
+      || (input.uuid !== undefined && typeof input.uuid !== 'string')
+      || (input.interrupt !== undefined && typeof input.interrupt !== 'boolean')
+    ) {
+      throw new Error('Codex queue input is invalid')
+    }
+    if (input.interrupt) {
+      throw new Error(
+        'Codex queue interrupt=true is unsupported because turn/steer cannot preserve interrupt semantics',
+      )
+    }
+    if (
+      Object.keys(input).some(key => !CODEX_QUEUE_INPUT_FIELDS.has(key))
+      || hasUnsupportedMentions(input.mentionedSkills)
+      || hasUnsupportedMentions(input.mentionedMcpServers)
+      || hasUnsupportedMentions(input.mentionedSessionIds)
+    ) {
+      throw new Error('Codex queue does not support mentions or custom input capabilities')
+    }
+  }
+
   private requireRuntimeProfile(
     expectedId: string,
     profile: CodexAppServerProfile,
@@ -980,6 +1080,10 @@ function requireResponseId(value: unknown, label: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasUnsupportedMentions(value: unknown): boolean {
+  return value !== undefined && (!Array.isArray(value) || value.length > 0)
 }
 
 function toError(error: unknown): Error {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type {
+  AgentQueueMessageInput,
   AgentRuntimeBinding,
   AgentRuntimeController,
   AgentRuntimeEvent,
@@ -24,6 +25,8 @@ import {
   CODEX_RUNTIME_CAPABILITIES,
   CODEX_WORKSPACE_WRITE_CAPABILITIES,
   CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
   CodexRuntimeController,
   type CodexRuntimeControllerOptions,
   type CodexRuntimeEventStore,
@@ -50,6 +53,11 @@ const newThreadBinding: AgentRuntimeBinding = {
 const workspaceWriteBinding: AgentRuntimeBinding = {
   ...newThreadBinding,
   capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+}
+
+const workspaceWriteV2Binding: AgentRuntimeBinding = {
+  ...newThreadBinding,
+  capabilitySetVersion: CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
 }
 
 describe('CodexRuntimeController', () => {
@@ -382,6 +390,208 @@ describe('CodexRuntimeController', () => {
     ))).toHaveLength(1)
   })
 
+  test('steers an active workspace-write turn without persisting queue-only metadata', async () => {
+    const rawSecret = 'raw-queue-secret-value'
+    const clientUuid = 'queue-client-uuid'
+    const queuedMessage = 'Focus on the failing tests first.'
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness(workspaceWriteV2HarnessOptions(lifecycle))
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    const persistedEventCount = harness.store.events.length
+
+    await expect(harness.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: queuedMessage,
+      rawUserMessage: rawSecret,
+      uuid: clientUuid,
+      interrupt: false,
+    })).resolves.toBeUndefined()
+
+    expect(harness.transport.requestParams('turn/steer')).toEqual({
+      threadId: 'thread-new',
+      input: [{
+        type: 'text',
+        text: queuedMessage,
+        text_elements: [],
+      }],
+      expectedTurnId: 'turn-1',
+    })
+    expect(harness.transport.requests.filter(({ method }) => (
+      method === 'turn/interrupt'
+    ))).toHaveLength(0)
+    expect(harness.store.events).toHaveLength(persistedEventCount)
+    expect(JSON.stringify(harness.transport.requestParams('turn/steer'))).not.toContain(rawSecret)
+    expect(JSON.stringify(harness.transport.requestParams('turn/steer'))).not.toContain(clientUuid)
+    expect(JSON.stringify(harness.store.events)).not.toContain(rawSecret)
+
+    harness.transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+  })
+
+  test('fails closed when queue has no active run or the active turn id is not ready', async () => {
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const inactive = createHarness(workspaceWriteHarnessOptions(lifecycle))
+    await expect(inactive.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Do not send this.',
+    })).rejects.toThrow('requires an active workspace-write turn')
+    expect(inactive.transport.requests).toEqual([])
+
+    const transport = new FakeTransport()
+    transport.deferTurnStartResponse()
+    const pending = createHarness({
+      ...workspaceWriteV2HarnessOptions(new FakeHostInteractionLifecycle()),
+      transport,
+    })
+    const runPromise = pending.controller.run(input, event => {
+      pending.delivered.push(event)
+    })
+    await waitForRequest(transport, 'turn/start')
+
+    try {
+      await expect(pending.controller.queue({
+        sessionId: input.sessionId,
+        userMessage: 'Do not send this either.',
+      })).rejects.toThrow('verified threadId and turnId')
+      expect(transport.requests.filter(({ method }) => method === 'turn/steer')).toEqual([])
+    } finally {
+      transport.resolveTurnStartResponse()
+    }
+
+    transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+  })
+
+  test('enforces versioned workspace-write queue capability below the caller', async () => {
+    const readOnly = createHarness()
+    const readOnlyRun = readOnly.controller.run(input, event => {
+      readOnly.delivered.push(event)
+    })
+    await waitForRequest(readOnly.transport, 'turn/start')
+
+    await expect(readOnly.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Do not steer a read-only turn.',
+    })).rejects.toThrow('queue capability requires a workspace-write binding')
+    expect(readOnly.transport.requests.filter(({ method }) => method === 'turn/steer')).toEqual([])
+
+    readOnly.transport.complete('completed')
+    await expect(readOnlyRun).resolves.toMatchObject({ status: 'completed' })
+
+    const legacy = createHarness(workspaceWriteHarnessOptions(
+      new FakeHostInteractionLifecycle(),
+    ))
+    const legacyRun = legacy.controller.run(input, event => {
+      legacy.delivered.push(event)
+    })
+    await waitForRequest(legacy.transport, 'turn/start')
+
+    await expect(legacy.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Do not upgrade a legacy workspace-write binding in place.',
+    })).rejects.toThrow('queue capability requires a workspace-write binding')
+    expect(legacy.transport.requests.filter(({ method }) => method === 'turn/steer')).toEqual([])
+
+    legacy.transport.complete('completed')
+    await expect(legacyRun).resolves.toMatchObject({ status: 'completed' })
+  })
+
+  test('rejects interrupt, mentions, and custom queue capabilities without side effects', async () => {
+    const secret = 'queue-capability-secret'
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness(workspaceWriteV2HarnessOptions(lifecycle))
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+
+    await expect(harness.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Interrupt and continue.',
+      interrupt: true,
+    })).rejects.toThrow('turn/steer cannot preserve interrupt semantics')
+
+    const mentionInputs: AgentQueueMessageInput[] = [
+      {
+        sessionId: input.sessionId,
+        userMessage: 'Use a skill.',
+        mentionedSkills: [secret],
+      },
+      {
+        sessionId: input.sessionId,
+        userMessage: 'Use an MCP server.',
+        mentionedMcpServers: [secret],
+      },
+      {
+        sessionId: input.sessionId,
+        userMessage: 'Mention another session.',
+        mentionedSessionIds: [secret],
+      },
+    ]
+    for (const queued of mentionInputs) {
+      await expect(harness.controller.queue(queued)).rejects.toThrow(
+        'does not support mentions or custom input capabilities',
+      )
+    }
+
+    const customInput = {
+      sessionId: input.sessionId,
+      userMessage: 'Use a custom capability.',
+      customMcpServers: { private: { token: secret } },
+    } as AgentQueueMessageInput
+    await expect(harness.controller.queue(customInput)).rejects.toThrow(
+      'does not support mentions or custom input capabilities',
+    )
+
+    expect(harness.transport.requests.filter(({ method }) => (
+      method === 'turn/steer' || method === 'turn/interrupt'
+    ))).toEqual([])
+    expect(JSON.stringify(harness.store.events)).not.toContain(secret)
+
+    harness.transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+  })
+
+  test('redacts provider failures and rejects a steer response for another turn', async () => {
+    const providerSecret = 'provider-steer-secret'
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const transport = new FakeTransport()
+    transport.turnSteerError = new Error(providerSecret)
+    const harness = createHarness({
+      ...workspaceWriteV2HarnessOptions(lifecycle),
+      transport,
+    })
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForRequest(transport, 'turn/start')
+
+    const providerFailure = await harness.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Steer safely.',
+    }).then(
+      () => undefined,
+      error => error as Error,
+    )
+    expect(providerFailure?.message).toBe('Codex turn/steer request failed')
+    expect(providerFailure?.message).not.toContain(providerSecret)
+
+    transport.turnSteerError = undefined
+    transport.turnSteerResponseTurnId = 'turn-other'
+    await expect(harness.controller.queue({
+      sessionId: input.sessionId,
+      userMessage: 'Keep the active turn precondition.',
+    })).rejects.toThrow('accepted a different active turn')
+    expect(transport.requests.filter(({ method }) => method === 'turn/steer')).toHaveLength(2)
+    expect(JSON.stringify(harness.store.events)).not.toContain(providerSecret)
+
+    transport.complete('completed')
+    await expect(runPromise).resolves.toMatchObject({ status: 'completed' })
+  })
+
   test('closes an early-stopped run exactly once after a later lifecycle begin', async () => {
     const configStarted = createDeferred<void>()
     const configResult = createDeferred<{ cwd: string; model: string }>()
@@ -546,7 +756,10 @@ describe('CodexRuntimeController', () => {
     expect(harness.controller.capabilities(workspaceWriteBinding)).toEqual(
       CODEX_WORKSPACE_WRITE_CAPABILITIES,
     )
-    expect(contract.queue).toBeUndefined()
+    expect(harness.controller.capabilities(workspaceWriteV2Binding)).toEqual(
+      CODEX_WORKSPACE_WRITE_V2_CAPABILITIES,
+    )
+    expect(contract.queue).toBeFunction()
     expect(() => harness.controller.capabilities({
       ...newThreadBinding,
       kind: 'claude-sdk',
@@ -801,6 +1014,16 @@ function workspaceWriteHarnessOptions(
   }
 }
 
+function workspaceWriteV2HarnessOptions(
+  lifecycle: CodexHostInteractionRunLifecycle,
+): HarnessOptions {
+  return {
+    binding: workspaceWriteV2Binding,
+    workspaceWriteEnabled: true,
+    hostInteractionLifecycle: lifecycle,
+  }
+}
+
 type HostCloseReason = Parameters<CodexHostInteractionRunLifecycle['closeRun']>[1]
 
 class FakeHostInteractionLifecycle implements CodexHostInteractionRunLifecycle {
@@ -859,13 +1082,24 @@ class FakeTransport implements CodexAppServerClientTransport {
   beforeTurnResponse?: () => void
   resumeResponseThreadId?: string
   turnStartError?: Error
+  turnSteerError?: Error
+  turnSteerResponseTurnId?: string
   threadId = 'thread-new'
   turnId = 'turn-1'
 
   private readonly subscribers = new Set<AppServerNotificationHandler>()
+  private turnStartResponseGate?: Deferred<void>
 
   get subscriberCount(): number {
     return this.subscribers.size
+  }
+
+  deferTurnStartResponse(): void {
+    this.turnStartResponseGate = createDeferred<void>()
+  }
+
+  resolveTurnStartResponse(): void {
+    this.turnStartResponseGate?.resolve(undefined)
   }
 
   async request<TResult = unknown>(method: string, params?: unknown): Promise<TResult> {
@@ -885,8 +1119,13 @@ class FakeTransport implements CodexAppServerClientTransport {
     }
     if (method === 'turn/start') {
       this.beforeTurnResponse?.()
+      await this.turnStartResponseGate?.promise
       if (this.turnStartError) throw this.turnStartError
       return { turn: { id: this.turnId } } as TResult
+    }
+    if (method === 'turn/steer') {
+      if (this.turnSteerError) throw this.turnSteerError
+      return { turnId: this.turnSteerResponseTurnId ?? this.turnId } as TResult
     }
     if (method === 'turn/interrupt') return {} as TResult
     throw new Error(`Unexpected fake request: ${method}`)
