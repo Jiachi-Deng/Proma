@@ -1583,6 +1583,28 @@ export const AGENT_IPC_CHANNELS = {
   /** 队列消息状态变更通知（主进程 → 渲染进程推送） */
   QUEUED_MESSAGE_STATUS: 'agent:queued-message-status',
 
+  // Codex runtime hidden setup
+  /** 获取 Codex runtime setup 状态快照 */
+  CODEX_RUNTIME_SNAPSHOT: 'agent:codex-runtime:snapshot',
+  /** 安装 Codex runtime */
+  CODEX_RUNTIME_INSTALL: 'agent:codex-runtime:install',
+  /** Codex runtime 安装进度通知 */
+  CODEX_RUNTIME_INSTALL_PROGRESS: 'agent:codex-runtime:install-progress',
+  /** 取消 Codex runtime 安装 */
+  CODEX_RUNTIME_INSTALL_CANCEL: 'agent:codex-runtime:install-cancel',
+  /** 启动 Codex 登录 */
+  CODEX_RUNTIME_LOGIN_START: 'agent:codex-runtime:login-start',
+  /** 等待 Codex 登录完成 */
+  CODEX_RUNTIME_LOGIN_WAIT: 'agent:codex-runtime:login-wait',
+  /** 取消 Codex 登录 */
+  CODEX_RUNTIME_LOGIN_CANCEL: 'agent:codex-runtime:login-cancel',
+  /** 刷新 Codex account 状态 */
+  CODEX_RUNTIME_ACCOUNT_REFRESH: 'agent:codex-runtime:account-refresh',
+  /** 登出 Codex account */
+  CODEX_RUNTIME_LOGOUT: 'agent:codex-runtime:logout',
+  /** 将 Agent 会话绑定到 Codex profile */
+  CODEX_RUNTIME_BIND_SESSION: 'agent:codex-runtime:bind-session',
+
   // 待处理请求恢复（渲染进程重载后查询主进程状态）
   /** 获取所有待处理的交互请求快照 */
   GET_PENDING_REQUESTS: 'agent:get-pending-requests',

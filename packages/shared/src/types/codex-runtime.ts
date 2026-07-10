@@ -1,0 +1,57 @@
+/** Codex runtime 登录状态，可安全暴露给 renderer。 */
+export type CodexRuntimeLoginStatus = 'unknown' | 'signed-out' | 'signed-in'
+
+/** Codex hidden setup 的 renderer-safe 状态快照。 */
+export interface CodexRuntimeSetupSnapshot {
+  readonly enabled: boolean
+  readonly installed: boolean
+  readonly runtimeVersion?: string
+  readonly protocolVersion?: string
+  readonly rollbackAvailable: boolean
+  readonly profileId?: string
+  readonly loginStatus: CodexRuntimeLoginStatus
+  readonly installAvailable: boolean
+}
+
+/** Codex runtime 安装阶段。 */
+export type CodexRuntimeInstallStage =
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'validating'
+  | 'activating'
+  | 'rolling-back'
+  | 'complete'
+
+/** Codex runtime 安装进度，不暴露下载来源、文件路径或凭据。 */
+export interface CodexRuntimeInstallProgressPayload {
+  readonly runtimeId: 'codex'
+  readonly stage: CodexRuntimeInstallStage
+  readonly downloadedBytes?: number
+  readonly totalBytes?: number
+  readonly attempt?: number
+  readonly attempts?: number
+}
+
+/** 启动 Codex 登录后的 renderer-safe 结果，不暴露 auth URL。 */
+export interface CodexRuntimeLoginStartResult {
+  readonly loginId: string
+  readonly profileId: string
+}
+
+/** Codex 登录等待的终态。 */
+export type CodexRuntimeLoginCompletionStatus =
+  | 'succeeded'
+  | 'canceled'
+  | 'failed'
+
+/** Codex 登录等待完成结果。 */
+export interface CodexRuntimeLoginCompletion {
+  readonly status: CodexRuntimeLoginCompletionStatus
+}
+
+/** 将 Proma 会话绑定到 Codex profile 的 renderer 输入。 */
+export interface CodexRuntimeBindSessionInput {
+  readonly sessionId: string
+  readonly profileId: string
+}

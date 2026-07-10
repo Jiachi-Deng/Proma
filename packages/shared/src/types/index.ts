@@ -27,6 +27,9 @@ export * from './agent'
 // Agent Runtime 公共契约
 export * from './agent-runtime'
 
+// Codex runtime hidden setup 的 renderer-safe 公共契约
+export * from './codex-runtime'
+
 // Agent Provider 适配器接口
 export * from './agent-provider'
 
