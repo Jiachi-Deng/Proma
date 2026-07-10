@@ -1,9 +1,13 @@
-import { AppServerTransport } from './app-server-transport'
+import {
+  AppServerTransport,
+  type AppServerRequestHandler,
+} from './app-server-transport'
 import {
   CodexAppServerSupervisor,
   type CodexAppServerBinaryResolver,
   type CodexAppServerClock,
   type CodexAppServerProcessFactory,
+  type CodexAppServerProfile,
   type CodexAppServerTransportFactory,
   type CodexRedactingRotatingLoggerFactory,
 } from './app-server-supervisor'
@@ -15,6 +19,11 @@ import {
 import { createCodexRedactingRotatingLoggerFactory } from './redacting-log-sink'
 import type { ClientInfo } from './protocol/0.139.0'
 
+/** Main-process-only factory; renderer contracts never receive the profile or handler. */
+export type ManagedCodexServerRequestHandlerFactory = (
+  profile: Readonly<CodexAppServerProfile>,
+) => AppServerRequestHandler | undefined
+
 export interface ManagedCodexAppServerOptions {
   runtimeRoot?: string
   logRoot: string
@@ -23,6 +32,7 @@ export interface ManagedCodexAppServerOptions {
   resolveBinary?: CodexAppServerBinaryResolver
   createProcess?: CodexAppServerProcessFactory
   createTransport?: CodexAppServerTransportFactory
+  createServerRequestHandler?: ManagedCodexServerRequestHandlerFactory
   createStderrLogger?: CodexRedactingRotatingLoggerFactory
   clock?: CodexAppServerClock
   idleTimeoutMs?: number
@@ -42,7 +52,8 @@ export function createManagedCodexAppServer(
     return active.entrypointPath
   })
   const createProcess = options.createProcess ?? createNodeProcessAdapter()
-  const createTransport = options.createTransport ?? createNodeTransport
+  const createTransport = options.createTransport
+    ?? createNodeTransportFactory(options.createServerRequestHandler)
   const createStderrLogger = options.createStderrLogger
     ?? createCodexRedactingRotatingLoggerFactory({ rootDir: options.logRoot })
 
@@ -62,6 +73,11 @@ export function createManagedCodexAppServer(
   })
 }
 
-const createNodeTransport: CodexAppServerTransportFactory = ({ process }) => (
-  new AppServerTransport({ process: requireNodeChildProcess(process) })
-)
+function createNodeTransportFactory(
+  createServerRequestHandler?: ManagedCodexServerRequestHandlerFactory,
+): CodexAppServerTransportFactory {
+  return ({ process, profile }) => new AppServerTransport({
+    process: requireNodeChildProcess(process),
+    onServerRequest: createServerRequestHandler?.(profile),
+  })
+}

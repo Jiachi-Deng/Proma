@@ -97,11 +97,16 @@ export type CodexAppServerTransport = CodexAppServerClientTransport & Pick<
   'dispose'
 >
 
-export type CodexAppServerTransportFactory = (io: Readonly<{
+export interface CodexAppServerTransportContext {
+  readonly profile: Readonly<CodexAppServerProfile>
   process: CodexAppServerProcess
   stdin: Writable
   stdout: Readable
-}>) => CodexAppServerTransport
+}
+
+export type CodexAppServerTransportFactory = (
+  context: Readonly<CodexAppServerTransportContext>,
+) => CodexAppServerTransport
 
 export interface CodexRedactingRotatingLogSink {
   write(chunk: string): void | Promise<void>
@@ -431,11 +436,12 @@ export class CodexAppServerSupervisor {
       ).catch(() => undefined)
 
       this.assertNotDisposed()
-      generation.transport = this.options.createTransport({
+      generation.transport = this.options.createTransport(Object.freeze({
+        profile,
         process: child,
         stdin: child.stdin,
         stdout: child.stdout,
-      })
+      }))
       await this.handshake(generation)
 
       if (this.disposed || generation.status !== 'starting') {

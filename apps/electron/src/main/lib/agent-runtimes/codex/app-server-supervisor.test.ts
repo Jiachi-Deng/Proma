@@ -109,14 +109,24 @@ describe('CodexAppServerSupervisor', () => {
 
   test('keeps one isolated process per profile and rejects CODEX_HOME reuse', async () => {
     fixture = createFixture()
-    const primary = await fixture.supervisor.getProfileLease(createProfile('primary'))
-    const work = await fixture.supervisor.getProfileLease(createProfile('work'))
+    const [primary, work] = await Promise.all([
+      fixture.supervisor.getProfileLease(createProfile('primary')),
+      fixture.supervisor.getProfileLease(createProfile('work')),
+    ])
 
     expect(fixture.spawnCalls).toHaveLength(2)
     expect(fixture.spawnCalls.map((call) => call.env.CODEX_HOME)).toEqual([
       '/tmp/proma-codex-primary',
       '/tmp/proma-codex-work',
     ])
+    expect(fixture.transportProfiles.map((profile) => ({ ...profile }))).toEqual([
+      { id: 'primary', codexHome: '/tmp/proma-codex-primary' },
+      { id: 'work', codexHome: '/tmp/proma-codex-work' },
+    ])
+    expect(fixture.transportProfiles.every(Object.isFrozen)).toBe(true)
+    expect(fixture.transportProfiles.every((profile) => (
+      Object.keys(profile).sort().join(',') === 'codexHome,id'
+    ))).toBe(true)
     await expect(fixture.supervisor.getProfileLease({
       id: 'duplicate-home',
       codexHome: primary.codexHome,
@@ -384,6 +394,7 @@ interface SupervisorFixture {
   binaryResolutions: string[]
   processes: FakeProcess[]
   transports: FakeTransport[]
+  transportProfiles: Readonly<CodexAppServerProfile>[]
   loggers: FakeRedactingLogger[]
 }
 
@@ -393,6 +404,7 @@ function createFixture(options: FixtureOptions = {}): SupervisorFixture {
   const binaryResolutions: string[] = []
   const processes: FakeProcess[] = []
   const transports: FakeTransport[] = []
+  const transportProfiles: Readonly<CodexAppServerProfile>[] = []
   const loggers: FakeRedactingLogger[] = []
   const processPlans = [...(options.processPlans ?? [])]
   const transportPlans = [...(options.transportPlans ?? [])]
@@ -409,6 +421,7 @@ function createFixture(options: FixtureOptions = {}): SupervisorFixture {
       return child
     },
     createTransport(io) {
+      transportProfiles.push(io.profile)
       const child = processes.find((candidate) => candidate.stdin === io.stdin)
       if (!child) throw new Error('Missing fake process for transport')
       const codexHome = child.spec.env.CODEX_HOME
@@ -445,6 +458,7 @@ function createFixture(options: FixtureOptions = {}): SupervisorFixture {
     binaryResolutions,
     processes,
     transports,
+    transportProfiles,
     loggers,
   }
 }
