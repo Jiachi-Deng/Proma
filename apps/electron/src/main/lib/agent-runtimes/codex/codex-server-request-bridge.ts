@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { types as nodeUtilTypes } from 'node:util'
 import {
   parseAgentHostInteractionRequest,
   type AgentHostFileChange,
@@ -30,6 +32,7 @@ import type {
   FileSystemPath,
   FileSystemSpecialPath,
   GrantedPermissionProfile,
+  McpServerElicitationRequestResponse,
   NetworkApprovalContext,
   NetworkPolicyAmendment,
   PermissionsRequestApprovalParams,
@@ -83,6 +86,7 @@ export interface CodexServerRequestBridgeOptions {
   readonly interactionService: AgentHostInteractionService
   readonly resolve: CodexServerRequestResolver
   readonly mappingLifecycle?: CodexProviderRequestMappingLifecycle
+  readonly createSyntheticItemId?: () => string
 }
 
 type SupportedMethod = Extract<
@@ -93,6 +97,7 @@ type SupportedMethod = Extract<
       | 'item/fileChange/requestApproval'
       | 'item/permissions/requestApproval'
       | 'item/tool/requestUserInput'
+      | 'mcpServer/elicitation/request'
   }
 >['method']
 
@@ -105,7 +110,65 @@ interface Correlation {
 interface PreparedInteraction {
   readonly context: AgentHostInteractionRequestContext
   readonly permissionGrant?: GrantedPermissionProfile
+  readonly elicitationFields?: readonly ElicitationField[]
 }
+
+interface PreparedMcpForm {
+  readonly correlation: Correlation
+  readonly interaction: Extract<AgentHostInteraction, { readonly kind: 'user_input' }>
+  readonly fields: readonly ElicitationField[]
+}
+
+type McpPreparation =
+  | { readonly kind: 'cancel' }
+  | { readonly kind: 'form'; readonly form: PreparedMcpForm }
+  | { readonly kind: 'invalid' }
+
+interface ElicitationOption {
+  readonly label: string
+  readonly description: string
+  readonly value: string
+}
+
+interface ElicitationFieldBase {
+  readonly id: string
+  readonly header: string
+  readonly question: string
+  readonly required: boolean
+  readonly multiple: boolean
+}
+
+interface ElicitationStringField extends ElicitationFieldBase {
+  readonly kind: 'string'
+  readonly minLength: number
+  readonly maxLength: number
+  readonly multiple: false
+}
+
+interface ElicitationNumberField extends ElicitationFieldBase {
+  readonly kind: 'number' | 'integer'
+  readonly minimum?: number
+  readonly maximum?: number
+  readonly multiple: false
+}
+
+interface ElicitationBooleanField extends ElicitationFieldBase {
+  readonly kind: 'boolean'
+  readonly multiple: false
+}
+
+interface ElicitationEnumField extends ElicitationFieldBase {
+  readonly kind: 'enum'
+  readonly options: readonly ElicitationOption[]
+  readonly minItems: number
+  readonly maxItems: number
+}
+
+type ElicitationField =
+  | ElicitationStringField
+  | ElicitationNumberField
+  | ElicitationBooleanField
+  | ElicitationEnumField
 
 interface ProjectedPermissionProfile {
   readonly requested: AgentHostRequestedPermissionProfile
@@ -119,6 +182,7 @@ const SUPPORTED_METHODS = new Set<string>([
   'item/fileChange/requestApproval',
   'item/permissions/requestApproval',
   'item/tool/requestUserInput',
+  'mcpServer/elicitation/request',
 ] satisfies readonly SupportedMethod[])
 
 const METHOD_NOT_FOUND = Object.freeze({
@@ -139,6 +203,18 @@ const EMPTY_PERMISSION_RESPONSE = Object.freeze({
 const EMPTY_USER_INPUT_RESPONSE = Object.freeze({
   answers: Object.freeze({}),
 }) satisfies ToolRequestUserInputResponse
+
+const MCP_ELICITATION_CANCEL_RESPONSE = Object.freeze({
+  action: 'cancel' as const,
+  content: null,
+  _meta: null,
+}) satisfies McpServerElicitationRequestResponse
+
+const MCP_ELICITATION_DECLINE_RESPONSE = Object.freeze({
+  action: 'decline' as const,
+  content: null,
+  _meta: null,
+}) satisfies McpServerElicitationRequestResponse
 
 const APPROVAL_DECISIONS = Object.freeze({
   allow_once: 'accept',
@@ -174,6 +250,30 @@ const RESOLUTION_REQUIRED_KEYS = [
   'workspaceRoot',
 ] as const
 
+const MCP_FORM_REQUIRED_KEYS = [
+  'threadId',
+  'turnId',
+  'serverName',
+  'mode',
+  '_meta',
+  'message',
+  'requestedSchema',
+] as const
+
+const MAX_ELICITATION_FIELDS = 32
+const MAX_ELICITATION_OPTIONS = 64
+const MAX_ELICITATION_HEADER_LENGTH = 256
+const MAX_ELICITATION_MESSAGE_LENGTH = 4_096
+const MAX_ELICITATION_OPTION_LABEL_LENGTH = 512
+const MAX_ELICITATION_OPTION_DESCRIPTION_LENGTH = 2_048
+const MAX_ELICITATION_VALUE_LENGTH = 8_192
+const MAX_ELICITATION_SCHEMA_URI_LENGTH = 512
+const MAX_SAFE_CLONE_DEPTH = 32
+const MAX_SAFE_CLONE_NODES = 8_192
+const FORBIDDEN_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const SYNTHETIC_ITEM_ID_PATTERN = /^mcp-elicitation-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+const JSON_NUMBER_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/u
+
 /** Pure main-process adapter. Production transport wiring is intentionally external. */
 export class CodexServerRequestBridge {
   private readonly profileId: string
@@ -181,17 +281,22 @@ export class CodexServerRequestBridge {
   private readonly resolve: CodexServerRequestResolver
   private readonly onProviderRequestMapped?: CodexProviderRequestMappingLifecycle['mapped']
   private readonly onProviderRequestSettled?: CodexProviderRequestMappingLifecycle['settled']
+  private readonly createSyntheticItemId: () => string
 
   constructor(options: CodexServerRequestBridgeOptions) {
     const mappingLifecycle = isPlainRecord(options)
       ? options.mappingLifecycle
+      : undefined
+    const createSyntheticItemId = isPlainRecord(options)
+      ? options.createSyntheticItemId ?? defaultCreateSyntheticItemId
       : undefined
     if (!isPlainRecord(options)
       || !isIdentifier(options.profileId)
       || !(options.interactionService instanceof Object)
       || typeof options.interactionService.request !== 'function'
       || typeof options.resolve !== 'function'
-      || !isMappingLifecycle(mappingLifecycle)) {
+      || !isMappingLifecycle(mappingLifecycle)
+      || typeof createSyntheticItemId !== 'function') {
       throw new TypeError('Codex server request bridge options are invalid')
     }
 
@@ -200,6 +305,7 @@ export class CodexServerRequestBridge {
     this.resolve = options.resolve
     this.onProviderRequestMapped = mappingLifecycle?.mapped
     this.onProviderRequestSettled = mappingLifecycle?.settled
+    this.createSyntheticItemId = createSyntheticItemId
   }
 
   readonly handle: AppServerRequestHandler = async (
@@ -225,7 +331,21 @@ export class CodexServerRequestBridge {
         return
       }
 
-      const prepared = await this.prepare(method as SupportedMethod, params)
+      let mcpForm: PreparedMcpForm | undefined
+      if (method === 'mcpServer/elicitation/request') {
+        const mcpPreparation = prepareMcpRequest(params, this.createSyntheticItemId)
+        if (mcpPreparation.kind === 'cancel') {
+          await safelyResult(responder, MCP_ELICITATION_CANCEL_RESPONSE)
+          return
+        }
+        if (mcpPreparation.kind === 'invalid') {
+          await safelyError(responder, INVALID_PARAMS)
+          return
+        }
+        mcpForm = mcpPreparation.form
+      }
+
+      const prepared = await this.prepare(method as SupportedMethod, params, mcpForm)
       if (!prepared) {
         await safelyError(responder, INVALID_PARAMS)
         return
@@ -245,9 +365,10 @@ export class CodexServerRequestBridge {
   private async prepare(
     method: SupportedMethod,
     params: UnknownRecord,
+    mcpForm?: PreparedMcpForm,
   ): Promise<PreparedInteraction | null> {
-    const correlation = parseCorrelation(params)
-    if (!correlation || !paramsMatchMethod(method, params)) return null
+    const correlation = mcpForm?.correlation ?? parseCorrelation(params)
+    if (!correlation || (!mcpForm && !paramsMatchMethod(method, params))) return null
 
     let unresolved: CodexServerRequestResolution | null | undefined
     try {
@@ -323,12 +444,19 @@ export class CodexServerRequestBridge {
             question: question.question,
             allowsOther: question.isOther,
             isSecret: question.isSecret,
+            required: true,
+            multiple: question.options !== null,
             options: question.options?.map(option => ({
               label: option.label,
               description: option.description,
             })) ?? null,
           })),
         }
+        break
+      }
+      case 'mcpServer/elicitation/request': {
+        if (!mcpForm) return null
+        interaction = mcpForm.interaction
         break
       }
     }
@@ -361,6 +489,7 @@ export class CodexServerRequestBridge {
         interaction: validated.interaction,
       },
       ...(permissionGrant === undefined ? {} : { permissionGrant }),
+      ...(mcpForm === undefined ? {} : { elicitationFields: mcpForm.fields }),
     }
   }
 
@@ -414,6 +543,25 @@ export class CodexServerRequestBridge {
     prepared: PreparedInteraction,
     response: AgentHostInteractionResponse,
   ): unknown {
+    if (method === 'mcpServer/elicitation/request') {
+      if (response.type !== 'user_input' || response.action !== 'submit') {
+        return MCP_ELICITATION_CANCEL_RESPONSE
+      }
+      if (!prepared.elicitationFields) return MCP_ELICITATION_DECLINE_RESPONSE
+
+      const content = projectMcpElicitationContent(
+        prepared.elicitationFields,
+        response.answers,
+      )
+      return content === null
+        ? MCP_ELICITATION_DECLINE_RESPONSE
+        : {
+            action: 'accept',
+            content,
+            _meta: null,
+          } satisfies McpServerElicitationRequestResponse
+    }
+
     if (method === 'item/tool/requestUserInput') {
       if (response.type !== 'user_input' || response.action !== 'submit') {
         return EMPTY_USER_INPUT_RESPONSE
@@ -463,7 +611,478 @@ export class CodexServerRequestBridge {
   }
 }
 
+function defaultCreateSyntheticItemId(): string {
+  return `mcp-elicitation-${randomUUID()}`
+}
+
+function prepareMcpRequest(
+  params: UnknownRecord,
+  createSyntheticItemId: () => string,
+): McpPreparation {
+  // URL elicitations cannot be rendered safely by the current trusted Host UI.
+  // A standalone elicitation also cannot satisfy the active-turn correlation contract.
+  if (params.mode === 'url' || params.turnId === null) return { kind: 'cancel' }
+
+  if (!hasExactKeys(params, MCP_FORM_REQUIRED_KEYS)
+    || params.mode !== 'form'
+    || !isIdentifier(params.threadId)
+    || !isIdentifier(params.turnId)
+    || !isDisplayText(params.serverName, MAX_ELICITATION_HEADER_LENGTH)
+    || !isDisplayText(params.message, MAX_ELICITATION_MESSAGE_LENGTH)
+    || !isBoundedJsonValue(params._meta)) {
+    return { kind: 'invalid' }
+  }
+
+  const fields = compileMcpElicitationSchema(params.requestedSchema, params.message)
+  if (!fields) return { kind: 'invalid' }
+
+  let itemId: string
+  try {
+    itemId = createSyntheticItemId()
+  } catch {
+    return { kind: 'invalid' }
+  }
+  if (!SYNTHETIC_ITEM_ID_PATTERN.test(itemId)) return { kind: 'invalid' }
+
+  const questions = fields.map(field => ({
+    id: field.id,
+    header: field.header,
+    question: field.question,
+    allowsOther: false,
+    isSecret: false,
+    required: field.required,
+    multiple: field.multiple,
+    options: elicitationQuestionOptions(field),
+  }))
+
+  return {
+    kind: 'form',
+    form: {
+      correlation: {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        itemId,
+      },
+      interaction: {
+        kind: 'user_input',
+        questions,
+      },
+      fields,
+    },
+  }
+}
+
+function compileMcpElicitationSchema(
+  value: unknown,
+  message: string,
+): readonly ElicitationField[] | null {
+  if (!isPlainRecord(value)
+    || !hasExactKeys(value, ['type', 'properties'], ['$schema', 'required'])
+    || value.type !== 'object'
+    || (hasOwn(value, '$schema')
+      && !isBoundedText(value.$schema, MAX_ELICITATION_SCHEMA_URI_LENGTH, true))
+    || !isPlainRecord(value.properties)) {
+    return null
+  }
+
+  const propertyKeys = Reflect.ownKeys(value.properties)
+  if (propertyKeys.length === 0
+    || propertyKeys.length > MAX_ELICITATION_FIELDS
+    || propertyKeys.some(key => typeof key !== 'string' || !isFormFieldId(key))) {
+    return null
+  }
+
+  const required = new Set<string>()
+  if (hasOwn(value, 'required')) {
+    if (!isDenseArray(value.required)
+      || value.required.length > MAX_ELICITATION_FIELDS) {
+      return null
+    }
+    for (const fieldId of value.required) {
+      if (!isFormFieldId(fieldId)
+        || !hasOwn(value.properties, fieldId)
+        || required.has(fieldId)) {
+        return null
+      }
+      required.add(fieldId)
+    }
+  }
+
+  const fields: ElicitationField[] = []
+  for (const fieldId of propertyKeys) {
+    if (typeof fieldId !== 'string') return null
+    const field = compileMcpElicitationField(
+      fieldId,
+      value.properties[fieldId],
+      required.has(fieldId),
+      message,
+    )
+    if (!field) return null
+    fields.push(Object.freeze(field))
+  }
+  return Object.freeze(fields)
+}
+
+function compileMcpElicitationField(
+  id: string,
+  value: unknown,
+  required: boolean,
+  message: string,
+): ElicitationField | null {
+  if (!isPlainRecord(value) || typeof value.type !== 'string') return null
+
+  const display = compileElicitationDisplay(value, id, message)
+  if (!display) return null
+  const base = { id, ...display, required }
+
+  if (value.type === 'string') {
+    if (hasOwn(value, 'oneOf')) return compileSingleSelectField(value, base, 'oneOf')
+    if (hasOwn(value, 'enum')) return compileSingleSelectField(value, base, 'enum')
+    if (!hasExactKeys(
+      value,
+      ['type'],
+      ['title', 'description', 'minLength', 'maxLength', 'format', 'default'],
+    ) || hasOwn(value, 'format')) {
+      return null
+    }
+
+    const minLength = hasOwn(value, 'minLength') ? value.minLength : 0
+    const maxLength = hasOwn(value, 'maxLength')
+      ? value.maxLength
+      : MAX_ELICITATION_VALUE_LENGTH
+    if (!isBoundedLength(minLength)
+      || !isBoundedLength(maxLength)
+      || minLength > maxLength
+      || (required && maxLength === 0)
+      || (hasOwn(value, 'default')
+        && (!isBoundedText(value.default, MAX_ELICITATION_VALUE_LENGTH, true)
+          || value.default.length < minLength
+          || value.default.length > maxLength))) {
+      return null
+    }
+    return {
+      ...base,
+      kind: 'string',
+      multiple: false,
+      minLength,
+      maxLength,
+    }
+  }
+
+  if (value.type === 'number' || value.type === 'integer') {
+    if (!hasExactKeys(
+      value,
+      ['type'],
+      ['title', 'description', 'minimum', 'maximum', 'default'],
+    )) {
+      return null
+    }
+    const minimum = hasOwn(value, 'minimum') ? value.minimum : undefined
+    const maximum = hasOwn(value, 'maximum') ? value.maximum : undefined
+    const defaultValue = hasOwn(value, 'default') ? value.default : undefined
+    if ((minimum !== undefined && !isFiniteNumber(minimum))
+      || (maximum !== undefined && !isFiniteNumber(maximum))
+      || (minimum !== undefined && maximum !== undefined && minimum > maximum)
+      || (value.type === 'integer'
+        && !integerRangeHasSafeValue(minimum, maximum))
+      || (defaultValue !== undefined
+        && (!isFiniteNumber(defaultValue)
+          || (value.type === 'integer' && !Number.isSafeInteger(defaultValue))
+          || (minimum !== undefined && defaultValue < minimum)
+          || (maximum !== undefined && defaultValue > maximum)))) {
+      return null
+    }
+    return {
+      ...base,
+      kind: value.type,
+      multiple: false,
+      ...(minimum === undefined ? {} : { minimum }),
+      ...(maximum === undefined ? {} : { maximum }),
+    }
+  }
+
+  if (value.type === 'boolean') {
+    if (!hasExactKeys(value, ['type'], ['title', 'description', 'default'])
+      || (hasOwn(value, 'default') && typeof value.default !== 'boolean')) {
+      return null
+    }
+    return { ...base, kind: 'boolean', multiple: false }
+  }
+
+  if (value.type === 'array') return compileMultiSelectField(value, base)
+  return null
+}
+
+function compileElicitationDisplay(
+  value: UnknownRecord,
+  fallbackHeader: string,
+  message: string,
+): { readonly header: string; readonly question: string } | null {
+  const title = hasOwn(value, 'title') ? value.title : undefined
+  const description = hasOwn(value, 'description') ? value.description : undefined
+  if ((title !== undefined && !isDisplayText(title, MAX_ELICITATION_HEADER_LENGTH))
+    || (description !== undefined
+      && !isDisplayText(description, MAX_ELICITATION_OPTION_DESCRIPTION_LENGTH))) {
+    return null
+  }
+
+  const question = description === undefined ? message : `${message}\n\n${description}`
+  if (!isDisplayText(question, MAX_ELICITATION_MESSAGE_LENGTH)) return null
+  return {
+    header: title ?? fallbackHeader,
+    question,
+  }
+}
+
+function compileSingleSelectField(
+  value: UnknownRecord,
+  base: Omit<ElicitationFieldBase, 'multiple'>,
+  shape: 'enum' | 'oneOf',
+): ElicitationEnumField | null {
+  let options: readonly ElicitationOption[] | null
+  if (shape === 'oneOf') {
+    if (!hasExactKeys(
+      value,
+      ['type', 'oneOf'],
+      ['title', 'description', 'default'],
+    )) return null
+    options = compileTitledOptions(value.oneOf)
+  } else {
+    if (!hasExactKeys(
+      value,
+      ['type', 'enum'],
+      ['title', 'description', 'enumNames', 'default'],
+    )) return null
+    options = compileUntitledOptions(value.enum, value.enumNames)
+  }
+  if (!options) return null
+
+  if (hasOwn(value, 'default')
+    && (!isBoundedText(value.default, MAX_ELICITATION_VALUE_LENGTH, true)
+      || !options.some(option => option.value === value.default))) {
+    return null
+  }
+  return {
+    ...base,
+    kind: 'enum',
+    multiple: false,
+    options,
+    minItems: 1,
+    maxItems: 1,
+  }
+}
+
+function compileMultiSelectField(
+  value: UnknownRecord,
+  base: Omit<ElicitationFieldBase, 'multiple'>,
+): ElicitationEnumField | null {
+  if (!hasExactKeys(
+    value,
+    ['type', 'items'],
+    ['title', 'description', 'minItems', 'maxItems', 'default'],
+  ) || !isPlainRecord(value.items)) {
+    return null
+  }
+
+  let options: readonly ElicitationOption[] | null = null
+  if (hasExactKeys(value.items, ['type', 'enum']) && value.items.type === 'string') {
+    options = compileUntitledOptions(value.items.enum)
+  } else if (hasExactKeys(value.items, ['anyOf'])) {
+    options = compileTitledOptions(value.items.anyOf)
+  }
+  if (!options) return null
+
+  const minItems = hasOwn(value, 'minItems') ? value.minItems : 0
+  const maxItems = hasOwn(value, 'maxItems') ? value.maxItems : options.length
+  if (!isBoundedOptionCount(minItems)
+    || !isBoundedOptionCount(maxItems)
+    || minItems > maxItems
+    || maxItems > options.length
+    || (base.required && maxItems === 0)) {
+    return null
+  }
+
+  if (hasOwn(value, 'default')) {
+    if (!isDenseArray(value.default)
+      || value.default.length < minItems
+      || value.default.length > maxItems) {
+      return null
+    }
+    const seen = new Set<string>()
+    for (const defaultValue of value.default) {
+      if (!isBoundedText(defaultValue, MAX_ELICITATION_VALUE_LENGTH, true)
+        || seen.has(defaultValue)
+        || !options.some(option => option.value === defaultValue)) {
+        return null
+      }
+      seen.add(defaultValue)
+    }
+  }
+
+  return {
+    ...base,
+    kind: 'enum',
+    multiple: true,
+    options,
+    minItems,
+    maxItems,
+  }
+}
+
+function compileUntitledOptions(
+  rawValues: unknown,
+  rawLabels?: unknown,
+): readonly ElicitationOption[] | null {
+  if (!isDenseArray(rawValues)
+    || rawValues.length === 0
+    || rawValues.length > MAX_ELICITATION_OPTIONS
+    || (rawLabels !== undefined
+      && (!isDenseArray(rawLabels) || rawLabels.length !== rawValues.length))) {
+    return null
+  }
+
+  const options: ElicitationOption[] = []
+  for (let index = 0; index < rawValues.length; index += 1) {
+    const value = rawValues[index]
+    const label = rawLabels === undefined ? value : rawLabels[index]
+    if (!isBoundedText(value, MAX_ELICITATION_VALUE_LENGTH, true)
+      || !isDisplayText(label, MAX_ELICITATION_OPTION_LABEL_LENGTH)) {
+      return null
+    }
+    options.push({ label, description: '', value })
+  }
+  return freezeUniqueOptions(options)
+}
+
+function compileTitledOptions(rawOptions: unknown): readonly ElicitationOption[] | null {
+  if (!isDenseArray(rawOptions)
+    || rawOptions.length === 0
+    || rawOptions.length > MAX_ELICITATION_OPTIONS) {
+    return null
+  }
+
+  const options: ElicitationOption[] = []
+  for (const rawOption of rawOptions) {
+    if (!isPlainRecord(rawOption)
+      || !hasExactKeys(rawOption, ['const', 'title'])
+      || !isBoundedText(rawOption.const, MAX_ELICITATION_VALUE_LENGTH, true)
+      || !isDisplayText(rawOption.title, MAX_ELICITATION_OPTION_LABEL_LENGTH)) {
+      return null
+    }
+    options.push({ label: rawOption.title, description: '', value: rawOption.const })
+  }
+  return freezeUniqueOptions(options)
+}
+
+function freezeUniqueOptions(
+  options: readonly ElicitationOption[],
+): readonly ElicitationOption[] | null {
+  const labels = new Set<string>()
+  const values = new Set<string>()
+  const frozen: ElicitationOption[] = []
+  for (const option of options) {
+    if (labels.has(option.label) || values.has(option.value)) return null
+    labels.add(option.label)
+    values.add(option.value)
+    frozen.push(Object.freeze({ ...option }))
+  }
+  return Object.freeze(frozen)
+}
+
+function elicitationQuestionOptions(
+  field: ElicitationField,
+): readonly { readonly label: string; readonly description: string }[] | null {
+  if (field.kind === 'boolean') {
+    return Object.freeze([
+      Object.freeze({ label: 'true', description: '' }),
+      Object.freeze({ label: 'false', description: '' }),
+    ])
+  }
+  if (field.kind !== 'enum') return null
+  return Object.freeze(field.options.map(option => Object.freeze({
+    label: option.label,
+    description: option.description,
+  })))
+}
+
+type ElicitationContent = Record<string, string | number | boolean | string[]>
+
+function projectMcpElicitationContent(
+  fields: readonly ElicitationField[],
+  answers: Readonly<Record<string, readonly string[]>>,
+): ElicitationContent | null {
+  if (!isPlainRecord(answers)) return null
+  const fieldIds = new Set(fields.map(field => field.id))
+  const answerKeys = Reflect.ownKeys(answers)
+  if (answerKeys.some(key => typeof key !== 'string' || !fieldIds.has(key))) return null
+
+  const content: ElicitationContent = {}
+  for (const field of fields) {
+    if (!hasOwn(answers, field.id)) {
+      if (field.required) return null
+      continue
+    }
+
+    const values = answers[field.id]
+    if (!isDenseArray(values)
+      || values.length === 0
+      || values.length > MAX_ELICITATION_OPTIONS
+      || values.some(value => !isBoundedText(value, MAX_ELICITATION_VALUE_LENGTH))) {
+      return null
+    }
+    if (!field.multiple && values.length !== 1) return null
+    if (field.multiple && new Set(values).size !== values.length) return null
+
+    const projected = projectMcpElicitationField(field, values)
+    if (projected === null) return null
+    content[field.id] = projected
+  }
+  return content
+}
+
+function projectMcpElicitationField(
+  field: ElicitationField,
+  answers: readonly string[],
+): string | number | boolean | string[] | null {
+  const first = answers[0]!
+  if (field.kind === 'string') {
+    return first.length >= field.minLength && first.length <= field.maxLength
+      ? first
+      : null
+  }
+  if (field.kind === 'number' || field.kind === 'integer') {
+    if (!JSON_NUMBER_PATTERN.test(first)) return null
+    const number = Number(first)
+    if (!Number.isFinite(number)
+      || (field.kind === 'integer' && !Number.isSafeInteger(number))
+      || (field.minimum !== undefined && number < field.minimum)
+      || (field.maximum !== undefined && number > field.maximum)) {
+      return null
+    }
+    return number
+  }
+  if (field.kind === 'boolean') {
+    if (first === 'true') return true
+    if (first === 'false') return false
+    return null
+  }
+
+  if (field.kind !== 'enum') return null
+  if (answers.length < field.minItems || answers.length > field.maxItems) return null
+  const optionValues = new Map(field.options.map(option => [option.label, option.value]))
+  const projected: string[] = []
+  for (const answer of answers) {
+    const value = optionValues.get(answer)
+    if (value === undefined) return null
+    projected.push(value)
+  }
+  return field.multiple ? projected : projected[0]!
+}
+
 function brokerFailureResult(method: SupportedMethod, closed: boolean): unknown {
+  if (method === 'mcpServer/elicitation/request') {
+    return closed ? MCP_ELICITATION_CANCEL_RESPONSE : MCP_ELICITATION_DECLINE_RESPONSE
+  }
   if (method === 'item/tool/requestUserInput') return EMPTY_USER_INPUT_RESPONSE
   if (method === 'item/permissions/requestApproval') return EMPTY_PERMISSION_RESPONSE
   return { decision: closed ? 'cancel' : 'decline' }
@@ -520,6 +1139,8 @@ function paramsMatchMethod(method: SupportedMethod, params: UnknownRecord): bool
       return hasExactKeys(params, [...REQUIRED_CORRELATION_KEYS, 'questions'])
         && isDenseArray(params.questions)
         && params.questions.every(isUserInputQuestion)
+    case 'mcpServer/elicitation/request':
+      return false
   }
 }
 
@@ -768,6 +1389,80 @@ function isIdentifier(value: unknown): value is string {
     && !/[\s\x00-\x1f\x7f]/u.test(value)
 }
 
+function isFormFieldId(value: unknown): value is string {
+  return isIdentifier(value) && !FORBIDDEN_FORM_KEYS.has(value)
+}
+
+function isBoundedText(
+  value: unknown,
+  maxLength: number,
+  allowEmpty = false,
+): value is string {
+  return typeof value === 'string'
+    && value.length <= maxLength
+    && (allowEmpty || value.length > 0)
+    && (allowEmpty || value.trim().length > 0)
+    && !value.includes('\0')
+}
+
+function isDisplayText(value: unknown, maxLength: number): value is string {
+  return isBoundedText(value, maxLength) && value === value.trim()
+}
+
+function isBoundedLength(value: unknown): value is number {
+  return Number.isSafeInteger(value)
+    && Number(value) >= 0
+    && Number(value) <= MAX_ELICITATION_VALUE_LENGTH
+}
+
+function isBoundedOptionCount(value: unknown): value is number {
+  return Number.isSafeInteger(value)
+    && Number(value) >= 0
+    && Number(value) <= MAX_ELICITATION_OPTIONS
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function integerRangeHasSafeValue(
+  minimum: number | undefined,
+  maximum: number | undefined,
+): boolean {
+  const lower = Math.max(minimum ?? Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER)
+  const upper = Math.min(maximum ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
+  return Math.ceil(lower) <= Math.floor(upper)
+}
+
+function isBoundedJsonValue(value: unknown): boolean {
+  const budget = { nodes: 0 }
+  return visitBoundedJsonValue(value, 0, budget)
+}
+
+function visitBoundedJsonValue(
+  value: unknown,
+  depth: number,
+  budget: { nodes: number },
+): boolean {
+  budget.nodes += 1
+  if (budget.nodes > MAX_SAFE_CLONE_NODES || depth > MAX_SAFE_CLONE_DEPTH) return false
+  if (value === null || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value === 'string') return value.length <= MAX_ELICITATION_VALUE_LENGTH
+  if (Array.isArray(value)) {
+    return value.length <= MAX_ELICITATION_OPTIONS
+      && isDenseArray(value)
+      && value.every(item => visitBoundedJsonValue(item, depth + 1, budget))
+  }
+  if (!isPlainRecord(value)) return false
+  const keys = Reflect.ownKeys(value)
+  return keys.length <= MAX_ELICITATION_OPTIONS
+    && keys.every(key => typeof key === 'string'
+      && !FORBIDDEN_FORM_KEYS.has(key)
+      && key.length <= MAX_ELICITATION_HEADER_LENGTH
+      && visitBoundedJsonValue(value[key], depth + 1, budget))
+}
+
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
 }
@@ -848,7 +1543,7 @@ function isNullableStringArray(value: unknown): value is string[] | null {
 }
 
 function isDenseArray(value: unknown): value is unknown[] {
-  if (!Array.isArray(value)) return false
+  if (!Array.isArray(value) || nodeUtilTypes.isProxy(value)) return false
   const keys = Reflect.ownKeys(value)
   if (keys.length !== value.length + 1 || !keys.includes('length')) return false
   for (let index = 0; index < value.length; index += 1) {
@@ -862,7 +1557,10 @@ function isDenseArray(value: unknown): value is unknown[] {
 }
 
 function isPlainRecord(value: unknown): value is UnknownRecord {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  if (typeof value !== 'object'
+    || value === null
+    || Array.isArray(value)
+    || nodeUtilTypes.isProxy(value)) return false
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null
 }
@@ -885,7 +1583,9 @@ function hasOwn(value: object, key: PropertyKey): boolean {
 
 function ownDataValue(value: unknown, key: string): unknown {
   try {
-    if (typeof value !== 'object' || value === null) return undefined
+    if (typeof value !== 'object' || value === null || nodeUtilTypes.isProxy(value)) {
+      return undefined
+    }
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     return descriptor && 'value' in descriptor ? descriptor.value : undefined
   } catch {
@@ -895,10 +1595,55 @@ function ownDataValue(value: unknown, key: string): unknown {
 
 function clonePlainRecord(value: unknown): UnknownRecord | null {
   try {
+    if (!isSafeCloneTree(value, new Set<object>(), 0, { nodes: 0 })) return null
     const cloned = structuredClone(value)
     return isPlainRecord(cloned) ? cloned : null
   } catch {
     return null
+  }
+}
+
+function isSafeCloneTree(
+  value: unknown,
+  ancestors: Set<object>,
+  depth: number,
+  budget: { nodes: number },
+): boolean {
+  budget.nodes += 1
+  if (budget.nodes > MAX_SAFE_CLONE_NODES || depth > MAX_SAFE_CLONE_DEPTH) return false
+  if (value === null) return true
+  if (value === undefined) return false
+  if (typeof value === 'string') return value.length <= 1_048_576
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value === 'boolean') return true
+  if (typeof value !== 'object' || nodeUtilTypes.isProxy(value)) return false
+  if (ancestors.has(value)) return false
+
+  const isArray = Array.isArray(value)
+  if (!isArray && !isPlainRecord(value)) return false
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  const keys = Reflect.ownKeys(descriptors)
+  if (keys.some(key => typeof key !== 'string')) return false
+  if (keys.some(key => {
+    const descriptor = descriptors[key as keyof typeof descriptors]
+    return !descriptor || !('value' in descriptor)
+  })) return false
+
+  if (isArray && !isDenseArray(value)) return false
+  ancestors.add(value)
+  try {
+    for (const key of keys) {
+      if (isArray && key === 'length') continue
+      const descriptor = descriptors[key as keyof typeof descriptors]
+      if (!descriptor
+        || !('value' in descriptor)
+        || !isSafeCloneTree(descriptor.value, ancestors, depth + 1, budget)) {
+        return false
+      }
+    }
+    return true
+  } finally {
+    ancestors.delete(value)
   }
 }
 

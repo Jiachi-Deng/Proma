@@ -126,6 +126,73 @@ const USER_INPUT_PARAMS = {
   ],
 }
 
+const SYNTHETIC_ITEM_ID = 'mcp-elicitation-11111111-1111-4111-8111-111111111111'
+
+const MCP_FORM_PARAMS = {
+  threadId: 'thread-1',
+  turnId: 'turn-1',
+  serverName: 'trusted-mcp',
+  mode: 'form',
+  _meta: null,
+  message: 'Configure the MCP operation',
+  requestedSchema: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        title: 'Name',
+        description: 'A short display name',
+        minLength: 2,
+        maxLength: 20,
+        default: 'Ada',
+      },
+      count: {
+        type: 'integer',
+        title: 'Count',
+        minimum: 1,
+        maximum: 10,
+        default: 3,
+      },
+      ratio: {
+        type: 'number',
+        minimum: 0,
+        maximum: 1,
+      },
+      enabled: {
+        type: 'boolean',
+        default: true,
+      },
+      mode: {
+        type: 'string',
+        oneOf: [
+          { const: 'safe', title: 'Safe' },
+          { const: 'fast', title: 'Fast' },
+        ],
+        default: 'safe',
+      },
+      legacy: {
+        type: 'string',
+        enum: ['a', 'b'],
+        enumNames: ['Alpha', 'Beta'],
+        default: 'a',
+      },
+      tags: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 2,
+        items: {
+          anyOf: [
+            { const: 'red', title: 'Red' },
+            { const: 'blue', title: 'Blue' },
+          ],
+        },
+        default: ['red'],
+      },
+    },
+    required: ['name', 'count', 'enabled', 'mode', 'tags'],
+  },
+}
+
 type PublishedEvent = {
   readonly sessionId: string
   readonly event: AgentHostInteractionEvent
@@ -150,6 +217,8 @@ interface BrokerHarnessOptions {
   readonly resolve?: CodexServerRequestResolver
   readonly mappingLifecycle?: CodexProviderRequestMappingLifecycle
   readonly onPublish?: (event: AgentHostInteractionEvent) => void
+  readonly createSyntheticItemId?: () => string
+  readonly response?: (request: AgentHostInteractionRequest) => AgentHostInteractionResponse
 }
 
 interface CapturingResponderOptions {
@@ -176,12 +245,12 @@ function createBrokerHarness(options: BrokerHarnessOptions = {}) {
         throw new Error('publisher payload is private')
       }
       if (options.autoRespond === false || event.type !== 'host_interaction_requested') return
-      service.respond(rendererResponse(
-        event.request,
-        options.action ?? 'allow_once',
-        options.secret ?? 'temporary-secret',
-        options.cancelUserInput ?? false,
-      ))
+      service.respond(options.response?.(event.request) ?? rendererResponse(
+          event.request,
+          options.action ?? 'allow_once',
+          options.secret ?? 'temporary-secret',
+          options.cancelUserInput ?? false,
+        ))
     },
   })
 
@@ -195,6 +264,7 @@ function createBrokerHarness(options: BrokerHarnessOptions = {}) {
     interactionService: service,
     resolve,
     mappingLifecycle: options.mappingLifecycle,
+    createSyntheticItemId: options.createSyntheticItemId,
   })
 
   return { bridge, events, resolverInputs, service }
@@ -230,6 +300,21 @@ function rendererResponse(
     interactionKind: request.interaction.kind,
     action,
     ...identity,
+  }
+}
+
+function userInputSubmitResponse(
+  request: AgentHostInteractionRequest,
+  answers: Readonly<Record<string, readonly string[]>>,
+): AgentHostInteractionResponse {
+  return {
+    type: 'user_input',
+    action: 'submit',
+    requestId: request.requestId,
+    sessionId: request.sessionId,
+    turnId: request.turnId,
+    itemId: request.itemId,
+    answers,
   }
 }
 
@@ -437,6 +522,8 @@ describe('CodexServerRequestBridge protocol mapping', () => {
             id: 'detail-level',
             header: 'Detail',
             question: 'How much detail?',
+            required: true,
+            multiple: true,
             allowsOther: false,
             isSecret: false,
             options: [
@@ -448,6 +535,8 @@ describe('CodexServerRequestBridge protocol mapping', () => {
             id: 'access-token',
             header: 'Token',
             question: 'Provide the temporary token',
+            required: true,
+            multiple: false,
             allowsOther: true,
             isSecret: true,
             options: null,
@@ -725,6 +814,629 @@ describe('CodexServerRequestBridge private provider mapping lifecycle', () => {
       settledEvents: settledFailure.events,
       mappedRecords,
     })).not.toContain(privateCallbackPayload)
+  })
+})
+
+describe('CodexServerRequestBridge MCP form elicitation', () => {
+  test('maps a correlated form and returns typed JSON without leaking private IDs', async () => {
+    const providerRequestId = 'provider-private-elicitation-id'
+    const mappings = createMappingRecorder()
+    const answers = {
+      name: ['Ada'],
+      count: ['3'],
+      ratio: ['0.5'],
+      enabled: ['true'],
+      mode: ['Safe'],
+      legacy: ['Beta'],
+      tags: ['Red', 'Blue'],
+    }
+    const harness = createBrokerHarness({
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      mappingLifecycle: mappings.lifecycle,
+      response: request => userInputSubmitResponse(request, answers),
+    })
+
+    const response = await invoke(
+      harness.bridge,
+      providerRequestId,
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )
+    expect(response).toEqual([{
+      id: providerRequestId,
+      result: {
+        action: 'accept',
+        content: {
+          name: 'Ada',
+          count: 3,
+          ratio: 0.5,
+          enabled: true,
+          mode: 'safe',
+          legacy: 'b',
+          tags: ['red', 'blue'],
+        },
+        _meta: null,
+      },
+    }])
+    expect(harness.resolverInputs).toEqual([{
+      profileId: 'profile-1',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: SYNTHETIC_ITEM_ID,
+    }])
+
+    const hostRequest = requested(harness.events)[0]!
+    expect(hostRequest.itemId).toBe(SYNTHETIC_ITEM_ID)
+    expect(hostRequest.interaction).toMatchObject({
+      kind: 'user_input',
+      questions: [
+        {
+          id: 'name',
+          header: 'Name',
+          question: 'Configure the MCP operation\n\nA short display name',
+          required: true,
+          multiple: false,
+          allowsOther: false,
+          isSecret: false,
+          options: null,
+        },
+        {
+          id: 'count',
+          required: true,
+          multiple: false,
+          options: null,
+        },
+        {
+          id: 'ratio',
+          required: false,
+          multiple: false,
+          options: null,
+        },
+        {
+          id: 'enabled',
+          required: true,
+          multiple: false,
+          options: [
+            { label: 'true', description: '' },
+            { label: 'false', description: '' },
+          ],
+        },
+        {
+          id: 'mode',
+          required: true,
+          multiple: false,
+          options: [
+            { label: 'Safe', description: '' },
+            { label: 'Fast', description: '' },
+          ],
+        },
+        {
+          id: 'legacy',
+          required: false,
+          multiple: false,
+          options: [
+            { label: 'Alpha', description: '' },
+            { label: 'Beta', description: '' },
+          ],
+        },
+        {
+          id: 'tags',
+          required: true,
+          multiple: true,
+          options: [
+            { label: 'Red', description: '' },
+            { label: 'Blue', description: '' },
+          ],
+        },
+      ],
+    })
+    expect(mappings.mapped).toEqual([expect.objectContaining({
+      providerRequestId,
+      itemId: SYNTHETIC_ITEM_ID,
+      hostRequestId: hostRequest.requestId,
+    })])
+    expect(mappings.settled).toEqual(mappings.mapped)
+    expect(JSON.stringify(harness.events)).not.toContain(providerRequestId)
+    expect(JSON.stringify(response)).not.toContain(SYNTHETIC_ITEM_ID)
+  })
+
+  test('supports untitled single-select and multi-select enum schemas', async () => {
+    const params = {
+      ...MCP_FORM_PARAMS,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: { type: 'string', enum: ['alpha', 'beta'], default: 'alpha' },
+          selections: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string', enum: ['one', 'two'] },
+            default: ['one'],
+          },
+        },
+        required: ['choice', 'selections'],
+      },
+    }
+    const harness = createBrokerHarness({
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      response: request => userInputSubmitResponse(request, {
+        choice: ['beta'],
+        selections: ['one', 'two'],
+      }),
+    })
+
+    expect(await invoke(
+      harness.bridge,
+      'untitled-enums',
+      'mcpServer/elicitation/request',
+      params,
+    )).toEqual([{
+      id: 'untitled-enums',
+      result: {
+        action: 'accept',
+        content: { choice: 'beta', selections: ['one', 'two'] },
+        _meta: null,
+      },
+    }])
+    expect(requested(harness.events)[0]!.interaction).toMatchObject({
+      kind: 'user_input',
+      questions: [
+        {
+          id: 'choice',
+          multiple: false,
+          options: [
+            { label: 'alpha', description: '' },
+            { label: 'beta', description: '' },
+          ],
+        },
+        {
+          id: 'selections',
+          multiple: true,
+          options: [
+            { label: 'one', description: '' },
+            { label: 'two', description: '' },
+          ],
+        },
+      ],
+    })
+  })
+
+  test('omits unanswered optional fields and rejects invalid typed values', async () => {
+    const requiredAnswers = {
+      name: ['Ada'],
+      count: ['3'],
+      enabled: ['false'],
+      mode: ['Fast'],
+      tags: ['Blue'],
+    }
+    const valid = createBrokerHarness({
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      response: request => userInputSubmitResponse(request, requiredAnswers),
+    })
+    expect(await invoke(
+      valid.bridge,
+      'optional-omitted',
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )).toEqual([{
+      id: 'optional-omitted',
+      result: {
+        action: 'accept',
+        content: {
+          name: 'Ada',
+          count: 3,
+          enabled: false,
+          mode: 'fast',
+          tags: ['blue'],
+        },
+        _meta: null,
+      },
+    }])
+
+    for (const [index, answers] of [
+      { ...requiredAnswers, name: ['A'] },
+      { ...requiredAnswers, count: ['1.5'] },
+      { ...requiredAnswers, count: ['11'] },
+      { ...requiredAnswers, ratio: ['NaN'] },
+      { ...requiredAnswers, ratio: ['2'] },
+    ].entries()) {
+      const harness = createBrokerHarness({
+        createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+        response: request => userInputSubmitResponse(request, answers),
+      })
+      expect(await invoke(
+        harness.bridge,
+        `invalid-typed-${index}`,
+        'mcpServer/elicitation/request',
+        MCP_FORM_PARAMS,
+      )).toEqual([{
+        id: `invalid-typed-${index}`,
+        result: { action: 'decline', content: null, _meta: null },
+      }])
+    }
+  })
+
+  test('revalidates single-select cardinality even if a broker is compromised', async () => {
+    const unsafeResponse: AgentHostInteractionResponse = {
+      type: 'user_input',
+      action: 'submit',
+      requestId: 'unsafe-host-request',
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      itemId: SYNTHETIC_ITEM_ID,
+      answers: {
+        name: ['Ada'],
+        count: ['3'],
+        enabled: ['true'],
+        mode: ['Safe', 'Fast'],
+        tags: ['Red'],
+      },
+    }
+    const unsafeInteractionService = {
+      request: () => Promise.resolve(unsafeResponse),
+    } as unknown as AgentHostInteractionService
+    const bridge = new CodexServerRequestBridge({
+      profileId: 'profile-1',
+      interactionService: unsafeInteractionService,
+      resolve: () => BASE_RESOLUTION,
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+    })
+
+    expect(await invoke(
+      bridge,
+      'unsafe-single-select',
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )).toEqual([{
+      id: 'unsafe-single-select',
+      result: { action: 'decline', content: null, _meta: null },
+    }])
+  })
+
+  test('cancels URL and uncorrelated requests without resolving or publishing', async () => {
+    const privateValue = 'must-not-be-reflected'
+    const cases = [
+      {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        serverName: 'trusted-mcp',
+        mode: 'url',
+        _meta: { privateValue },
+        message: privateValue,
+        url: `https://example.invalid/${privateValue}`,
+        elicitationId: privateValue,
+      },
+      {
+        ...MCP_FORM_PARAMS,
+        turnId: null,
+        requestedSchema: { secret: privateValue },
+      },
+    ]
+
+    for (const [index, params] of cases.entries()) {
+      const harness = createBrokerHarness({
+        createSyntheticItemId: () => {
+          throw new Error(privateValue)
+        },
+      })
+      const response = await invoke(
+        harness.bridge,
+        `direct-cancel-${index}`,
+        'mcpServer/elicitation/request',
+        params,
+      )
+      expect(response).toEqual([{
+        id: `direct-cancel-${index}`,
+        result: { action: 'cancel', content: null, _meta: null },
+      }])
+      expect(harness.events).toEqual([])
+      expect(harness.resolverInputs).toEqual([])
+      expect(JSON.stringify(response)).not.toContain(privateValue)
+    }
+  })
+
+  test('requires the synthetic item to resolve to exactly one active turn', async () => {
+    const privateValue = 'resolver-private-value'
+    for (const [index, resolve] of [
+      () => null,
+      () => ({ ...BASE_RESOLUTION, providerSessionId: 'other-thread' }),
+      () => {
+        throw new Error(privateValue)
+      },
+    ].entries()) {
+      const harness = createBrokerHarness({
+        createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+        resolve,
+      })
+      const response = await invoke(
+        harness.bridge,
+        `uncorrelated-${index}`,
+        'mcpServer/elicitation/request',
+        MCP_FORM_PARAMS,
+      )
+      expect(response).toEqual([{
+        id: `uncorrelated-${index}`,
+        error: { code: -32602, message: 'Invalid params' },
+      }])
+      expect(harness.events).toEqual([])
+      expect(harness.resolverInputs).toEqual([{
+        profileId: 'profile-1',
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        itemId: SYNTHETIC_ITEM_ID,
+      }])
+      expect(JSON.stringify(response)).not.toContain(privateValue)
+    }
+  })
+
+  test('rejects malformed, duplicate, oversized, and unrepresentable schemas safely', async () => {
+    const privateValue = 'schema-private-value'
+    const oversizedProperties = Object.fromEntries(
+      Array.from({ length: 33 }, (_, index) => [`field-${index}`, { type: 'string' }]),
+    )
+    const oversizedOptions = Array.from({ length: 65 }, (_, index) => `option-${index}`)
+    const malformedSchemas: unknown[] = [
+      { type: 'array', properties: {} },
+      { type: 'object', properties: {} },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', unknown: privateValue } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'string' } },
+        required: ['field', 'field'],
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', enum: ['same', 'same'] } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', enum: ['ok'], default: privateValue } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', maxLength: 2, default: privateValue } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'integer', maximum: 2, default: 3 } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'boolean', default: privateValue } },
+      },
+      {
+        type: 'object',
+        properties: {
+          field: {
+            type: 'array',
+            items: { type: 'string', enum: ['a', 'b'] },
+            default: ['a', 'a'],
+          },
+        },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', format: 'email' } },
+      },
+      {
+        type: 'object',
+        properties: { field: { type: 'number', minimum: Number.NEGATIVE_INFINITY } },
+      },
+      { type: 'object', properties: oversizedProperties },
+      {
+        type: 'object',
+        properties: { field: { type: 'string', enum: oversizedOptions } },
+      },
+      {
+        type: 'object',
+        properties: {
+          field: {
+            type: 'array',
+            minItems: 2,
+            maxItems: 1,
+            items: { type: 'string', enum: ['a', 'b'] },
+          },
+        },
+      },
+    ]
+
+    for (const [index, requestedSchema] of malformedSchemas.entries()) {
+      const harness = createBrokerHarness({
+        createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      })
+      const response = await invoke(
+        harness.bridge,
+        `malformed-${index}`,
+        'mcpServer/elicitation/request',
+        {
+          ...MCP_FORM_PARAMS,
+          message: privateValue,
+          _meta: { privateValue },
+          requestedSchema,
+        },
+      )
+      expect(response).toEqual([{
+        id: `malformed-${index}`,
+        error: { code: -32602, message: 'Invalid params' },
+      }])
+      expect(harness.events).toEqual([])
+      expect(harness.resolverInputs).toEqual([])
+      expect(JSON.stringify(response)).not.toContain(privateValue)
+    }
+  })
+
+  test('rejects getters, proxies, and invalid synthetic IDs without evaluating secrets', async () => {
+    let getterCalls = 0
+    const getterSchema = Object.create(null)
+    Object.defineProperties(getterSchema, {
+      type: { enumerable: true, value: 'object' },
+      properties: {
+        enumerable: true,
+        get() {
+          getterCalls += 1
+          return { secret: 'getter-private-value' }
+        },
+      },
+    })
+
+    let proxyCalls = 0
+    const proxySchema = new Proxy({}, {
+      get() {
+        proxyCalls += 1
+        return 'proxy-private-value'
+      },
+    })
+    for (const [index, requestedSchema] of [getterSchema, proxySchema].entries()) {
+      const harness = createBrokerHarness({
+        createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      })
+      expect(await invoke(
+        harness.bridge,
+        `unsafe-schema-${index}`,
+        'mcpServer/elicitation/request',
+        { ...MCP_FORM_PARAMS, requestedSchema },
+      )).toEqual([{
+        id: `unsafe-schema-${index}`,
+        error: { code: -32602, message: 'Invalid params' },
+      }])
+      expect(harness.events).toEqual([])
+    }
+    expect(getterCalls).toBe(0)
+    expect(proxyCalls).toBe(0)
+
+    for (const [index, createSyntheticItemId] of [
+      () => 'mcp-elicitation-provider-private-id',
+      () => {
+        throw new Error('synthetic-private-value')
+      },
+    ].entries()) {
+      const harness = createBrokerHarness({ createSyntheticItemId })
+      const response = await invoke(
+        harness.bridge,
+        `invalid-synthetic-${index}`,
+        'mcpServer/elicitation/request',
+        MCP_FORM_PARAMS,
+      )
+      expect(response).toEqual([{
+        id: `invalid-synthetic-${index}`,
+        error: { code: -32602, message: 'Invalid params' },
+      }])
+      expect(harness.resolverInputs).toEqual([])
+      expect(harness.events).toEqual([])
+      expect(JSON.stringify(response)).not.toContain('private-value')
+    }
+  })
+
+  test('maps cancel, timeout, provider resolution, publish failure, and duplicate safely', async () => {
+    const cancelHarness = createBrokerHarness({
+      cancelUserInput: true,
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+    })
+    expect(await invoke(
+      cancelHarness.bridge,
+      'renderer-cancel',
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )).toEqual([{
+      id: 'renderer-cancel',
+      result: { action: 'cancel', content: null, _meta: null },
+    }])
+
+    const timer = new FakeTimer()
+    const timeoutMappings = createMappingRecorder()
+    const timedOut = createBrokerHarness({
+      autoRespond: false,
+      timer,
+      timeoutMs: 10,
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      mappingLifecycle: timeoutMappings.lifecycle,
+    })
+    const timeoutResponder = capturingResponder('mcp-timeout')
+    const timeoutHandle = timedOut.bridge.handle(
+      serverRequest('mcp-timeout', 'mcpServer/elicitation/request', MCP_FORM_PARAMS),
+      timeoutResponder.responder,
+    )
+    await waitUntil(() => timedOut.service.listPending().length === 1)
+    timer.fireAll()
+    await timeoutHandle
+    expect(timeoutResponder.envelopes).toEqual([{
+      id: 'mcp-timeout',
+      result: { action: 'cancel', content: null, _meta: null },
+    }])
+    expect(timeoutMappings.settled).toEqual(timeoutMappings.mapped)
+
+    const providerMappings = createMappingRecorder()
+    const providerResolved = createBrokerHarness({
+      autoRespond: false,
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+      mappingLifecycle: providerMappings.lifecycle,
+    })
+    const providerResponder = capturingResponder('mcp-provider-resolved')
+    const providerHandle = providerResolved.bridge.handle(
+      serverRequest(
+        'mcp-provider-resolved',
+        'mcpServer/elicitation/request',
+        MCP_FORM_PARAMS,
+      ),
+      providerResponder.responder,
+    )
+    await waitUntil(() => providerResolved.service.listPending().length === 1)
+    expect(providerResolved.service.resolveProvider(
+      providerMappings.mapped[0]!.hostRequestId,
+    )).toBe(true)
+    await providerHandle
+    expect(providerResponder.envelopes).toEqual([{
+      id: 'mcp-provider-resolved',
+      result: { action: 'cancel', content: null, _meta: null },
+    }])
+    expect(providerMappings.settled).toEqual(providerMappings.mapped)
+
+    const publishFailed = createBrokerHarness({
+      publishThrows: true,
+      createSyntheticItemId: () => SYNTHETIC_ITEM_ID,
+    })
+    expect(await invoke(
+      publishFailed.bridge,
+      'mcp-publish-failed',
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )).toEqual([{
+      id: 'mcp-publish-failed',
+      result: { action: 'decline', content: null, _meta: null },
+    }])
+
+    let syntheticSequence = 1
+    const duplicate = createBrokerHarness({
+      autoRespond: false,
+      createId: () => 'duplicate-mcp-host-id',
+      createSyntheticItemId: () => (
+        `mcp-elicitation-00000000-0000-4000-8000-${String(syntheticSequence++).padStart(12, '0')}`
+      ),
+    })
+    const firstResponder = capturingResponder('mcp-first')
+    const firstHandle = duplicate.bridge.handle(
+      serverRequest('mcp-first', 'mcpServer/elicitation/request', MCP_FORM_PARAMS),
+      firstResponder.responder,
+    )
+    await waitUntil(() => duplicate.service.listPending().length === 1)
+    expect(await invoke(
+      duplicate.bridge,
+      'mcp-duplicate',
+      'mcpServer/elicitation/request',
+      MCP_FORM_PARAMS,
+    )).toEqual([{
+      id: 'mcp-duplicate',
+      result: { action: 'decline', content: null, _meta: null },
+    }])
+    expect(duplicate.service.cancelRun('run-1', 'app_shutdown')).toBe(1)
+    await firstHandle
+    expect(firstResponder.envelopes).toEqual([{
+      id: 'mcp-first',
+      result: { action: 'cancel', content: null, _meta: null },
+    }])
   })
 })
 
