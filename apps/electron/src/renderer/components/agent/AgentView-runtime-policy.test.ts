@@ -19,6 +19,7 @@ type RuntimePolicyKey =
   | 'canRewind'
   | 'canCompact'
   | 'showClaudeInteractionBanners'
+  | 'runtimeExecutionChannelId'
 
 describe('AgentView runtime UI policy source contract', () => {
   test('resolves UI policy only from the persisted runtime binding', () => {
@@ -29,6 +30,33 @@ describe('AgentView runtime UI policy source contract', () => {
       'resolveAgentRuntimeUiPolicy(sessionMeta?.runtimeBinding)',
     )
     expect(text).not.toMatch(/model(?:Id|Name)?/i)
+  })
+
+  test('uses a bound Runtime execution target without inventing a provider model', () => {
+    expect(compact(variableInitializer('agentChannelId').getText(sourceFile))).toBe(
+      'runtimeUiPolicy.runtimeExecutionChannelId ?? configuredAgentChannelId',
+    )
+
+    const model = unwrapParentheses(variableInitializer('agentModelId'))
+    expect(ts.isConditionalExpression(model)).toBe(true)
+    if (!ts.isConditionalExpression(model)) return
+    expect(isDirectPolicyReference(model.condition, 'runtimeExecutionChannelId')).toBe(true)
+    expect(compact(model.whenTrue.getText(sourceFile))).toBe('null')
+    expect(compact(model.whenFalse.getText(sourceFile))).toBe('configuredAgentModelId')
+    expect(
+      hasPolicyReference(variableInitializer('hasAvailableModel'), 'runtimeExecutionChannelId'),
+    ).toBe(true)
+  })
+
+  test('replaces the provider model selector with a fixed Runtime model label', () => {
+    expect(
+      isWithinPolicyFallback(
+        jsxSelfClosingElement('ModelSelector'),
+        'runtimeExecutionChannelId',
+      ),
+    ).toBe(true)
+    expect(source).toContain('runtimeUiPolicy.runtimeModelLabel')
+    expect(source).toContain('Runtime 使用账户默认模型')
   })
 
   test('gates every permission mode override payload', () => {
@@ -255,6 +283,19 @@ function isWithinPolicyGate(node: ts.Node, policy: RuntimePolicyKey): boolean {
       && current.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
       && isDirectPolicyReference(current.left, policy)
       && containsNode(current.right, node)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function isWithinPolicyFallback(node: ts.Node, policy: RuntimePolicyKey): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (
+      ts.isConditionalExpression(current)
+      && isDirectPolicyReference(current.condition, policy)
+      && containsNode(current.whenFalse, node)
     ) {
       return true
     }

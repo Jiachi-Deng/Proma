@@ -124,6 +124,8 @@ describe('Agent service runtime boundary', () => {
     expect(resolver).not.toMatch(/const\s+workspaceId\s*=\s*input\.workspaceId/)
     expect(resolver).not.toMatch(/cwd\s*:\s*input\./)
     expect(resolver).not.toContain('process.cwd()')
+    expect(resolver).not.toContain('input.channelId')
+    expect(resolver).toContain('input.modelId')
   })
 
   test('keeps Claude runWithCallbacks while Codex uses the hidden host controller', () => {

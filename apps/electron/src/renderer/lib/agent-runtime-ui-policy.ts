@@ -4,6 +4,8 @@ import {
 } from '@proma/shared'
 
 export interface AgentRuntimeUiPolicy {
+  readonly runtimeExecutionChannelId: string | null
+  readonly runtimeModelLabel: string | null
   readonly includePermissionModeOverride: boolean
   readonly showPermissionModeSelector: boolean
   readonly canQueueWhileStreaming: boolean
@@ -20,6 +22,8 @@ export interface AgentRuntimeUiPolicy {
 }
 
 const CLAUDE_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
+  runtimeExecutionChannelId: null,
+  runtimeModelLabel: null,
   includePermissionModeOverride: true,
   showPermissionModeSelector: true,
   canQueueWhileStreaming: true,
@@ -36,6 +40,26 @@ const CLAUDE_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
 })
 
 const CODEX_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
+  runtimeExecutionChannelId: 'codex-app-server',
+  runtimeModelLabel: 'Codex 默认模型',
+  includePermissionModeOverride: false,
+  showPermissionModeSelector: false,
+  canQueueWhileStreaming: false,
+  canFork: false,
+  canRewind: false,
+  canUseAdditionalDirectories: false,
+  canAttachFiles: false,
+  canMentionSkills: false,
+  canMentionMcp: false,
+  canMentionSessions: false,
+  canCompact: false,
+  showClaudeThinkingControl: false,
+  showClaudeInteractionBanners: false,
+})
+
+const RESTRICTED_RUNTIME_UI_POLICY: AgentRuntimeUiPolicy = Object.freeze({
+  runtimeExecutionChannelId: null,
+  runtimeModelLabel: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -59,9 +83,9 @@ export function resolveAgentRuntimeUiPolicy(
   if (binding === undefined) return CLAUDE_RUNTIME_UI_POLICY
 
   if (!isAgentRuntimeBinding(binding)) {
-    // Keep the renderer usable while hiding every runtime-specific affordance.
+    // Keep the renderer usable without exposing controls or execution metadata.
     // The main process remains authoritative and rejects malformed bindings.
-    return CODEX_RUNTIME_UI_POLICY
+    return RESTRICTED_RUNTIME_UI_POLICY
   }
 
   switch (binding.kind) {

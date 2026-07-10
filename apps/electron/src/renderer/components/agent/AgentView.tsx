@@ -367,8 +367,8 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   const setSessionModelMap = useSetAtom(agentSessionModelMapAtom)
   const [defaultChannelId, setDefaultChannelId] = useAtom(agentChannelIdAtom)
   const [defaultModelId, setDefaultModelId] = useAtom(agentModelIdAtom)
-  const agentChannelId = sessionChannelMap.get(sessionId) ?? defaultChannelId
-  const agentModelId = sessionModelMap.get(sessionId) ?? defaultModelId
+  const configuredAgentChannelId = sessionChannelMap.get(sessionId) ?? defaultChannelId
+  const configuredAgentModelId = sessionModelMap.get(sessionId) ?? defaultModelId
   const agentChannelIds = useAtomValue(agentChannelIdsAtom)
   const setAgentChannelIds = useSetAtom(agentChannelIdsAtom)
   const [agentThinking, setAgentThinking] = useAtom(agentThinkingAtom)
@@ -386,11 +386,6 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   const [pendingFiles, setPendingFiles] = useAtom(agentPendingFilesAtomFamily(sessionId))
   const [queuedMessages, setQueuedMessages] = useAtom(agentMessageQueueAtomFamily(sessionId))
   const workspaces = useAtomValue(agentWorkspacesAtom)
-  // 保持 channelId 稳定：初始化前使用上次有效值，避免工具栏抖动
-  const stableChannelIdRef = React.useRef(agentChannelId)
-  if (agentChannelId) stableChannelIdRef.current = agentChannelId
-  const stableChannelId = agentChannelId ?? stableChannelIdRef.current
-
   // 已有会话首次打开时，从全局默认值初始化 per-session map。
   // setter 内的 `prev.has(sessionId)` 守卫保证幂等，外层不再订阅 Map atom，
   // 避免 setter 写入 → atom 引用变化 → effect 重跑的自循环（React #185）。
@@ -403,6 +398,17 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     () => resolveAgentRuntimeUiPolicy(sessionMeta?.runtimeBinding),
     [sessionMeta?.runtimeBinding],
   )
+  // Runtime binding 是执行器事实源。Codex 不依赖 Proma provider channel，
+  // compatibility channel 只满足现有 AgentSendInput，且不会伪造 modelId。
+  const agentChannelId = runtimeUiPolicy.runtimeExecutionChannelId
+    ?? configuredAgentChannelId
+  const agentModelId = runtimeUiPolicy.runtimeExecutionChannelId
+    ? null
+    : configuredAgentModelId
+  // 保持 channelId 稳定：初始化前使用上次有效值，避免工具栏抖动
+  const stableChannelIdRef = React.useRef(agentChannelId)
+  if (agentChannelId) stableChannelIdRef.current = agentChannelId
+  const stableChannelId = agentChannelId ?? stableChannelIdRef.current
   const sessionMetaChannelId = sessionMeta?.channelId
   const sessionMetaModelId = sessionMeta?.modelId
   React.useEffect(() => {
@@ -537,6 +543,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
 
   // 检查 Agent 渠道列表中是否存在可用的模型（渠道 enabled + 模型 enabled）
   const hasAvailableModel = React.useMemo(() => {
+    if (runtimeUiPolicy.runtimeExecutionChannelId) return true
     // Proma 官方渠道（商业版）：只要 enabled 且有可用模型，直接视为可用
     const promaOfficial = globalChannels.find((c) => c.id === 'proma-official')
     if (promaOfficial?.enabled && promaOfficial.models.some((m) => m.enabled)) return true
@@ -545,9 +552,9 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     return globalChannels.some(
       (c) => c.enabled && agentChannelIds.includes(c.id) && c.models.some((m) => m.enabled),
     )
-  }, [globalChannels, agentChannelIds])
+  }, [globalChannels, agentChannelIds, runtimeUiPolicy.runtimeExecutionChannelId])
   React.useEffect(() => {
-    if (!agentChannelId || agentModelId) return
+    if (runtimeUiPolicy.runtimeExecutionChannelId || !agentChannelId || agentModelId) return
 
     const channel = globalChannels.find((c) => c.id === agentChannelId && c.enabled)
     if (!channel) return
@@ -571,7 +578,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         agentModelId: firstModel.id,
       }).catch(console.error)
     }
-  }, [agentChannelId, agentModelId, globalChannels, sessionId, setSessionModelMap, setDefaultModelId])
+  }, [agentChannelId, agentModelId, globalChannels, runtimeUiPolicy.runtimeExecutionChannelId, sessionId, setSessionModelMap, setDefaultModelId])
 
   // 获取当前 session 的工作路径（文件浏览器需要）
   React.useEffect(() => {
@@ -2363,7 +2370,15 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
   const inputToolbarItems = React.useMemo<ToolbarItem[]>(() => [
     {
       key: 'model',
-      node: (
+      node: runtimeUiPolicy.runtimeExecutionChannelId ? (
+        <div
+          className="flex h-7 items-center gap-1.5 px-2 text-xs text-muted-foreground"
+          aria-label="Runtime 使用账户默认模型"
+        >
+          <Bot className="size-3.5" />
+          <span>{runtimeUiPolicy.runtimeModelLabel ?? 'Runtime 默认模型'}</span>
+        </div>
+      ) : (
         <ModelSelector
           filterChannelIds={agentChannelIds}
           externalSelectedModel={externalSelectedModel}

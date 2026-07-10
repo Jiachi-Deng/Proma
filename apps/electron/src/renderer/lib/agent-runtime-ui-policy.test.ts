@@ -5,7 +5,9 @@ import {
   type AgentRuntimeUiPolicy,
 } from './agent-runtime-ui-policy'
 
-const ALL_ENABLED: AgentRuntimeUiPolicy = {
+const CLAUDE_POLICY: AgentRuntimeUiPolicy = {
+  runtimeExecutionChannelId: null,
+  runtimeModelLabel: null,
   includePermissionModeOverride: true,
   showPermissionModeSelector: true,
   canQueueWhileStreaming: true,
@@ -21,7 +23,27 @@ const ALL_ENABLED: AgentRuntimeUiPolicy = {
   showClaudeInteractionBanners: true,
 }
 
-const ALL_DISABLED: AgentRuntimeUiPolicy = {
+const CODEX_POLICY: AgentRuntimeUiPolicy = {
+  runtimeExecutionChannelId: 'codex-app-server',
+  runtimeModelLabel: 'Codex 默认模型',
+  includePermissionModeOverride: false,
+  showPermissionModeSelector: false,
+  canQueueWhileStreaming: false,
+  canFork: false,
+  canRewind: false,
+  canUseAdditionalDirectories: false,
+  canAttachFiles: false,
+  canMentionSkills: false,
+  canMentionMcp: false,
+  canMentionSessions: false,
+  canCompact: false,
+  showClaudeThinkingControl: false,
+  showClaudeInteractionBanners: false,
+}
+
+const RESTRICTED_POLICY: AgentRuntimeUiPolicy = {
+  runtimeExecutionChannelId: null,
+  runtimeModelLabel: null,
   includePermissionModeOverride: false,
   showPermissionModeSelector: false,
   canQueueWhileStreaming: false,
@@ -53,22 +75,22 @@ function runtimeBinding(
 
 describe('Agent runtime renderer UI policy', () => {
   test('Given legacy session without binding When resolving policy Then existing Claude controls remain enabled', () => {
-    expect(resolveAgentRuntimeUiPolicy(undefined)).toEqual(ALL_ENABLED)
+    expect(resolveAgentRuntimeUiPolicy(undefined)).toEqual(CLAUDE_POLICY)
   })
 
-  test('Given Claude binding When resolving policy Then existing controls remain enabled', () => {
+  test('Given Claude binding with Codex-looking model metadata When resolving policy Then Claude controls remain enabled without runtime execution metadata', () => {
     const binding = {
       ...runtimeBinding('claude-sdk'),
-      modelId: 'gpt-hostile-metadata',
+      modelId: 'codex-app-server',
     } as AgentRuntimeBinding
 
-    expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(ALL_ENABLED)
+    expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(CLAUDE_POLICY)
   })
 
   test.each([
     ['read-only', 'codex-read-only-v1'],
     ['workspace-write', 'codex-workspace-write-v1'],
-  ])('Given %s Codex binding When resolving policy Then unsupported controls remain disabled', (
+  ])('Given %s Codex binding with Claude-looking model metadata When resolving policy Then Codex execution metadata is exposed and unsupported controls remain disabled', (
     _label,
     capabilitySetVersion,
   ) => {
@@ -77,13 +99,17 @@ describe('Agent runtime renderer UI policy', () => {
       modelId: 'claude-hostile-metadata',
     } as AgentRuntimeBinding
 
-    expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(ALL_DISABLED)
+    expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(CODEX_POLICY)
   })
 
   test.each([
     ['null', null],
     ['empty object', {}],
-    ['unknown runtime', { ...runtimeBinding('claude-sdk'), kind: 'future-runtime' }],
+    ['unknown runtime', {
+      ...runtimeBinding('claude-sdk'),
+      kind: 'future-runtime',
+      modelId: 'codex-app-server',
+    }],
     ['invalid schema', { ...runtimeBinding('claude-sdk'), schemaVersion: 2 }],
     ['missing profile', { ...runtimeBinding('claude-sdk'), profileId: '' }],
   ])('Given hostile %s binding When resolving policy Then it stays usable but fully restricted', (
@@ -94,22 +120,25 @@ describe('Agent runtime renderer UI policy', () => {
       hostileBinding as AgentRuntimeBinding,
     )
 
-    expect(policy).toEqual(ALL_DISABLED)
+    expect(policy).toEqual(RESTRICTED_POLICY)
   })
 
   test.each([
     ['legacy', undefined],
     ['Claude', runtimeBinding('claude-sdk')],
     ['Codex', runtimeBinding('codex-app-server')],
+    ['restricted', {} as AgentRuntimeBinding],
   ])('Given %s policy When mutation is attempted Then returned policy cannot be polluted', (
     _label,
     binding,
   ) => {
     const policy = resolveAgentRuntimeUiPolicy(binding)
-    const original = policy.canFork
+    const original = { ...policy }
 
     expect(Object.isFrozen(policy)).toBe(true)
-    expect(Reflect.set(policy, 'canFork', !original)).toBe(false)
-    expect(resolveAgentRuntimeUiPolicy(binding).canFork).toBe(original)
+    expect(Reflect.set(policy, 'canFork', !original.canFork)).toBe(false)
+    expect(Reflect.set(policy, 'runtimeExecutionChannelId', 'polluted-channel')).toBe(false)
+    expect(Reflect.set(policy, 'runtimeModelLabel', 'polluted-model')).toBe(false)
+    expect(resolveAgentRuntimeUiPolicy(binding)).toEqual(original)
   })
 })
