@@ -5,6 +5,10 @@
  */
 
 import type { AgentRuntimeBinding } from './agent-runtime'
+import type {
+  AgentHostInteractionRequest,
+  AgentHostInteractionResolutionReason,
+} from './agent-host-interaction'
 
 // ===== Agent 工作区 =====
 
@@ -535,6 +539,8 @@ export type PromaEvent =
   | { type: 'context_window'; contextWindow: number }
   | { type: 'permission_mode_changed'; mode: PromaPermissionMode }
   | { type: 'title_updated'; title: string }
+  | { type: 'host_interaction_requested'; request: AgentHostInteractionRequest }
+  | { type: 'host_interaction_resolved'; requestId: string; sessionId: string; reason: AgentHostInteractionResolutionReason }
   | { type: 'external_run_started'; source: AgentExternalRunSource; sessionId: string; title?: string; workspaceId?: string; modelId?: string; startedAt: number }
   | { type: 'run_resumed'; sessionId: string }
   // 协作子会话阻塞事件上浮
