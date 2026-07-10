@@ -658,7 +658,7 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
       activeMcpOAuth.started = true
 
       if (started.sessionId !== input.sessionId || started.serverName !== input.serverName) {
-        void window.electronAPI.cancelCodexRuntimeMcpOAuth(input).catch(() => undefined)
+        await window.electronAPI.cancelCodexRuntimeMcpOAuth(input).catch(() => undefined)
         throw new Error('MCP OAuth start result did not match the requested server')
       }
 
@@ -669,7 +669,7 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
         || mcpTargetKeyRef.current !== target.key
       ) {
         activeMcpOAuth.cancelRequested = true
-        void window.electronAPI.cancelCodexRuntimeMcpOAuth(input).catch(() => undefined)
+        await window.electronAPI.cancelCodexRuntimeMcpOAuth(input).catch(() => undefined)
         return
       }
 

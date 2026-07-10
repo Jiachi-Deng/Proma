@@ -330,6 +330,9 @@ describe('Codex Runtime MCP source boundary', () => {
     expect(startIndex).toBeGreaterThanOrEqual(0)
     expect(waitIndex).toBeGreaterThan(startIndex)
     expect(handler).toContain('await refreshMcpServers(target)')
+    expect(handler).toContain(
+      'await window.electronAPI.cancelCodexRuntimeMcpOAuth(input).catch(() => undefined)',
+    )
     expect(source).toContain('.cancelCodexRuntimeMcpOAuth(activeMcpOAuth.input)')
     expect(source).toContain('.getCodexRuntimeMcpStatus(input)')
   })
