@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { AgentRuntimeEvent, SDKMessage } from '@proma/shared'
 
-export const CODEX_COMPAT_PROJECTION_VERSION = 1 as const
+export const CODEX_COMPAT_PROJECTION_VERSION = 2 as const
 
 export type CodexCompatProjectionDurability = 'transient' | 'persistent'
 
@@ -473,9 +473,14 @@ export class CodexCompatProjector {
         reasoningOutputTokens: 0,
       })
     const uuid = this.turnUuid(event, turnId, 'result')
+    const subtype = status === 'completed'
+      ? 'success'
+      : status === 'interrupted'
+        ? 'interrupted'
+        : 'error_during_execution'
     const message: SDKMessage = {
       type: 'result',
-      subtype: status === 'completed' ? 'success' : 'error_during_execution',
+      subtype,
       usage,
       session_id: ids.threadId,
       uuid,

@@ -5,6 +5,7 @@ import {
   needsProjectionRebuild,
   type CodexRuntimeRecoverySource,
 } from './codex-runtime-recovery'
+import { CODEX_COMPAT_PROJECTION_VERSION } from './codex-compat-projector'
 
 const SESSION_ID = 'session-1'
 
@@ -74,7 +75,7 @@ function cachedProjection(
     parent_tool_use_id: null,
     session_id: 'thread-1',
     uuid,
-    _codexProjectionVersion: 1,
+    _codexProjectionVersion: CODEX_COMPAT_PROJECTION_VERSION,
     ...overrides,
   } as SDKMessage
 }
@@ -95,7 +96,8 @@ describe('CodexRuntimeRecoveryService', () => {
     expect(recovered.runIds).toEqual(['run-z', 'run-a', 'run-b'])
     expect(recovered.messages.map(messageText)).toEqual(['Z', 'A', 'B'])
     expect(recovered.messages.every(message => (
-      (message as Record<string, unknown>)._codexProjectionVersion === 1
+      (message as Record<string, unknown>)._codexProjectionVersion
+        === CODEX_COMPAT_PROJECTION_VERSION
       && (message as Record<string, unknown>)._codexTransient !== true
     ))).toBe(true)
   })
@@ -228,6 +230,15 @@ describe('needsProjectionRebuild', () => {
     expect(needsProjectionRebuild([first, second, first], [first, second])).toBe(true)
     expect(needsProjectionRebuild([second, first], [first, second])).toBe(true)
     expect(needsProjectionRebuild([drifted, second], [first, second])).toBe(true)
+  })
+
+  test('rebuilds a legacy projection version even when its content is otherwise identical', () => {
+    const legacy = {
+      ...first,
+      _codexProjectionVersion: CODEX_COMPAT_PROJECTION_VERSION - 1,
+    } as SDKMessage
+
+    expect(needsProjectionRebuild([legacy], [first])).toBe(true)
   })
 
   test('ignores unversioned messages and never counts transient projections as cache', () => {

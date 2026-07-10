@@ -68,7 +68,7 @@ describe('Codex runtime host composition', () => {
       type: 'user',
       message: { content: [{ type: 'text', text: 'hello' }] },
       session_id: 'thread-run-1',
-      _codexProjectionVersion: 1,
+      _codexProjectionVersion: 2,
     })
     expect(calls).toEqual({ persistMessages: 0, emit: 0 })
     await host.dispose()

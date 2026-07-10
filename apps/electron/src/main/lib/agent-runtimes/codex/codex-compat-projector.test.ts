@@ -5,6 +5,7 @@ import {
   CodexCompatProjector,
   type CodexCompatProjection,
 } from './codex-compat-projector'
+import { needsProjectionRebuild } from './codex-runtime-recovery'
 
 const METHOD_BY_TYPE: Readonly<Record<string, string>> = {
   'user.message': 'proma/userMessage',
@@ -113,14 +114,14 @@ describe('CodexCompatProjector', () => {
     }))
 
     expect(projected).toMatchObject({
-      projectionVersion: 1,
+      projectionVersion: 2,
       durability: 'persistent',
       message: {
         type: 'user',
         parent_tool_use_id: null,
         session_id: 'thread-1',
         _createdAt: 1_700_000_000_001,
-        _codexProjectionVersion: 1,
+        _codexProjectionVersion: 2,
         message: {
           content: [{ type: 'text', text: 'Explain this repository' }],
         },
@@ -135,6 +136,20 @@ describe('CodexCompatProjector', () => {
     }))).toEqual([])
   })
 
+  test('marks a version 1 persistent cache stale against a version 2 replay projection', () => {
+    const projected = one(new CodexCompatProjector(), runtimeEvent(1, 'user.message', {
+      threadId: 'thread-1',
+      text: 'Rebuild this projection',
+    })).message
+    const legacy = {
+      ...projected,
+      _codexProjectionVersion: 1,
+    } as SDKMessage
+
+    expect(needsProjectionRebuild([legacy], [projected])).toBe(true)
+    expect(needsProjectionRebuild([projected], [projected])).toBe(false)
+  })
+
   test('buffers text deltas, emits transient chunks, and persists provider-complete text once', () => {
     const projector = new CodexCompatProjector()
     const first = one(projector, runtimeEvent(1, 'message.delta', itemParams('item-text', {
@@ -144,9 +159,9 @@ describe('CodexCompatProjector', () => {
       delta: 'lo',
     }), { itemId: 'item-text' }))
 
-    expect(CODEX_COMPAT_PROJECTION_VERSION).toBe(1)
+    expect(CODEX_COMPAT_PROJECTION_VERSION).toBe(2)
     expect(first).toMatchObject({
-      projectionVersion: 1,
+      projectionVersion: 2,
       durability: 'transient',
       message: {
         type: 'assistant',
@@ -154,7 +169,7 @@ describe('CodexCompatProjector', () => {
         session_id: 'thread-1',
         _createdAt: 1_700_000_000_001,
         _codexTransient: true,
-        _codexProjectionVersion: 1,
+        _codexProjectionVersion: 2,
         message: {
           id: 'item-text',
           content: [{ type: 'text', text: 'Hel' }],
@@ -331,7 +346,7 @@ describe('CodexCompatProjector', () => {
       },
     }))
     expect(terminal).toMatchObject({
-      projectionVersion: 1,
+      projectionVersion: 2,
       durability: 'persistent',
       message: {
         type: 'result',
@@ -388,7 +403,7 @@ describe('CodexCompatProjector', () => {
     })
     expect(interrupted.message).toMatchObject({
       type: 'result',
-      subtype: 'error_during_execution',
+      subtype: 'interrupted',
       terminal_reason: 'interrupted',
     })
     expect(record(success.message).uuid).not.toBe(record(failed.message).uuid)
@@ -496,7 +511,7 @@ describe('CodexCompatProjector', () => {
         threadId: 'thread-1',
         turn: {
           id: 'turn-1',
-          status: 'completed',
+          status: 'interrupted',
           items: [],
           itemsView: 'full',
           error: null,
@@ -518,5 +533,7 @@ describe('CodexCompatProjector', () => {
     expect(independent).toBe(first)
     expect(afterReset).toBe(first)
     expect(first).toContain('1700000000001')
+    expect(first).toContain('"subtype":"interrupted"')
+    expect(first).toContain('"terminal_reason":"interrupted"')
   })
 })
