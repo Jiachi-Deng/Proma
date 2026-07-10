@@ -2,11 +2,11 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type {
-  CodexAppServerProcess,
   CodexAppServerSpawnSpec,
 } from './app-server-supervisor'
 import {
   createNodeProcessAdapter,
+  type NodeCodexAppServerProcess,
   type NodeProcessKill,
   type NodeProcessSpawn,
   type NodeProcessSpawnOptions,
@@ -33,7 +33,7 @@ interface Harness {
   child: FakeChildProcess
   spawnCalls: SpawnCall[]
   killCalls: KillCall[]
-  createProcess(overrides?: Partial<CodexAppServerSpawnSpec>): CodexAppServerProcess
+  createProcess(overrides?: Partial<CodexAppServerSpawnSpec>): NodeCodexAppServerProcess
 }
 
 describe('NodeProcessAdapter', () => {
@@ -89,6 +89,7 @@ describe('NodeProcessAdapter', () => {
     expect(processHandle.stdin).toBe(harness.child.stdin)
     expect(processHandle.stdout).toBe(harness.child.stdout)
     expect(processHandle.stderr).toBe(harness.child.stderr)
+    expect(processHandle.childProcess).toBe(harness.child.asChildProcess())
   })
 
   test('sends one graceful SIGTERM to the process leader', async () => {

@@ -8,9 +8,13 @@ import type {
   CodexAppServerProcessFactory,
 } from './app-server-supervisor'
 
+export interface NodeCodexAppServerProcess extends CodexAppServerProcess {
+  readonly childProcess: ChildProcessWithoutNullStreams
+}
+
 export type NodeProcessAdapter = (
   spec: Parameters<CodexAppServerProcessFactory>[0],
-) => CodexAppServerProcess
+) => NodeCodexAppServerProcess
 
 export interface NodeProcessSpawnOptions {
   readonly cwd: string
@@ -73,7 +77,8 @@ export function createNodeProcessAdapter(
       processSettled = true
     })
 
-    const processHandle: CodexAppServerProcess = {
+    const processHandle: NodeCodexAppServerProcess = {
+      childProcess: child,
       pid: child.pid,
       stdin: child.stdin,
       stdout: child.stdout,
