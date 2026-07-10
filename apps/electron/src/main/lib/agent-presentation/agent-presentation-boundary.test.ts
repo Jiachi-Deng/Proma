@@ -22,6 +22,9 @@ const dormantModuleNames = [
 const dormantSourceFiles = new Set(dormantModuleNames.map(moduleName => (
   `apps/electron/src/main/lib/agent-presentation/${moduleName}.ts`
 )))
+const permittedProductionCallers = [
+  'apps/electron/src/main/lib/agent-service.ts',
+]
 
 function sourceFiles(root: string): string[] {
   const result: string[] = []
@@ -43,7 +46,7 @@ function sourceFiles(root: string): string[] {
 }
 
 describe('Agent Presentation Phase 5 boundary', () => {
-  test('keeps the dormant Presentation module closure outside production callers', () => {
+  test('keeps Presentation behind its single main-process integration boundary', () => {
     const callers: string[] = []
 
     for (const relativeRoot of productionRoots) {
@@ -57,6 +60,6 @@ describe('Agent Presentation Phase 5 boundary', () => {
       }
     }
 
-    expect(callers).toEqual([])
+    expect(callers).toEqual(permittedProductionCallers)
   })
 })

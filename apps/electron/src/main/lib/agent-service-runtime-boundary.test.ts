@@ -45,6 +45,34 @@ describe('Agent service runtime boundary', () => {
     expect(source).not.toContain('new CodexRuntimeController(')
   })
 
+  test('creates Presentation migration only behind its flag and contains cache failures', () => {
+    const initializer = variableInitializer('agentPresentationRebuildService')
+    expect(ts.isConditionalExpression(initializer)).toBe(true)
+    if (!ts.isConditionalExpression(initializer)) return
+
+    expect(compact(initializer.condition.getText(sourceFile))).toBe(
+      'runtimeFeaturePolicy.agentPresentationV2',
+    )
+    expect(initializer.whenTrue.getText(sourceFile)).toContain(
+      'new AgentPresentationRebuildService',
+    )
+    expect(initializer.whenTrue.getText(sourceFile)).toContain(
+      'new PresentationSidecarStore(getAgentPresentationsRootPath())',
+    )
+    expect(compact(initializer.whenFalse.getText(sourceFile))).toMatch(/^(?:null|undefined)$/)
+
+    const rebuild = functionBody('rebuildAgentPresentationIfEnabled')
+    expect(rebuild).toContain('if (!service) return')
+    expect(rebuild).toContain('await service.rebuildSession({')
+    expect(rebuild).toContain('resolveAgentSessionRuntimeBinding(session).kind')
+    expect(rebuild).toContain('fallbackTimestamp: session.createdAt')
+    expect(rebuild).toContain('catch')
+    expect(rebuild).not.toContain('throw')
+
+    const history = functionBody('getAgentSessionRuntimeSDKMessages')
+    expect(countOccurrences(history, 'rebuildAgentPresentationIfEnabled(sessionId)')).toBe(4)
+  })
+
   test('selects runtimes only from persisted runtimeBinding, never from modelId', () => {
     const routerOptions = runtimeRouterOptions()
     expect(compact(propertyInitializer(routerOptions, 'resolveBinding').getText(sourceFile))).toBe(

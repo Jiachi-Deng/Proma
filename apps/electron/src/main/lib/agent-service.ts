@@ -47,6 +47,8 @@ import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './ada
 import { AgentEventBus } from './agent-event-bus'
 import { AgentOrchestrator, type SessionCallbacks } from './agent-orchestrator'
 import {
+  getAgentPresentationsRootPath,
+  getAgentSessionMessagesPath,
   getAgentSessionWorkspacePath,
   getAgentWorkspacesDir,
   getWorkspaceFilesDir,
@@ -78,6 +80,11 @@ import { CODEX_APP_SERVER_PROTOCOL } from './agent-runtimes/codex/protocol-metad
 import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
 import { RuntimeRouter } from './agent-runtimes/runtime-router'
 import { AgentHostInteractionService } from './agent-host-interaction-service'
+import { readClaudePresentationSourceSnapshot } from './agent-presentation/claude-presentation-source'
+import { readCodexPresentationSource } from './agent-presentation/codex-presentation-source'
+import { PresentationRebuildCoordinator } from './agent-presentation/presentation-rebuild-coordinator'
+import { AgentPresentationRebuildService } from './agent-presentation/presentation-rebuild-service'
+import { PresentationSidecarStore } from './agent-presentation/presentation-sidecar-store'
 
 // ===== 实例创建 =====
 
@@ -138,6 +145,29 @@ const runtimeRouter = new RuntimeRouter({
     'codex-app-server': runtimeFeaturePolicy.codexRuntime,
   },
 })
+const agentPresentationRebuildService = runtimeFeaturePolicy.agentPresentationV2
+  ? new AgentPresentationRebuildService({
+      coordinator: new PresentationRebuildCoordinator(
+        new PresentationSidecarStore(getAgentPresentationsRootPath()),
+      ),
+      sourceReader: {
+        readClaude: sessionId => readClaudePresentationSourceSnapshot(
+          getAgentSessionMessagesPath(sessionId),
+        ),
+        readCodex: async (sessionId) => {
+          const host = codexRuntimeHost
+          if (!host) throw new Error('Codex Presentation source is unavailable')
+          return readCodexPresentationSource({
+            listRunIds: sourceSessionId => host.eventStore.listRunIds(sourceSessionId),
+            readRunSource: (sourceSessionId, runId) => (
+              host.eventStore.readPresentationSourceSnapshot(sourceSessionId, runId)
+            ),
+          }, sessionId)
+        },
+      },
+      isSessionActive: sessionId => runtimeRouter.isActive(sessionId),
+    })
+  : null
 
 function resolveDefaultRuntimeBinding(sessionId: string): AgentRuntimeBinding {
   const meta = getAgentSessionMeta(sessionId)
@@ -622,20 +652,47 @@ export async function getAgentSessionRuntimeSDKMessages(
   sessionId: string,
 ): Promise<SDKMessage[]> {
   const cached = getAgentSessionSDKMessages(sessionId)
-  if (!runtimeFeaturePolicy.agentRuntimeRouter || !codexRuntimeHost) return cached
+  if (!runtimeFeaturePolicy.agentRuntimeRouter || !codexRuntimeHost) {
+    await rebuildAgentPresentationIfEnabled(sessionId)
+    return cached
+  }
 
   const binding = getAgentSessionMeta(sessionId)?.runtimeBinding
-  if (binding?.kind !== 'codex-app-server') return cached
+  if (binding?.kind !== 'codex-app-server') {
+    await rebuildAgentPresentationIfEnabled(sessionId)
+    return cached
+  }
   if (runtimeRouter.isActive(sessionId)) return cached
 
   const recovered = await codexRuntimeHost.recoverSession(sessionId)
-  if (!needsProjectionRebuild(cached, recovered.messages)) return recovered.messages
+  if (!needsProjectionRebuild(cached, recovered.messages)) {
+    await rebuildAgentPresentationIfEnabled(sessionId)
+    return recovered.messages
+  }
 
   // recoverSession awaits filesystem I/O; re-check synchronously before replacing
   // the cache so a turn that started meanwhile keeps sole ownership of appends.
   if (runtimeRouter.isActive(sessionId)) return getAgentSessionSDKMessages(sessionId)
   replaceAgentSessionSDKMessages(sessionId, recovered.messages)
+  await rebuildAgentPresentationIfEnabled(sessionId)
   return recovered.messages
+}
+
+async function rebuildAgentPresentationIfEnabled(sessionId: string): Promise<void> {
+  const service = agentPresentationRebuildService
+  if (!service) return
+
+  const session = getAgentSessionMeta(sessionId)
+  if (!session) return
+  try {
+    await service.rebuildSession({
+      sessionId,
+      runtime: resolveAgentSessionRuntimeBinding(session).kind,
+      fallbackTimestamp: session.createdAt,
+    })
+  } catch {
+    console.warn(`[Agent Presentation] 派生缓存重建失败 (${sessionId})`)
+  }
 }
 
 function isRuntimeSessionActive(sessionId: string): boolean {

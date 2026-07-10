@@ -25,6 +25,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-presentation/presentation-sidecar-store.test.ts',
       'apps/electron/src/main/lib/agent-presentation/presentation-rebuild-coordinator.test.ts',
       'apps/electron/src/main/lib/agent-presentation/presentation-rebuild-service.test.ts',
+      'apps/electron/src/main/lib/agent-presentation/presentation-source-to-sidecar.test.ts',
       'apps/electron/src/main/lib/config-paths.test.ts',
       'apps/electron/src/main/lib/agent-host-interaction-service.test.ts',
       'apps/electron/src/main/lib/agent-host-interaction-ipc.test.ts',

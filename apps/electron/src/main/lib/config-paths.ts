@@ -277,6 +277,15 @@ export function getAgentSessionMessagesPath(id: string): string {
 }
 
 /**
+ * 获取 runtime-neutral Agent Presentation 派生缓存根目录。
+ *
+ * 目录由 PresentationSidecarStore 以私有权限按需创建。
+ */
+export function getAgentPresentationsRootPath(): string {
+  return join(getConfigDir(), 'agent-presentations')
+}
+
+/**
  * 获取 Agent 工作区索引文件路径
  *
  * @returns ~/.proma/agent-workspaces.json
