@@ -206,7 +206,7 @@ export function readHostAppLogTail(appId: HostAppId, hostStateDir: string, maxBy
   }
 
   return {
-    content: redactSecrets(buffer.toString('utf8')),
+    content: redactHostAppLogText(buffer.toString('utf8')),
     truncated: start > 0,
     bytesRead: length,
   }
@@ -221,8 +221,11 @@ function proxyContainsCredentials(value: string): boolean {
   }
 }
 
-function redactSecrets(value: string): string {
-  return value.replace(/(TOKEN|KEY|SECRET|PASSWORD|AUTH|COOKIE|SESSION|CREDENTIAL)([_A-Z0-9-]*)(=|:)\s*([^\s]+)/gi, '$1$2$3 [REDACTED]')
+export function redactHostAppLogText(value: string): string {
+  return value
+    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s]+/gi, '$1[REDACTED]')
+    .replace(/(TOKEN|KEY|SECRET|PASSWORD|AUTH|COOKIE|SESSION|CREDENTIAL)([_A-Z0-9-]*)(=|:)\s*([^\s]+)/gi, '$1$2$3 [REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED]')
 }
 
 function isPathInside(childPath: string, parentPath: string): boolean {

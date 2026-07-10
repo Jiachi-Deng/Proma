@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
+import { redactHostAppLogText } from './security'
 
 export interface HostAppProcessSpec {
   command: string
@@ -31,7 +32,7 @@ export async function startHostAppProcess(spec: HostAppProcessSpec): Promise<Hos
   const logStream = fs.createWriteStream(spec.logPath, { flags: 'a' })
   const startedAt = new Date().toISOString()
 
-  logStream.write(`[${startedAt}] 启动命令: ${spec.command} ${spec.args.join(' ')}\n`)
+  logStream.write(redactHostAppLogText(`[${startedAt}] 启动命令: ${spec.command} ${spec.args.join(' ')}\n`))
 
   const child = spawn(spec.command, spec.args, {
     cwd: spec.cwd,
@@ -63,7 +64,7 @@ function pipeProcessOutput(
 
   stream.on('data', (chunk: Buffer | string) => {
     const text = chunk.toString()
-    logStream.write(text)
+    logStream.write(redactHostAppLogText(text))
 
     if (!onLine) return
     buffer += text
