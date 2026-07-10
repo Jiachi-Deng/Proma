@@ -11,6 +11,10 @@ MCowBQYDK2VwAyEABXQWY62WxgfMjpAaVyQrubRVJD1xHexIDE5AMSwAVTQ=
 -----END PUBLIC KEY-----
 ` as const
 
+export const CODEX_RUNTIME_RELEASE_KEY_IDS: readonly string[] = Object.freeze([
+  CODEX_RUNTIME_RELEASE_KEY_ID,
+])
+
 /**
  * Compiled trust anchor for Codex runtime releases. Remote catalogs may select
  * this keyId, but they cannot add or replace trusted keys.

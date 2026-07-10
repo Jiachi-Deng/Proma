@@ -3,6 +3,7 @@ import { createHash, createPublicKey } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import {
   CODEX_RUNTIME_RELEASE_KEY_ID,
+  CODEX_RUNTIME_RELEASE_KEY_IDS,
   CODEX_RUNTIME_RELEASE_PUBLIC_KEY_FINGERPRINT_SHA256,
   CODEX_RUNTIME_RELEASE_PUBLIC_KEY_PEM,
   CODEX_RUNTIME_TRUSTED_PUBLIC_KEYS,
@@ -20,6 +21,8 @@ describe('Codex runtime release trust', () => {
     expect(CODEX_RUNTIME_TRUSTED_PUBLIC_KEYS).toEqual({
       [CODEX_RUNTIME_RELEASE_KEY_ID]: CODEX_RUNTIME_RELEASE_PUBLIC_KEY_PEM,
     })
+    expect(CODEX_RUNTIME_RELEASE_KEY_IDS).toEqual([CODEX_RUNTIME_RELEASE_KEY_ID])
+    expect(Object.isFrozen(CODEX_RUNTIME_RELEASE_KEY_IDS)).toBe(true)
     expect(Object.isFrozen(CODEX_RUNTIME_TRUSTED_PUBLIC_KEYS)).toBe(true)
   })
 
