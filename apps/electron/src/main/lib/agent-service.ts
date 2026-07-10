@@ -34,6 +34,9 @@ import type {
   AgentRuntimeBinding,
   AgentRuntimeController,
   AgentRunResult,
+  CodexRuntimeLoginCompletion,
+  CodexRuntimeLoginStartResult,
+  CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
 import { AgentEventBus } from './agent-event-bus'
@@ -288,7 +291,7 @@ function requireCodexRuntimeHost(): NonNullable<typeof codexRuntimeHost> {
 
 function publicCodexRuntimeSetupSnapshot(
   snapshot: Awaited<ReturnType<NonNullable<typeof codexRuntimeHost>['setup']['snapshot']>>,
-) {
+): CodexRuntimeSetupSnapshot {
   return {
     enabled: true as const,
     installed: snapshot.installed,
@@ -302,7 +305,7 @@ function publicCodexRuntimeSetupSnapshot(
 }
 
 /** 返回 renderer-safe 的隐藏 Runtime setup 状态，不暴露路径、transport 或凭据。 */
-export async function getCodexRuntimeSetupSnapshot() {
+export async function getCodexRuntimeSetupSnapshot(): Promise<CodexRuntimeSetupSnapshot> {
   if (!codexRuntimeHost) {
     return {
       enabled: false as const,
@@ -317,7 +320,7 @@ export async function getCodexRuntimeSetupSnapshot() {
 
 export async function installCodexRuntime(
   onProgress?: (progress: CodexRuntimeInstallProgress) => void,
-) {
+): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
   if (codexRuntimeInstallAbortController) {
     throw new Error('Codex Runtime 正在下载安装')
@@ -342,7 +345,7 @@ export function cancelCodexRuntimeInstall(): void {
   codexRuntimeInstallAbortController?.abort()
 }
 
-export async function startCodexChatgptLogin() {
+export async function startCodexChatgptLogin(): Promise<CodexRuntimeLoginStartResult> {
   const host = requireCodexRuntimeHost()
   const started = await host.setup.startChatgptLogin()
   try {
@@ -354,22 +357,24 @@ export async function startCodexChatgptLogin() {
   return { loginId: started.loginId, profileId: started.profileId }
 }
 
-export async function waitForCodexChatgptLogin(loginId: string) {
+export async function waitForCodexChatgptLogin(
+  loginId: string,
+): Promise<CodexRuntimeLoginCompletion> {
   const completion = await requireCodexRuntimeHost().setup.waitForLogin(loginId)
-  return { loginId: completion.loginId, status: completion.status }
+  return { status: completion.status }
 }
 
 export function cancelCodexChatgptLogin(loginId: string): Promise<void> {
   return requireCodexRuntimeHost().setup.cancelLogin(loginId)
 }
 
-export async function refreshCodexAccount() {
+export async function refreshCodexAccount(): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
   await host.setup.readAccount()
   return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
 }
 
-export async function logoutCodexAccount() {
+export async function logoutCodexAccount(): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
   await host.setup.logout()
   return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())

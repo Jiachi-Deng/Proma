@@ -118,6 +118,7 @@ import { getUnstagedChanges, getFileDiff, getUntrackedContent, revertFile, getDi
 import { registerPromaFilePath } from './lib/local-file-protocol'
 import { registerUpdaterIpc } from './lib/updater/updater-ipc'
 import { registerSimulatorHostAppIpc } from './lib/simulator-core/host-apps'
+import { registerCodexRuntimeIpc } from './lib/agent-runtimes/codex/codex-runtime-ipc'
 import {
   listChannels,
   createChannel,
@@ -830,6 +831,7 @@ export function resolveAppIconPath(variantId: string): string | null {
 export function registerIpcHandlers(): void {
   console.log('[IPC] 正在注册 IPC 处理器...')
   registerSimulatorHostAppIpc()
+  registerCodexRuntimeIpc()
 
   // ===== 运行时相关 =====
 
