@@ -73,6 +73,7 @@ const steps = [
       'apps/electron/scripts/sign-codex-runtime.test.ts',
       'apps/electron/scripts/smoke-codex-runtime-write.test.ts',
       'apps/electron/scripts/smoke-codex-runtime-mcp.test.ts',
+      'apps/electron/scripts/smoke-codex-runtime-steer.test.ts',
     ],
   },
   {

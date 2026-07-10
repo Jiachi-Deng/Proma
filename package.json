@@ -20,6 +20,7 @@
     "smoke:codex-runtime:install": "bun run --filter='@proma/electron' smoke:codex-runtime:install",
     "smoke:codex-runtime:write": "bun run --filter='@proma/electron' smoke:codex-runtime:write",
     "smoke:codex-runtime:mcp": "bun run --filter='@proma/electron' smoke:codex-runtime:mcp",
+    "smoke:codex-runtime:steer": "bun run --filter='@proma/electron' smoke:codex-runtime:steer",
     "quality:host-apps": "bun run --filter='@proma/electron' quality:host-apps",
     "test": "bun test"
   },
