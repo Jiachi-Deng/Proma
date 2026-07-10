@@ -1,0 +1,56 @@
+#!/usr/bin/env bun
+
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+
+const repoRoot = path.resolve(import.meta.dir, '../../..')
+
+const steps = [
+  {
+    label: 'runtime contracts and Claude compatibility tests',
+    command: 'bun',
+    args: [
+      'test',
+      'packages/shared/src/types/agent-runtime.test.ts',
+      'apps/electron/src/main/lib/agent-orchestrator-env-boundary.test.ts',
+      'apps/electron/src/main/lib/agent-session-manager.test.ts',
+      'apps/electron/src/main/lib/agent-service-runtime-boundary.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/runtime-contract.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/runtime-router.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/feature-policy.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/claude/claude-runtime-env.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/claude/claude-runtime-controller.test.ts',
+    ],
+  },
+  {
+    label: 'shared typecheck',
+    command: 'bun',
+    args: ['run', '--filter=@proma/shared', 'typecheck'],
+  },
+  {
+    label: 'electron typecheck',
+    command: 'bun',
+    args: ['run', '--filter=@proma/electron', 'typecheck'],
+  },
+] as const
+
+console.log('[quality:agent-runtimes] starting')
+for (const step of steps) {
+  const startedAt = Date.now()
+  console.log(`[quality:agent-runtimes] step: ${step.label}`)
+  const result = spawnSync(step.command, [...step.args], {
+    cwd: repoRoot,
+    env: process.env,
+    stdio: 'inherit',
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    throw new Error(
+      `[quality:agent-runtimes] step failed: ${step.label} exit=${String(result.status)}`,
+    )
+  }
+  console.log(
+    `[quality:agent-runtimes] step ok: ${step.label} (${Date.now() - startedAt}ms)`,
+  )
+}
+console.log('[quality:agent-runtimes] ok')
