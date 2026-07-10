@@ -39,10 +39,14 @@ function tool(id: string, name: string, input: Record<string, unknown>): SDKTool
   return { type: 'tool_use', id, name, input }
 }
 
-function context(toolUseBlocks: readonly SDKToolUseBlock[] = []): ClaudePresentationProjectionContext {
+function context(
+  toolUseBlocks: readonly SDKToolUseBlock[] = [],
+  sourceRecordIndex = 0,
+): ClaudePresentationProjectionContext {
   return {
     sessionId: 'proma-session',
     fallbackTimestamp: TIMESTAMP,
+    sourceRecordIndex,
     toolUseBlocks,
   }
 }
@@ -81,7 +85,11 @@ describe('projectClaudePresentationMessage', () => {
     expect(first.every(isAgentPresentationItem)).toBe(true)
     expect(first.map(item => item.source.sessionId)).toEqual(Array(7).fill('proma-session'))
     expect(first.map(item => item.source.providerSessionId)).toEqual(Array(7).fill('provider-session'))
+    expect(first.map(item => item.source.sequence)).toEqual(Array(7).fill(1))
     expect(first.map(item => item.timestamp)).toEqual(Array(7).fill(TIMESTAMP + 1))
+    expect(first[0]!.id).toBe(createAgentPresentationId([
+      'claude-sdk', 'proma-session', 'message', 'assistant-event', '0',
+    ]))
 
     const toolItems = first.filter(item => item.kind === 'tool')
     expect(toolItems.map(item => item.category)).toEqual(['command', 'webSearch', 'mcp', 'generic'])
@@ -114,17 +122,31 @@ describe('projectClaudePresentationMessage', () => {
     )).toEqual([])
   })
 
+  test('correlates legacy text by source record index and replays byte-identically', () => {
+    const message = user([{ type: 'text', text: 'Same legacy message.' }])
+    delete (message as unknown as Record<string, unknown>).uuid
+
+    const first = projectClaudePresentationMessage(message, context([], 7))
+    const replay = projectClaudePresentationMessage(structuredClone(message), context([], 7))
+    const nextRecord = projectClaudePresentationMessage(structuredClone(message), context([], 8))
+
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(first))
+    expect(first[0]!.id).not.toBe(nextRecord[0]!.id)
+    expect(first[0]!.source.sequence).toBe(8)
+    expect(nextRecord[0]!.source.sequence).toBe(9)
+  })
+
   test('correlates completed and failed tool results with their starts', () => {
     const bash = tool('bash-1', 'Bash', { command: 'bun test' })
     const edit = tool('edit-1', 'Edit', { file_path: 'src/app.ts' })
-    const projectionContext = context([bash, edit])
+    const toolUseBlocks = [bash, edit]
 
-    const bashStart = projectClaudePresentationMessage(assistant([bash]), projectionContext)[0]!
+    const bashStart = projectClaudePresentationMessage(assistant([bash]), context(toolUseBlocks, 10))[0]!
     const bashResult = projectClaudePresentationMessage(user([{
       type: 'tool_result',
       tool_use_id: 'bash-1',
       content: [{ type: 'text', text: 'all good' }, { type: 'text', text: '2 tests' }],
-    }], { tool_use_result: { providerSecret: 'do not expose' } }), projectionContext)[0]!
+    }], { tool_use_result: { providerSecret: 'do not expose' } }), context(toolUseBlocks, 11))[0]!
     expect(bashResult).toMatchObject({
       id: bashStart.id,
       kind: 'tool',
@@ -135,13 +157,13 @@ describe('projectClaudePresentationMessage', () => {
     })
     expect(JSON.stringify(bashResult)).not.toContain('providerSecret')
 
-    const editStart = projectClaudePresentationMessage(assistant([edit]), projectionContext)[0]!
+    const editStart = projectClaudePresentationMessage(assistant([edit]), context(toolUseBlocks, 12))[0]!
     const editResult = projectClaudePresentationMessage(user([{
       type: 'tool_result',
       tool_use_id: 'edit-1',
       content: 'permission denied',
       is_error: true,
-    }]), projectionContext)[0]!
+    }]), context(toolUseBlocks, 13))[0]!
     expect(editResult).toMatchObject({
       id: editStart.id,
       kind: 'fileChange',
@@ -231,6 +253,55 @@ describe('projectClaudePresentationMessage', () => {
       usage: { input_tokens: 1, output_tokens: 0 },
     }, context())
     expect(failed[1]).toMatchObject({ kind: 'status', state: 'failed' })
+  })
+
+  test('correlates result fallbacks by source record index', () => {
+    const message: SDKMessage = {
+      type: 'result',
+      subtype: 'success',
+      usage: { input_tokens: 3, output_tokens: 2 },
+    }
+
+    const first = projectClaudePresentationMessage(message, context([], 20))
+    const replay = projectClaudePresentationMessage(structuredClone(message), context([], 20))
+    const nextRecord = projectClaudePresentationMessage(structuredClone(message), context([], 21))
+
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(first))
+    expect(first.map(item => item.source.sequence)).toEqual([21, 21])
+    expect(nextRecord.map(item => item.source.sequence)).toEqual([22, 22])
+    expect(first.map(item => item.id)).not.toEqual(nextRecord.map(item => item.id))
+  })
+
+  test('fails closed for invalid or overflowing source record indexes', () => {
+    const message = user([{ type: 'text', text: 'Validate the index.' }])
+    const invalidIndexes = [
+      -1,
+      0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]
+
+    for (const sourceRecordIndex of invalidIndexes) {
+      expect(projectClaudePresentationMessage(message, context([], sourceRecordIndex))).toEqual([])
+    }
+    expect(projectClaudePresentationMessage(message, {
+      ...context(),
+      sourceRecordIndex: '0',
+    } as unknown as ClaudePresentationProjectionContext)).toEqual([])
+
+    const missingIndex = { ...context() } as Record<string, unknown>
+    delete missingIndex.sourceRecordIndex
+    expect(projectClaudePresentationMessage(
+      message,
+      missingIndex as unknown as ClaudePresentationProjectionContext,
+    )).toEqual([])
+
+    expect(projectClaudePresentationMessage(
+      message,
+      context([], Number.MAX_SAFE_INTEGER - 1),
+    )[0]!.source.sequence).toBe(Number.MAX_SAFE_INTEGER)
   })
 
   test('fails closed for unknown, malformed, accessor, proxy, and non-JSON payloads', () => {

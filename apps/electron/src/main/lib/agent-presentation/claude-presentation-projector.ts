@@ -54,6 +54,7 @@ interface ToolReference {
 interface ParsedContext {
   readonly sessionId: string
   readonly fallbackTimestamp: number
+  readonly sourceRecordIndex: number
   readonly tools: ReadonlyMap<string, ToolReference>
   readonly ambiguousToolIds: ReadonlySet<string>
 }
@@ -63,6 +64,8 @@ export interface ClaudePresentationProjectionContext {
   readonly sessionId: string
   /** Used only when the SDK message has no persisted `_createdAt`. */
   readonly fallbackTimestamp: number
+  /** Zero-based position of this SDK message in the persisted source history. */
+  readonly sourceRecordIndex: number
   /** Known starts used to classify name-less `tool_result` blocks. */
   readonly toolUseBlocks?: readonly SDKToolUseBlock[]
 }
@@ -202,7 +205,8 @@ function projectResult(envelope: Envelope, context: ParsedContext): AgentPresent
   const usage = parseUsage(envelope.record.get('usage'))
   if (!usage) return []
 
-  const correlation = envelope.eventId ?? fingerprint(JSON.stringify([envelope.timestamp, subtype, usage]))
+  const correlation = envelope.eventId
+    ?? fingerprint(JSON.stringify([context.sourceRecordIndex, envelope.timestamp, subtype, usage]))
   const source = sourceFor(envelope, context)
   const common = {
     schemaVersion: AGENT_PRESENTATION_SCHEMA_VERSION,
@@ -269,7 +273,12 @@ function parseContext(value: unknown): ParsedContext | null {
   if (!context) return null
   const sessionId = context.get('sessionId')
   const fallbackTimestamp = context.get('fallbackTimestamp')
-  if (!isId(sessionId) || !isTimestamp(fallbackTimestamp)) return null
+  const sourceRecordIndex = context.get('sourceRecordIndex')
+  if (
+    !isId(sessionId)
+    || !isTimestamp(fallbackTimestamp)
+    || !isSourceRecordIndex(sourceRecordIndex)
+  ) return null
 
   const supplied = context.has('toolUseBlocks') ? array(context.get('toolUseBlocks')) : []
   if (!supplied) return null
@@ -286,7 +295,7 @@ function parseContext(value: unknown): ParsedContext | null {
       ambiguousToolIds.add(tool.callId)
     }
   }
-  return { sessionId, fallbackTimestamp, tools, ambiguousToolIds }
+  return { sessionId, fallbackTimestamp, sourceRecordIndex, tools, ambiguousToolIds }
 }
 
 function parseEnvelope(value: unknown, fallbackTimestamp: number): Envelope | null {
@@ -408,6 +417,7 @@ function sourceFor(envelope: Envelope, context: ParsedContext, itemId?: string):
   return {
     runtime: 'claude-sdk',
     sessionId: context.sessionId,
+    sequence: context.sourceRecordIndex + 1,
     ...(envelope.providerSessionId ? { providerSessionId: envelope.providerSessionId } : {}),
     ...(itemId ? { itemId } : {}),
     ...(envelope.eventId ? { eventId: envelope.eventId } : {}),
@@ -425,7 +435,8 @@ function contentId(
   index: number,
   text: string,
 ): string {
-  const correlation = envelope.eventId ?? fingerprint(`${envelope.timestamp}\0${text}`)
+  const correlation = envelope.eventId
+    ?? fingerprint(`${context.sourceRecordIndex}\0${envelope.timestamp}\0${text}`)
   return presentationId(context.sessionId, kind, correlation, String(index))
 }
 
@@ -549,6 +560,10 @@ function isText(value: unknown): value is string {
 
 function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSourceRecordIndex(value: unknown): value is number {
+  return isTimestamp(value) && Number.isSafeInteger(value + 1)
 }
 
 function hasWellFormedUnicode(value: string): boolean {
