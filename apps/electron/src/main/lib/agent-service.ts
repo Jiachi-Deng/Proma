@@ -35,6 +35,7 @@ import type {
   AgentRuntimeBinding,
   AgentRuntimeController,
   AgentRunResult,
+  AgentPresentationItem,
   SDKMessage,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
@@ -84,7 +85,10 @@ import { readClaudePresentationSourceSnapshot } from './agent-presentation/claud
 import { readCodexPresentationSource } from './agent-presentation/codex-presentation-source'
 import { PresentationRebuildCoordinator } from './agent-presentation/presentation-rebuild-coordinator'
 import { AgentPresentationRebuildService } from './agent-presentation/presentation-rebuild-service'
-import { PresentationSidecarStore } from './agent-presentation/presentation-sidecar-store'
+import {
+  PresentationSidecarStore,
+  type AgentPresentationSidecarSnapshot,
+} from './agent-presentation/presentation-sidecar-store'
 
 // ===== 实例创建 =====
 
@@ -678,21 +682,32 @@ export async function getAgentSessionRuntimeSDKMessages(
   return recovered.messages
 }
 
-async function rebuildAgentPresentationIfEnabled(sessionId: string): Promise<void> {
+async function rebuildAgentPresentationIfEnabled(
+  sessionId: string,
+): Promise<AgentPresentationSidecarSnapshot | null> {
   const service = agentPresentationRebuildService
-  if (!service) return
+  if (!service) return null
 
   const session = getAgentSessionMeta(sessionId)
-  if (!session) return
+  if (!session) return null
   try {
-    await service.rebuildSession({
+    const outcome = await service.rebuildSession({
       sessionId,
       runtime: resolveAgentSessionRuntimeBinding(session).kind,
       fallbackTimestamp: session.createdAt,
     })
+    return outcome.status === 'skipped-active' ? null : outcome.snapshot
   } catch {
     console.warn(`[Agent Presentation] 派生缓存重建失败 (${sessionId})`)
+    return null
   }
+}
+
+export async function getAgentSessionPresentationItems(
+  sessionId: string,
+): Promise<AgentPresentationItem[] | null> {
+  const snapshot = await rebuildAgentPresentationIfEnabled(sessionId)
+  return snapshot ? [...snapshot.items] : null
 }
 
 function isRuntimeSessionActive(sessionId: string): boolean {

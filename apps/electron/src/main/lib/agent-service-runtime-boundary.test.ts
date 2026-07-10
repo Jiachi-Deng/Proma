@@ -71,6 +71,11 @@ describe('Agent service runtime boundary', () => {
 
     const history = functionBody('getAgentSessionRuntimeSDKMessages')
     expect(countOccurrences(history, 'rebuildAgentPresentationIfEnabled(sessionId)')).toBe(4)
+
+    const presentation = functionBody('getAgentSessionPresentationItems')
+    expect(presentation).toContain('await rebuildAgentPresentationIfEnabled(sessionId)')
+    expect(presentation).toContain('snapshot ? [...snapshot.items] : null')
+    expect(presentation).not.toContain('PresentationSidecarStore')
   })
 
   test('selects runtimes only from persisted runtimeBinding, never from modelId', () => {
