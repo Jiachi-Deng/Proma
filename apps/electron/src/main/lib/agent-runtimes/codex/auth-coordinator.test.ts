@@ -84,6 +84,420 @@ describe('CodexAuthCoordinator', () => {
     expect(publicValues).not.toContain('response-secret')
   })
 
+  test('logs an API key in through Codex and publishes only the confirmed account state', async () => {
+    const { coordinator, transport } = createHarness()
+    const apiKey = 'sk-api-key-success-secret'
+    const accountResponse = deferred<unknown>()
+    const states: unknown[] = []
+    let receivedApiKey = false
+    coordinator.subscribeState((state) => {
+      states.push(state)
+    })
+    transport.onRequest = (method, params) => {
+      if (method === 'account/login/start') {
+        expect(params).toEqual({ type: 'apiKey', apiKey })
+        receivedApiKey = true
+        return { type: 'apiKey' }
+      }
+      if (method === 'account/read') return accountResponse.promise
+      throw new Error(`Unexpected request: ${method}`)
+    }
+
+    const login = coordinator.loginWithApiKey('profile-primary', apiKey)
+    await flushMicrotasks()
+    expect(receivedApiKey).toBe(true)
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+
+    transport.emit('account/updated', {
+      authMode: 'apikey',
+      planType: null,
+      apiKey: 'notification-secret',
+    })
+    expect(states).toEqual([])
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+
+    accountResponse.resolve({
+      account: { type: 'apiKey' },
+      requiresOpenaiAuth: true,
+    })
+    const state = await login
+    expect(state).toEqual({
+      status: 'signed-in',
+      authMethod: 'api-key',
+      planType: null,
+    })
+    expect(Object.isFrozen(state)).toBe(true)
+    expect(states).toEqual([state])
+    expect(transport.requests).toEqual([
+      {
+        method: 'account/login/start',
+        params: { type: 'apiKey', apiKey: '[REDACTED]' },
+      },
+      {
+        method: 'account/read',
+        params: { refreshToken: false },
+      },
+    ])
+
+    const publicValues = JSON.stringify({ state, coordinator, requests: transport.requests })
+    expect(publicValues).not.toContain(apiKey)
+    expect(publicValues).not.toContain('notification-secret')
+  })
+
+  test('strictly rejects malformed API-key profile ids and keys before transport use', async () => {
+    const { coordinator, transport } = createHarness()
+    const invalidProfiles: unknown[] = [
+      '',
+      'primary',
+      ' profile-primary',
+      'profile-primary ',
+      'profile/primary',
+      `profile-${'a'.repeat(121)}`,
+      null,
+    ]
+    for (const profileId of invalidProfiles) {
+      await expect(coordinator.loginWithApiKey(
+        profileId as string,
+        'sk-valid-key',
+      )).rejects.toMatchObject({
+        code: 'invalid_argument',
+        message: 'Codex profile id is invalid',
+      })
+    }
+
+    const invalidKeys: unknown[] = [
+      '',
+      ' sk-key',
+      'sk-key ',
+      'sk-key\nvalue',
+      'sk-k\u00e9y',
+      'x'.repeat((8 * 1024) + 1),
+      null,
+    ]
+    for (const apiKey of invalidKeys) {
+      const outcome = await captureOutcome(coordinator.loginWithApiKey(
+        'profile-primary',
+        apiKey as string,
+      ))
+      expect(outcome).toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'invalid_argument',
+          message: 'Codex API key is invalid',
+        },
+      })
+      if (String(apiKey).length > 0) {
+        expect(JSON.stringify(outcome)).not.toContain(String(apiKey))
+      }
+    }
+
+    await expect(coordinator.loginWithApiKey(
+      'profile-secondary',
+      'sk-valid-key',
+    )).rejects.toMatchObject({
+      code: 'profile_mismatch',
+      message: 'Codex auth coordinator profile does not match',
+    })
+
+    const unboundTransport = new FakeAuthTransport()
+    const unboundClock = new FakeClock()
+    const unboundCoordinator = new CodexAuthCoordinator(
+      unboundTransport,
+      { clock: unboundClock },
+    )
+    activeCoordinators.push(unboundCoordinator)
+    activeClocks.push(unboundClock)
+    await expect(unboundCoordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-valid-key',
+    )).rejects.toMatchObject({ code: 'profile_mismatch' })
+
+    expect(transport.requests).toEqual([])
+    expect(unboundTransport.requests).toEqual([])
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+  })
+
+  test('fails closed on malformed API-key provider responses', async () => {
+    const { coordinator, transport } = createHarness()
+    const echoedSecret = 'sk-echoed-provider-secret'
+    const responses: unknown[] = [
+      { type: 'apiKey', apiKey: echoedSecret },
+      { type: 'apiKey' },
+      {
+        account: { type: 'chatgpt', email: 'private@example.com', planType: 'plus' },
+        requiresOpenaiAuth: false,
+      },
+    ]
+    transport.onRequest = () => responses.shift()
+
+    const invalidStart = await captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-first-input-secret',
+    ))
+    const invalidAccount = await captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-second-input-secret',
+    ))
+
+    expect(invalidStart).toMatchObject({
+      status: 'rejected',
+      error: { code: 'invalid_response' },
+    })
+    expect(invalidAccount).toMatchObject({
+      status: 'rejected',
+      error: { code: 'invalid_response' },
+    })
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+    const publicValues = JSON.stringify({
+      invalidStart,
+      invalidAccount,
+      coordinator,
+      requests: transport.requests,
+    })
+    expect(publicValues).not.toContain(echoedSecret)
+    expect(publicValues).not.toContain('first-input-secret')
+    expect(publicValues).not.toContain('second-input-secret')
+    expect(publicValues).not.toContain('private@example.com')
+  })
+
+  test('serializes API-key login attempts without retaining rejected keys', async () => {
+    const { coordinator, transport } = createHarness()
+    const competingTransport = new FakeAuthTransport()
+    const competingClock = new FakeClock()
+    const competingCoordinator = new CodexAuthCoordinator(
+      competingTransport,
+      { clock: competingClock, profileId: 'profile-primary' },
+    )
+    const competingStates: unknown[] = []
+    competingCoordinator.subscribeState((state) => {
+      competingStates.push(state)
+    })
+    activeCoordinators.push(competingCoordinator)
+    activeClocks.push(competingClock)
+    const firstResponse = deferred<unknown>()
+    let loginStartCount = 0
+    transport.onRequest = (method) => {
+      if (method === 'account/login/start') {
+        loginStartCount += 1
+        return firstResponse.promise
+      }
+      if (method === 'account/read') {
+        return { account: { type: 'apiKey' }, requiresOpenaiAuth: false }
+      }
+      throw new Error(`Unexpected request: ${method}`)
+    }
+
+    const first = coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-first-concurrent-secret',
+    )
+    await flushMicrotasks()
+    const second = await captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-rejected-concurrent-secret',
+    ))
+    expect(second).toMatchObject({
+      status: 'rejected',
+      error: { code: 'overloaded' },
+    })
+    await expect(coordinator.startChatgptLogin())
+      .rejects.toMatchObject({ code: 'overloaded' })
+    await expect(coordinator.readAccount())
+      .rejects.toMatchObject({ code: 'overloaded' })
+    await expect(coordinator.logout())
+      .rejects.toMatchObject({ code: 'overloaded' })
+    await expect(coordinator.cancelLogin('oauth-login'))
+      .rejects.toMatchObject({ code: 'overloaded' })
+    await expect(competingCoordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-cross-coordinator-secret',
+    )).rejects.toMatchObject({ code: 'overloaded' })
+    await expect(competingCoordinator.readAccount())
+      .rejects.toMatchObject({ code: 'overloaded' })
+    competingTransport.emit('account/updated', {
+      authMode: 'apikey',
+      planType: null,
+    })
+    expect(competingStates).toEqual([])
+    expect(competingCoordinator.getState()).toEqual({ status: 'unknown' })
+    expect(loginStartCount).toBe(1)
+    expect(competingTransport.requests).toEqual([])
+
+    firstResponse.resolve({ type: 'apiKey' })
+    expect(await first).toEqual({
+      status: 'signed-in',
+      authMethod: 'api-key',
+      planType: null,
+    })
+    const publicValues = JSON.stringify({ second, coordinator, requests: transport.requests })
+    expect(publicValues).not.toContain('first-concurrent-secret')
+    expect(publicValues).not.toContain('rejected-concurrent-secret')
+    expect(publicValues).not.toContain('cross-coordinator-secret')
+  })
+
+  test('times API-key login out fail closed and blocks retry until the stale request settles', async () => {
+    const { coordinator, transport, clock } = createHarness({
+      apiKeyLoginTimeoutMs: 50,
+    })
+    const firstResponse = deferred<unknown>()
+    let loginStartCount = 0
+    transport.onRequest = (method) => {
+      if (method === 'account/login/start') {
+        loginStartCount += 1
+        return loginStartCount === 1 ? firstResponse.promise : { type: 'apiKey' }
+      }
+      if (method === 'account/read') {
+        return { account: { type: 'apiKey' }, requiresOpenaiAuth: false }
+      }
+      throw new Error(`Unexpected request: ${method}`)
+    }
+
+    const timedOut = captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-timeout-secret',
+    ))
+    await clock.advance(50)
+    expect(await timedOut).toMatchObject({
+      status: 'rejected',
+      error: { code: 'request_timeout' },
+    })
+    transport.emit('account/updated', { authMode: 'apikey', planType: null })
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+
+    await expect(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-blocked-retry-secret',
+    )).rejects.toMatchObject({ code: 'overloaded' })
+    expect(loginStartCount).toBe(1)
+
+    firstResponse.resolve({ type: 'apiKey' })
+    await flushMicrotasks()
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+    expect(transport.requests.filter(call => call.method === 'account/read')).toEqual([])
+
+    expect(await coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-clean-retry-secret',
+    )).toEqual({
+      status: 'signed-in',
+      authMethod: 'api-key',
+      planType: null,
+    })
+    const publicValues = JSON.stringify({ coordinator, requests: transport.requests })
+    expect(publicValues).not.toContain('timeout-secret')
+    expect(publicValues).not.toContain('blocked-retry-secret')
+    expect(publicValues).not.toContain('clean-retry-secret')
+  })
+
+  test('rejects a pending API-key login on dispose without accepting a late response', async () => {
+    const { coordinator, transport, clock } = createHarness()
+    const competingTransport = new FakeAuthTransport()
+    const competingClock = new FakeClock()
+    const competingCoordinator = new CodexAuthCoordinator(
+      competingTransport,
+      { clock: competingClock, profileId: 'profile-primary' },
+    )
+    activeCoordinators.push(competingCoordinator)
+    activeClocks.push(competingClock)
+    const response = deferred<unknown>()
+    const states: unknown[] = []
+    coordinator.subscribeState((state) => {
+      states.push(state)
+    })
+    transport.onRequest = () => response.promise
+
+    const outcome = captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-dispose-secret',
+    ))
+    await flushMicrotasks()
+    coordinator.dispose()
+    expect(await outcome).toMatchObject({
+      status: 'rejected',
+      error: { code: 'disposed' },
+    })
+    expect(clock.pendingTimerCount()).toBe(0)
+    await expect(competingCoordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-blocked-after-dispose-secret',
+    )).rejects.toMatchObject({ code: 'overloaded' })
+    expect(competingTransport.requests).toEqual([])
+
+    response.resolve({ type: 'apiKey' })
+    await flushMicrotasks()
+    expect(states).toEqual([])
+    expect(transport.requests.filter(call => call.method === 'account/read')).toEqual([])
+    competingTransport.onRequest = (method) => {
+      if (method === 'account/login/start') return { type: 'apiKey' }
+      if (method === 'account/read') {
+        return { account: { type: 'apiKey' }, requiresOpenaiAuth: false }
+      }
+      throw new Error(`Unexpected request: ${method}`)
+    }
+    expect(await competingCoordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-clean-after-dispose-secret',
+    )).toMatchObject({ status: 'signed-in', authMethod: 'api-key' })
+    expect(JSON.stringify({ coordinator, requests: transport.requests }))
+      .not.toContain('dispose-secret')
+    expect(JSON.stringify({ competingCoordinator, requests: competingTransport.requests }))
+      .not.toContain('after-dispose-secret')
+  })
+
+  test('redacts API keys from provider failures at both request stages', async () => {
+    const { coordinator, transport } = createHarness()
+    let loginAttempt = 0
+    transport.onRequest = (method) => {
+      if (method === 'account/login/start') {
+        loginAttempt += 1
+        if (loginAttempt === 1) {
+          throw new Error('provider rejected sk-provider-start-secret')
+        }
+        return { type: 'apiKey' }
+      }
+      if (method === 'account/read') {
+        throw Object.assign(new Error('provider exposed sk-provider-read-secret'), {
+          apiKey: 'sk-provider-read-secret',
+        })
+      }
+      throw new Error(`Unexpected request: ${method}`)
+    }
+
+    const startFailure = await captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-input-start-secret',
+    ))
+    const readFailure = await captureOutcome(coordinator.loginWithApiKey(
+      'profile-primary',
+      'sk-input-read-secret',
+    ))
+    for (const outcome of [startFailure, readFailure]) {
+      expect(outcome).toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'request_failed',
+          message: 'Codex auth request failed',
+        },
+      })
+    }
+    expect(coordinator.getState()).toEqual({ status: 'unknown' })
+
+    const publicValues = JSON.stringify({
+      startFailure,
+      readFailure,
+      coordinator,
+      requests: transport.requests,
+    })
+    for (const secret of [
+      'provider-start-secret',
+      'provider-read-secret',
+      'input-start-secret',
+      'input-read-secret',
+    ]) {
+      expect(publicValues).not.toContain(secret)
+    }
+  })
+
   test('strictly rejects malformed login ids and non-HTTPS auth URLs', async () => {
     const { coordinator, transport } = createHarness()
     const invalidResponses: unknown[] = [
@@ -522,7 +936,7 @@ class FakeAuthTransport implements CodexAuthTransport {
   }
 
   request<TResult = unknown>(method: string, params?: unknown): Promise<TResult> {
-    this.requests.push({ method, params })
+    this.requests.push({ method, params: redactRecordedParams(method, params) })
     try {
       return Promise.resolve(this.onRequest(method, params)) as Promise<TResult>
     } catch (error) {
@@ -544,6 +958,17 @@ class FakeAuthTransport implements CodexAuthTransport {
     const notification = { method, params } as AppServerNotification
     for (const subscriber of [...this.subscribers]) void subscriber(notification)
   }
+}
+
+function redactRecordedParams(method: string, params: unknown): unknown {
+  if (method !== 'account/login/start'
+    || typeof params !== 'object'
+    || params === null
+    || Array.isArray(params)
+    || !('apiKey' in params)) {
+    return params
+  }
+  return { ...params, apiKey: '[REDACTED]' }
 }
 
 class FakeClock implements CodexAuthClock {
@@ -595,7 +1020,11 @@ function createHarness(options: CodexAuthCoordinatorOptions = {}): {
 } {
   const transport = new FakeAuthTransport()
   const clock = new FakeClock()
-  const coordinator = new CodexAuthCoordinator(transport, { ...options, clock })
+  const coordinator = new CodexAuthCoordinator(transport, {
+    profileId: 'profile-primary',
+    ...options,
+    clock,
+  })
   activeCoordinators.push(coordinator)
   activeClocks.push(clock)
   return { coordinator, transport, clock }

@@ -17,12 +17,15 @@ import type {
 // Browser OAuth may include a user-driven MFA challenge. Keep the wait bounded,
 // but long enough that reading an authenticator and returning to Proma is realistic.
 export const DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS = 15 * 60_000
+export const DEFAULT_CODEX_API_KEY_LOGIN_TIMEOUT_MS = 30_000
 export const DEFAULT_CODEX_AUTH_MAX_PENDING_WAITS = 32
 export const DEFAULT_CODEX_AUTH_MAX_COMPLETED_LOGINS = 64
 
 const MAX_LOGIN_ID_LENGTH = 256
 const MAX_AUTH_URL_LENGTH = 8 * 1024
+const MAX_API_KEY_LENGTH = 8 * 1024
 const LOGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
+const PROFILE_ID_PATTERN = /^profile-[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 
 const AUTH_MODES = new Set<AuthMode>([
   'apikey',
@@ -59,7 +62,9 @@ export interface CodexAuthClock {
 
 export interface CodexAuthCoordinatorOptions {
   clock?: CodexAuthClock
+  profileId?: string
   waitTimeoutMs?: number
+  apiKeyLoginTimeoutMs?: number
   maxPendingWaits?: number
   maxCompletedLogins?: number
 }
@@ -107,7 +112,9 @@ export type CodexAuthCoordinatorErrorCode =
   | 'invalid_argument'
   | 'invalid_response'
   | 'overloaded'
+  | 'profile_mismatch'
   | 'request_failed'
+  | 'request_timeout'
   | 'wait_canceled'
   | 'wait_timeout'
 
@@ -131,6 +138,17 @@ interface PendingLoginWait {
   abortHandler?: () => void
   settled: boolean
 }
+
+interface PendingApiKeyLogin {
+  readonly profileId: string
+  readonly resolve: (state: CodexUiAuthState) => void
+  readonly reject: (error: CodexAuthCoordinatorError) => void
+  timeoutHandle?: unknown
+  callerSettled: boolean
+  closed: boolean
+}
+
+const ACTIVE_API_KEY_LOGINS = new Map<string, PendingApiKeyLogin>()
 
 const SYSTEM_CLOCK: CodexAuthClock = {
   setTimeout(callback, delayMs) {
@@ -170,7 +188,9 @@ const isAbortSignal = (value: unknown): value is AbortSignal => {
 export class CodexAuthCoordinator {
   private readonly transport: CodexAuthTransport
   private readonly clock: CodexAuthClock
+  private readonly profileId?: string
   private readonly waitTimeoutMs: number
+  private readonly apiKeyLoginTimeoutMs: number
   private readonly maxPendingWaits: number
   private readonly maxCompletedLogins: number
   private readonly pendingWaits = new Map<string, Set<PendingLoginWait>>()
@@ -179,6 +199,7 @@ export class CodexAuthCoordinator {
   private readonly unsubscribeNotifications: () => void
 
   private currentState: CodexUiAuthState = UNKNOWN_AUTH_STATE
+  private pendingApiKeyLogin?: PendingApiKeyLogin
   private pendingWaitCount = 0
   private disposed = false
 
@@ -194,6 +215,11 @@ export class CodexAuthCoordinator {
     if (typeof options !== 'object' || options === null || Array.isArray(options)) {
       throw new TypeError('Codex auth coordinator options must be an object')
     }
+    if (options.profileId !== undefined
+      && (typeof options.profileId !== 'string'
+        || !PROFILE_ID_PATTERN.test(options.profileId))) {
+      throw new TypeError('Codex auth coordinator profileId is invalid')
+    }
 
     const clock = options.clock ?? SYSTEM_CLOCK
     if (typeof clock !== 'object'
@@ -203,8 +229,11 @@ export class CodexAuthCoordinator {
       throw new TypeError('Codex auth coordinator clock is invalid')
     }
     this.clock = clock
+    this.profileId = options.profileId
     this.waitTimeoutMs = options.waitTimeoutMs
       ?? DEFAULT_CODEX_AUTH_WAIT_TIMEOUT_MS
+    this.apiKeyLoginTimeoutMs = options.apiKeyLoginTimeoutMs
+      ?? DEFAULT_CODEX_API_KEY_LOGIN_TIMEOUT_MS
     this.maxPendingWaits = options.maxPendingWaits
       ?? DEFAULT_CODEX_AUTH_MAX_PENDING_WAITS
     this.maxCompletedLogins = options.maxCompletedLogins
@@ -212,6 +241,9 @@ export class CodexAuthCoordinator {
 
     if (!isPositiveSafeInteger(this.waitTimeoutMs)) {
       throw new TypeError('waitTimeoutMs must be a positive safe integer')
+    }
+    if (!isPositiveSafeInteger(this.apiKeyLoginTimeoutMs)) {
+      throw new TypeError('apiKeyLoginTimeoutMs must be a positive safe integer')
     }
     if (!isPositiveSafeInteger(this.maxPendingWaits)) {
       throw new TypeError('maxPendingWaits must be a positive safe integer')
@@ -227,11 +259,62 @@ export class CodexAuthCoordinator {
   }
 
   async startChatgptLogin(): Promise<CodexChatgptLoginStart> {
+    this.assertApiKeyLoginIdle()
     const response = await this.request<LoginAccountResponse>(
       'account/login/start',
       { type: 'chatgpt' },
     )
     return parseLoginStartResponse(response)
+  }
+
+  async loginWithApiKey(
+    profileId: string,
+    apiKey: string,
+  ): Promise<CodexUiAuthState> {
+    this.assertActive()
+    const validProfileId = requireProfileId(profileId)
+    requireApiKey(apiKey)
+    if (this.profileId !== validProfileId) {
+      throw new CodexAuthCoordinatorError(
+        'profile_mismatch',
+        'Codex auth coordinator profile does not match',
+      )
+    }
+    if (this.pendingApiKeyLogin || ACTIVE_API_KEY_LOGINS.has(validProfileId)) {
+      throw new CodexAuthCoordinatorError(
+        'overloaded',
+        'A Codex API-key login is already in progress',
+      )
+    }
+
+    const result = new Promise<CodexUiAuthState>((resolve, reject) => {
+      const pending: PendingApiKeyLogin = {
+        profileId: validProfileId,
+        resolve,
+        reject,
+        callerSettled: false,
+        closed: false,
+      }
+      this.pendingApiKeyLogin = pending
+      ACTIVE_API_KEY_LOGINS.set(validProfileId, pending)
+      try {
+        pending.timeoutHandle = this.clock.setTimeout(() => {
+          this.rejectApiKeyLogin(pending, new CodexAuthCoordinatorError(
+            'request_timeout',
+            'Timed out while confirming Codex API-key login',
+          ))
+        }, this.apiKeyLoginTimeoutMs)
+        void this.performApiKeyLogin(pending, apiKey)
+      } catch {
+        this.rejectApiKeyLogin(pending, new CodexAuthCoordinatorError(
+          'request_failed',
+          'Codex API-key login failed',
+        ))
+        this.closeApiKeyLogin(pending)
+      }
+    })
+
+    return await result
   }
 
   async waitForLogin(
@@ -323,6 +406,7 @@ export class CodexAuthCoordinator {
   async cancelLogin(loginId: string): Promise<CancelLoginAccountStatus> {
     this.assertActive()
     const validLoginId = requireLoginId(loginId, 'invalid_argument')
+    this.assertApiKeyLoginIdle()
     const response = await this.request<CancelLoginAccountResponse>(
       'account/login/cancel',
       { loginId: validLoginId },
@@ -336,6 +420,7 @@ export class CodexAuthCoordinator {
   }
 
   async readAccount(): Promise<CodexUiAuthState> {
+    this.assertApiKeyLoginIdle()
     const response = await this.request<GetAccountResponse>(
       'account/read',
       { refreshToken: false },
@@ -346,6 +431,7 @@ export class CodexAuthCoordinator {
   }
 
   async logout(): Promise<CodexUiAuthState> {
+    this.assertApiKeyLoginIdle()
     const response = await this.request<LogoutAccountResponse>(
       'account/logout',
     )
@@ -361,6 +447,10 @@ export class CodexAuthCoordinator {
 
   getState(): CodexUiAuthState {
     this.assertActive()
+    return this.currentState
+  }
+
+  toJSON(): CodexUiAuthState {
     return this.currentState
   }
 
@@ -391,6 +481,10 @@ export class CodexAuthCoordinator {
       'disposed',
       'Codex auth coordinator is disposed',
     )
+    if (this.pendingApiKeyLogin) {
+      const pending = this.pendingApiKeyLogin
+      this.rejectApiKeyLogin(pending, error)
+    }
     for (const waiters of [...this.pendingWaits.values()]) {
       for (const waiter of [...waiters]) this.rejectWaiter(waiter, error)
     }
@@ -409,8 +503,94 @@ export class CodexAuthCoordinator {
       return
     }
     if (notification.method === 'account/updated') {
+      // API-key 登录必须以显式 account/read 回读为准，不能让通知抢先发布状态。
+      if (this.profileId && ACTIVE_API_KEY_LOGINS.has(this.profileId)) return
       const state = parseAccountUpdatedNotification(notification.params)
       if (state) this.publishState(state)
+    }
+  }
+
+  private async performApiKeyLogin(
+    pending: PendingApiKeyLogin,
+    apiKey: string,
+  ): Promise<void> {
+    try {
+      const loginResponse = await this.request<LoginAccountResponse>(
+        'account/login/start',
+        { type: 'apiKey', apiKey },
+      )
+      if (!this.canContinueApiKeyLogin(pending)) return
+      parseApiKeyLoginResponse(loginResponse)
+
+      const accountResponse = await this.request<GetAccountResponse>(
+        'account/read',
+        { refreshToken: false },
+      )
+      if (!this.canContinueApiKeyLogin(pending)) return
+      const state = parseApiKeyAccountResponse(accountResponse)
+      if (!this.canContinueApiKeyLogin(pending)) return
+
+      this.publishState(state)
+      this.resolveApiKeyLogin(pending, state)
+    } catch (error) {
+      this.rejectApiKeyLogin(pending, normalizeApiKeyLoginError(error))
+    } finally {
+      this.closeApiKeyLogin(pending)
+    }
+  }
+
+  private canContinueApiKeyLogin(pending: PendingApiKeyLogin): boolean {
+    return !this.disposed
+      && this.pendingApiKeyLogin === pending
+      && this.profileId === pending.profileId
+      && ACTIVE_API_KEY_LOGINS.get(pending.profileId) === pending
+      && !pending.callerSettled
+      && !pending.closed
+  }
+
+  private resolveApiKeyLogin(
+    pending: PendingApiKeyLogin,
+    state: CodexUiAuthState,
+  ): void {
+    if (pending.callerSettled) return
+    pending.callerSettled = true
+    this.clearApiKeyLoginTimeout(pending)
+    pending.resolve(state)
+  }
+
+  private rejectApiKeyLogin(
+    pending: PendingApiKeyLogin,
+    error: CodexAuthCoordinatorError,
+  ): void {
+    if (pending.callerSettled) return
+    pending.callerSettled = true
+    this.clearApiKeyLoginTimeout(pending)
+    pending.reject(error)
+  }
+
+  private closeApiKeyLogin(pending: PendingApiKeyLogin): void {
+    if (pending.closed) return
+    pending.closed = true
+    this.clearApiKeyLoginTimeout(pending)
+    if (this.pendingApiKeyLogin === pending) this.pendingApiKeyLogin = undefined
+    if (ACTIVE_API_KEY_LOGINS.get(pending.profileId) === pending) {
+      ACTIVE_API_KEY_LOGINS.delete(pending.profileId)
+    }
+  }
+
+  private clearApiKeyLoginTimeout(pending: PendingApiKeyLogin): void {
+    if (pending.timeoutHandle === undefined) return
+    this.clock.clearTimeout(pending.timeoutHandle)
+    pending.timeoutHandle = undefined
+  }
+
+  private assertApiKeyLoginIdle(): void {
+    this.assertActive()
+    if (this.profileId && ACTIVE_API_KEY_LOGINS.has(this.profileId)) {
+      throw new CodexAuthCoordinatorError(
+        'overloaded',
+        'A Codex API-key login is already in progress',
+      )
     }
   }
 
@@ -521,6 +701,36 @@ function requireLoginId(
   return value
 }
 
+function requireProfileId(value: unknown): string {
+  if (typeof value !== 'string' || !PROFILE_ID_PATTERN.test(value)) {
+    throw new CodexAuthCoordinatorError(
+      'invalid_argument',
+      'Codex profile id is invalid',
+    )
+  }
+  return value
+}
+
+function requireApiKey(value: unknown): void {
+  if (typeof value !== 'string'
+    || value.length === 0
+    || value.length > MAX_API_KEY_LENGTH
+    || !isPrintableAscii(value)) {
+    throw new CodexAuthCoordinatorError(
+      'invalid_argument',
+      'Codex API key is invalid',
+    )
+  }
+}
+
+function isPrintableAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x21 || code > 0x7e) return false
+  }
+  return true
+}
+
 function parseLoginStartResponse(value: unknown): CodexChatgptLoginStart {
   if (!isRecord(value) || value.type !== 'chatgpt') {
     throw invalidResponse('Codex returned an invalid ChatGPT login response')
@@ -528,6 +738,28 @@ function parseLoginStartResponse(value: unknown): CodexChatgptLoginStart {
   const loginId = requireLoginId(value.loginId, 'invalid_response')
   const authUrl = requireHttpsAuthUrl(value.authUrl)
   return Object.freeze({ loginId, authUrl })
+}
+
+function parseApiKeyLoginResponse(value: unknown): void {
+  if (!isRecord(value)
+    || value.type !== 'apiKey'
+    || Object.keys(value).length !== 1) {
+    throw invalidResponse('Codex returned an invalid API-key login response')
+  }
+}
+
+function parseApiKeyAccountResponse(value: unknown): CodexUiAuthState {
+  if (!isRecord(value)
+    || Object.keys(value).length !== 2
+    || !hasOwn(value, 'account')
+    || !hasOwn(value, 'requiresOpenaiAuth')
+    || typeof value.requiresOpenaiAuth !== 'boolean'
+    || !isRecord(value.account)
+    || Object.keys(value.account).length !== 1
+    || value.account.type !== 'apiKey') {
+    throw invalidResponse('Codex did not confirm the API-key account')
+  }
+  return createSignedInState('api-key', null)
 }
 
 function requireHttpsAuthUrl(value: unknown): string {
@@ -670,4 +902,12 @@ function createSignedInState(
 
 function invalidResponse(message: string): CodexAuthCoordinatorError {
   return new CodexAuthCoordinatorError('invalid_response', message)
+}
+
+function normalizeApiKeyLoginError(error: unknown): CodexAuthCoordinatorError {
+  if (error instanceof CodexAuthCoordinatorError) return error
+  return new CodexAuthCoordinatorError(
+    'request_failed',
+    'Codex API-key login failed',
+  )
 }
