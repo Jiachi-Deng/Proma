@@ -9,13 +9,17 @@ mock.module('electron', () => ({
 mock.module('../../agent-service', () => ({
   bindInternalCodexRuntimeSession: async () => { throw new Error('unexpected default service') },
   cancelCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
+  cancelCodexRuntimeMcpOAuth: async () => { throw new Error('unexpected default service') },
   cancelCodexRuntimeInstall: () => { throw new Error('unexpected default service') },
   getCodexRuntimeSetupSnapshot: async () => { throw new Error('unexpected default service') },
+  getCodexRuntimeMcpStatus: async () => { throw new Error('unexpected default service') },
   installCodexRuntime: async () => { throw new Error('unexpected default service') },
   loginCodexWithApiKey: async () => { throw new Error('unexpected default service') },
   logoutCodexAccount: async () => { throw new Error('unexpected default service') },
   refreshCodexAccount: async () => { throw new Error('unexpected default service') },
   startCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
+  startCodexRuntimeMcpOAuth: async () => { throw new Error('unexpected default service') },
+  waitForCodexRuntimeMcpOAuth: async () => { throw new Error('unexpected default service') },
   waitForCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
 }))
 
@@ -32,6 +36,10 @@ const SETUP_CHANNELS = [
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_STATUS,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_START,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_WAIT,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_CANCEL,
 ] as const
 
 describe('Codex Runtime trusted setup IPC', () => {
@@ -75,6 +83,21 @@ describe('Codex Runtime trusted setup IPC', () => {
       sessionId: 'session-1',
       profileId: 'profile-1',
     })
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_STATUS, {
+      sessionId: 'session-1',
+    })
+    const oauthStart = await harness.invoke(
+      AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_START,
+      { sessionId: 'session-1', serverName: 'github_tools' },
+    )
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_WAIT, {
+      sessionId: 'session-1',
+      serverName: 'github_tools',
+    })
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_CANCEL, {
+      sessionId: 'session-1',
+      serverName: 'github_tools',
+    })
 
     expect(harness.calls).toEqual([
       'snapshot',
@@ -87,7 +110,16 @@ describe('Codex Runtime trusted setup IPC', () => {
       'account-refresh',
       'logout',
       'bind:session-1:profile-1',
+      'mcp-status:session-1',
+      'mcp-oauth-start:session-1:github_tools',
+      'mcp-oauth-wait:session-1:github_tools',
+      'mcp-oauth-cancel:session-1:github_tools',
     ])
+    expect(oauthStart).toEqual({
+      sessionId: 'session-1',
+      serverName: 'github_tools',
+    })
+    expect(oauthStart).not.toHaveProperty('authorizationUrl')
     expect(harness.sent).toEqual([{
       channel: AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS,
       payload: {
@@ -114,6 +146,20 @@ describe('Codex Runtime trusted setup IPC', () => {
     expect(harness.calls).toEqual(['api-key-login'])
     expect(JSON.stringify({ calls: harness.calls, sent: harness.sent }))
       .not.toContain('ephemeral-secret')
+  })
+
+  test('validates MCP inputs before service access', async () => {
+    const harness = createHarness(() => true)
+
+    await expect(harness.invoke(
+      AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_STATUS,
+      { sessionId: 'session-1', extra: true },
+    )).rejects.toThrow('字段无效')
+    await expect(harness.invoke(
+      AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_START,
+      { sessionId: 'session-1', serverName: 'invalid server' },
+    )).rejects.toThrow('serverName 无效')
+    expect(harness.calls).toEqual([])
   })
 
   test('requires an explicit trusted sender predicate', () => {
@@ -198,6 +244,26 @@ function createHarness(isTrustedSender: (event: IpcMainInvokeEvent) => boolean):
         capabilitySetVersion: 'codex-read-only-v1',
         boundAt: 1,
       }
+    },
+    async getMcpStatus(sessionId) {
+      calls.push(`mcp-status:${sessionId}`)
+      return [{
+        name: 'github_tools',
+        connected: true,
+        authStatus: 'oAuth',
+        toolNames: ['search'],
+      }]
+    },
+    async startMcpOAuth(sessionId, serverName) {
+      calls.push(`mcp-oauth-start:${sessionId}:${serverName}`)
+      return { sessionId, serverName }
+    },
+    async waitForMcpOAuth(sessionId, serverName) {
+      calls.push(`mcp-oauth-wait:${sessionId}:${serverName}`)
+      return { serverName, status: 'succeeded' }
+    },
+    cancelMcpOAuth(sessionId, serverName) {
+      calls.push(`mcp-oauth-cancel:${sessionId}:${serverName}`)
     },
   }
 

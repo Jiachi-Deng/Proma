@@ -5,24 +5,33 @@ import type {
   AgentRuntimeBinding,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
+  CodexRuntimeMcpOAuthCompletion,
+  CodexRuntimeMcpOAuthStartResult,
+  CodexRuntimeMcpServerStatus,
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import {
   parseCodexRuntimeApiKeyLoginInput,
   parseCodexRuntimeBindSessionInput,
+  parseCodexRuntimeMcpOAuthInput,
+  parseCodexRuntimeMcpStatusInput,
   parseCodexRuntimeOpaqueId,
   toRendererInstallProgress,
 } from './codex-runtime-ipc-contract'
 import {
   bindInternalCodexRuntimeSession,
+  cancelCodexRuntimeMcpOAuth,
   cancelCodexChatgptLogin,
   cancelCodexRuntimeInstall,
   getCodexRuntimeSetupSnapshot,
+  getCodexRuntimeMcpStatus,
   installCodexRuntime,
   loginCodexWithApiKey,
   logoutCodexAccount,
   refreshCodexAccount,
   startCodexChatgptLogin,
+  startCodexRuntimeMcpOAuth,
+  waitForCodexRuntimeMcpOAuth,
   waitForCodexChatgptLogin,
 } from '../../agent-service'
 
@@ -41,6 +50,16 @@ export interface CodexRuntimeIpcService {
   refreshAccount(): Promise<CodexRuntimeSetupSnapshot>
   logoutAccount(): Promise<CodexRuntimeSetupSnapshot>
   bindSession(sessionId: string, profileId: string): Promise<AgentRuntimeBinding>
+  getMcpStatus(sessionId: string): Promise<readonly CodexRuntimeMcpServerStatus[]>
+  startMcpOAuth(
+    sessionId: string,
+    serverName: string,
+  ): Promise<CodexRuntimeMcpOAuthStartResult>
+  waitForMcpOAuth(
+    sessionId: string,
+    serverName: string,
+  ): Promise<CodexRuntimeMcpOAuthCompletion>
+  cancelMcpOAuth(sessionId: string, serverName: string): void | Promise<void>
 }
 
 export interface RegisterCodexRuntimeIpcOptions {
@@ -60,6 +79,10 @@ const defaultService: CodexRuntimeIpcService = {
   refreshAccount: refreshCodexAccount,
   logoutAccount: logoutCodexAccount,
   bindSession: bindInternalCodexRuntimeSession,
+  getMcpStatus: getCodexRuntimeMcpStatus,
+  startMcpOAuth: startCodexRuntimeMcpOAuth,
+  waitForMcpOAuth: waitForCodexRuntimeMcpOAuth,
+  cancelMcpOAuth: cancelCodexRuntimeMcpOAuth,
 }
 
 function assertTrustedSender(
@@ -168,6 +191,42 @@ export function registerCodexRuntimeIpc(options: RegisterCodexRuntimeIpcOptions)
       assertTrustedSender(event, options.isTrustedSender)
       const parsed = parseCodexRuntimeBindSessionInput(input)
       return service.bindSession(parsed.sessionId, parsed.profileId)
+    },
+  )
+
+  runtimeIpc.handle(
+    AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_STATUS,
+    async (event, input: unknown): Promise<readonly CodexRuntimeMcpServerStatus[]> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      const parsed = parseCodexRuntimeMcpStatusInput(input)
+      return service.getMcpStatus(parsed.sessionId)
+    },
+  )
+
+  runtimeIpc.handle(
+    AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_START,
+    async (event, input: unknown): Promise<CodexRuntimeMcpOAuthStartResult> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      const parsed = parseCodexRuntimeMcpOAuthInput(input)
+      return service.startMcpOAuth(parsed.sessionId, parsed.serverName)
+    },
+  )
+
+  runtimeIpc.handle(
+    AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_WAIT,
+    async (event, input: unknown): Promise<CodexRuntimeMcpOAuthCompletion> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      const parsed = parseCodexRuntimeMcpOAuthInput(input)
+      return service.waitForMcpOAuth(parsed.sessionId, parsed.serverName)
+    },
+  )
+
+  runtimeIpc.handle(
+    AGENT_IPC_CHANNELS.CODEX_RUNTIME_MCP_OAUTH_CANCEL,
+    async (event, input: unknown): Promise<void> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      const parsed = parseCodexRuntimeMcpOAuthInput(input)
+      await service.cancelMcpOAuth(parsed.sessionId, parsed.serverName)
     },
   )
 }
