@@ -9,6 +9,12 @@ import {
   type CodexRuntimeLoginCompletionStatus,
   type CodexRuntimeLoginStartResult,
   type CodexRuntimeLoginStatus,
+  type CodexRuntimeMcpAuthStatus,
+  type CodexRuntimeMcpOAuthCompletion,
+  type CodexRuntimeMcpOAuthInput,
+  type CodexRuntimeMcpOAuthStartResult,
+  type CodexRuntimeMcpServerStatus,
+  type CodexRuntimeMcpStatusInput,
   type CodexRuntimeSetupSnapshot,
 } from './index'
 
@@ -74,7 +80,52 @@ const contractShapeAssertions: [
     CodexRuntimeApiKeyLoginInput,
     Readonly<{ apiKey: string }>
   >>,
-] = [true, true, true, true, true, true, true, true, true]
+  Assert<Equal<
+    CodexRuntimeMcpAuthStatus,
+    'unsupported' | 'notLoggedIn' | 'bearerToken' | 'oAuth'
+  >>,
+  Assert<Equal<
+    CodexRuntimeMcpServerStatus,
+    Readonly<{
+      name: string
+      connected: boolean
+      authStatus: CodexRuntimeMcpAuthStatus
+      toolNames: readonly string[]
+    }>
+  >>,
+  Assert<Equal<
+    CodexRuntimeMcpStatusInput,
+    Readonly<{ sessionId: string }>
+  >>,
+  Assert<Equal<
+    CodexRuntimeMcpOAuthInput,
+    Readonly<{ sessionId: string; serverName: string }>
+  >>,
+  Assert<Equal<
+    CodexRuntimeMcpOAuthStartResult,
+    Readonly<{ sessionId: string; serverName: string }>
+  >>,
+  Assert<Equal<
+    CodexRuntimeMcpOAuthCompletion,
+    Readonly<{ serverName: string; status: 'succeeded' | 'failed' }>
+  >>,
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+]
 
 const expectedChannels = {
   CODEX_RUNTIME_SNAPSHOT: 'agent:codex-runtime:snapshot',
@@ -88,6 +139,10 @@ const expectedChannels = {
   CODEX_RUNTIME_ACCOUNT_REFRESH: 'agent:codex-runtime:account-refresh',
   CODEX_RUNTIME_LOGOUT: 'agent:codex-runtime:logout',
   CODEX_RUNTIME_BIND_SESSION: 'agent:codex-runtime:bind-session',
+  CODEX_RUNTIME_MCP_STATUS: 'agent:codex-runtime:mcp-status',
+  CODEX_RUNTIME_MCP_OAUTH_START: 'agent:codex-runtime:mcp-oauth-start',
+  CODEX_RUNTIME_MCP_OAUTH_WAIT: 'agent:codex-runtime:mcp-oauth-wait',
+  CODEX_RUNTIME_MCP_OAUTH_CANCEL: 'agent:codex-runtime:mcp-oauth-cancel',
 } as const
 
 describe('Codex runtime setup shared contract', () => {
@@ -102,6 +157,6 @@ describe('Codex runtime setup shared contract', () => {
     )
 
     expect(actualChannels).toEqual(expectedChannels)
-    expect(new Set(Object.values(actualChannels)).size).toBe(11)
+    expect(new Set(Object.values(actualChannels)).size).toBe(15)
   })
 })

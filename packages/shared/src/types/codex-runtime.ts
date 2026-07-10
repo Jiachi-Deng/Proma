@@ -60,3 +60,41 @@ export interface CodexRuntimeBindSessionInput {
   readonly sessionId: string
   readonly profileId: string
 }
+
+/** Codex MCP server 可安全暴露给 renderer 的认证状态。 */
+export type CodexRuntimeMcpAuthStatus =
+  | 'unsupported'
+  | 'notLoggedIn'
+  | 'bearerToken'
+  | 'oAuth'
+
+/** Codex MCP server 的 renderer-safe 状态。 */
+export interface CodexRuntimeMcpServerStatus {
+  readonly name: string
+  readonly connected: boolean
+  readonly authStatus: CodexRuntimeMcpAuthStatus
+  readonly toolNames: readonly string[]
+}
+
+/** 查询绑定会话 MCP 状态的 renderer 输入。 */
+export interface CodexRuntimeMcpStatusInput {
+  readonly sessionId: string
+}
+
+/** 控制绑定会话 MCP OAuth 的 renderer 输入。 */
+export interface CodexRuntimeMcpOAuthInput {
+  readonly sessionId: string
+  readonly serverName: string
+}
+
+/** MCP OAuth 启动结果；authorization URL 仅由可信主进程处理。 */
+export interface CodexRuntimeMcpOAuthStartResult {
+  readonly sessionId: string
+  readonly serverName: string
+}
+
+/** MCP OAuth 等待完成结果。 */
+export interface CodexRuntimeMcpOAuthCompletion {
+  readonly serverName: string
+  readonly status: 'succeeded' | 'failed'
+}

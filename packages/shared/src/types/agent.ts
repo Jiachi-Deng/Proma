@@ -1618,6 +1618,14 @@ export const AGENT_IPC_CHANNELS = {
   CODEX_RUNTIME_LOGOUT: 'agent:codex-runtime:logout',
   /** 将 Agent 会话绑定到 Codex profile */
   CODEX_RUNTIME_BIND_SESSION: 'agent:codex-runtime:bind-session',
+  /** 查询绑定会话的 Codex MCP server 状态 */
+  CODEX_RUNTIME_MCP_STATUS: 'agent:codex-runtime:mcp-status',
+  /** 启动绑定会话的 Codex MCP OAuth */
+  CODEX_RUNTIME_MCP_OAUTH_START: 'agent:codex-runtime:mcp-oauth-start',
+  /** 等待 Codex MCP OAuth 完成 */
+  CODEX_RUNTIME_MCP_OAUTH_WAIT: 'agent:codex-runtime:mcp-oauth-wait',
+  /** 取消 Codex MCP OAuth */
+  CODEX_RUNTIME_MCP_OAUTH_CANCEL: 'agent:codex-runtime:mcp-oauth-cancel',
 
   // 待处理请求恢复（渲染进程重载后查询主进程状态）
   /** 获取所有待处理的交互请求快照 */
