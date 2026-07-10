@@ -27,6 +27,9 @@ export * from './agent'
 // Agent Runtime 公共契约
 export * from './agent-runtime'
 
+// Runtime-neutral Agent 展示投影契约
+export * from './agent-presentation'
+
 // Agent Host interaction broker 的 renderer-safe 公共契约
 export * from './agent-host-interaction'
 
