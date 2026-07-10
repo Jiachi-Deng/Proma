@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import type {
   AgentRuntimeBinding,
   AgentSessionMeta,
@@ -8,14 +9,18 @@ import type {
 } from '@proma/shared'
 import {
   applyCodexRuntimeBindingToSessions,
+  canSubmitCodexRuntimeApiKeyLogin,
   canAttemptCodexRuntimeSessionBinding,
   formatCodexRuntimeByteCount,
   getCodexRuntimeErrorMessage,
+  getCodexRuntimeApiKeyLoginErrorMessage,
   getCodexRuntimeInstallProgressPercent,
   getCodexRuntimeLoginCompletionError,
   getCodexRuntimeLoginWaitErrorMessage,
   shouldRenderCodexRuntimeSettings,
 } from './CodexRuntimeSettings'
+
+const source = readFileSync(new URL('./CodexRuntimeSettings.tsx', import.meta.url), 'utf-8')
 
 describe('Codex Runtime settings visibility', () => {
   test('given no snapshot or a disabled snapshot when deciding visibility then it stays hidden', () => {
@@ -61,6 +66,35 @@ describe('Codex Runtime install progress', () => {
 })
 
 describe('Codex Runtime login and session binding affordances', () => {
+  test('given API Key login state when deciding availability then every unsafe or busy state is blocked', () => {
+    const available = {
+      installed: true,
+      apiKey: 'sk-test',
+      runtimeBusy: false,
+      oauthBusy: false,
+      otherRequestBusy: false,
+    }
+
+    expect(canSubmitCodexRuntimeApiKeyLogin(available)).toBe(true)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, installed: false })).toBe(false)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, apiKey: '' })).toBe(false)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, apiKey: '   ' })).toBe(false)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, runtimeBusy: true })).toBe(false)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, oauthBusy: true })).toBe(false)
+    expect(canSubmitCodexRuntimeApiKeyLogin({ ...available, otherRequestBusy: true })).toBe(false)
+  })
+
+  test('given an API Key login failure when presenting it then provider details and secrets stay hidden', () => {
+    const secret = 'sk-super-secret'
+    const providerError = `provider rejected ${secret} at /Users/example/auth.ts:99`
+    const message = getCodexRuntimeApiKeyLoginErrorMessage()
+
+    expect(message).toBe('API Key 登录失败，请检查后重试')
+    expect(message).not.toContain(secret)
+    expect(message).not.toContain(providerError)
+    expect(message).not.toContain('/Users/')
+  })
+
   test('applies the returned Codex binding to the renderer session immediately', () => {
     const sessions = [{ id: 'session-1', title: 'Session' }] as AgentSessionMeta[]
     const binding: AgentRuntimeBinding = {
@@ -167,6 +201,42 @@ describe('Codex Runtime login and session binding affordances', () => {
     )).toBe('退出 ChatGPT 账户失败')
   })
 })
+
+describe('Codex Runtime API Key source boundary', () => {
+  test('keeps the secret in local component state and renders a password input without persistence', () => {
+    expect(source).toContain("const [apiKey, setApiKey] = React.useState('')")
+    expect(source).toMatch(/<Input\s+[\s\S]*?type="password"[\s\S]*?value=\{apiKey\}/)
+    expect(source).not.toMatch(/\b(?:localStorage|sessionStorage|atomWithStorage)\b/)
+    expect(source).not.toContain('console.')
+  })
+
+  test('captures and clears the secret before awaiting the trusted preload call', () => {
+    const handler = sourceSlice('const handleApiKeyLogin', '\n  const handleBindSession')
+    const captureIndex = handler.indexOf('const submittedApiKey = apiKey')
+    const clearIndex = handler.indexOf("setApiKey('')")
+    const awaitIndex = handler.indexOf(
+      'await window.electronAPI.loginCodexWithApiKey(submittedApiKey)',
+    )
+
+    expect(captureIndex).toBeGreaterThanOrEqual(0)
+    expect(clearIndex).toBeGreaterThan(captureIndex)
+    expect(awaitIndex).toBeGreaterThan(clearIndex)
+    expect(handler).toContain('catch {')
+    expect(handler).not.toMatch(/catch\s*\([^)]/)
+  })
+
+  test('uses the shared availability rule for submit disabling and refreshes the local snapshot', () => {
+    expect(source).toContain('disabled={!canSubmitApiKeyLogin}')
+    expect(source).toContain('if (mountedRef.current) setSnapshot(authenticatedSnapshot)')
+  })
+})
+
+function sourceSlice(startMarker: string, endMarker: string): string {
+  const start = source.indexOf(startMarker)
+  const end = source.indexOf(endMarker, start)
+  if (start < 0 || end < 0) throw new Error(`Source markers not found: ${startMarker}`)
+  return source.slice(start, end)
+}
 
 function createSnapshot(
   overrides: Partial<CodexRuntimeSetupSnapshot> = {},

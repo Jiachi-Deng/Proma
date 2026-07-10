@@ -3,6 +3,7 @@ import { useAtomValue, useSetAtom } from 'jotai'
 import {
   CheckCircle2,
   Download,
+  KeyRound,
   Link2,
   Loader2,
   LogIn,
@@ -25,6 +26,7 @@ import type {
 } from '@proma/shared'
 import { agentSessionsAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { SettingsCard, SettingsSection } from './primitives'
 
@@ -44,9 +46,35 @@ const INSTALL_STAGE_LABEL: Record<CodexRuntimeInstallProgressPayload['stage'], s
 }
 
 const LOGIN_STATUS_LABEL: Record<CodexRuntimeSetupSnapshot['loginStatus'], string> = {
-  unknown: '待确认',
-  'signed-out': '未登录',
-  'signed-in': '已登录 ChatGPT',
+  unknown: '认证待确认',
+  'signed-out': '未认证',
+  'signed-in': '已认证',
+}
+
+export interface CodexRuntimeApiKeyLoginAvailability {
+  installed: boolean
+  apiKey: string
+  runtimeBusy: boolean
+  oauthBusy: boolean
+  otherRequestBusy: boolean
+}
+
+export function canSubmitCodexRuntimeApiKeyLogin({
+  installed,
+  apiKey,
+  runtimeBusy,
+  oauthBusy,
+  otherRequestBusy,
+}: CodexRuntimeApiKeyLoginAvailability): boolean {
+  return installed
+    && apiKey.trim().length > 0
+    && !runtimeBusy
+    && !oauthBusy
+    && !otherRequestBusy
+}
+
+export function getCodexRuntimeApiKeyLoginErrorMessage(): string {
+  return 'API Key 登录失败，请检查后重试'
 }
 
 export function shouldRenderCodexRuntimeSettings(
@@ -144,6 +172,8 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
   const [loginStarting, setLoginStarting] = React.useState(false)
   const [pendingLoginId, setPendingLoginId] = React.useState<string | null>(null)
   const [cancellingLogin, setCancellingLogin] = React.useState(false)
+  const [apiKey, setApiKey] = React.useState('')
+  const [apiKeySubmitting, setApiKeySubmitting] = React.useState(false)
   const [accountAction, setAccountAction] = React.useState<'refresh' | 'logout' | null>(null)
   const [binding, setBinding] = React.useState(false)
   const [boundSessionId, setBoundSessionId] = React.useState<string | null>(null)
@@ -371,6 +401,33 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
     }
   }
 
+  const handleApiKeyLogin = async (): Promise<void> => {
+    const runtimeBusy = installing || cancellingInstall
+    const oauthBusy = loginStarting || pendingLoginId !== null || cancellingLogin
+    const otherRequestBusy = accountAction !== null || binding || apiKeySubmitting
+    if (!canSubmitCodexRuntimeApiKeyLogin({
+      installed: snapshot?.installed === true,
+      apiKey,
+      runtimeBusy,
+      oauthBusy,
+      otherRequestBusy,
+    })) return
+
+    const submittedApiKey = apiKey
+    setApiKey('')
+    setError(null)
+    setApiKeySubmitting(true)
+
+    try {
+      const authenticatedSnapshot = await window.electronAPI.loginCodexWithApiKey(submittedApiKey)
+      if (mountedRef.current) setSnapshot(authenticatedSnapshot)
+    } catch {
+      if (mountedRef.current) setError(getCodexRuntimeApiKeyLoginErrorMessage())
+    } finally {
+      if (mountedRef.current) setApiKeySubmitting(false)
+    }
+  }
+
   const handleBindSession = async (): Promise<void> => {
     if (
       !canAttemptCodexRuntimeSessionBinding(snapshot, currentSessionId)
@@ -414,15 +471,29 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
   if (!shouldRenderCodexRuntimeSettings(snapshot)) return null
 
   const loginPending = pendingLoginId !== null
-  const authBusy = loginStarting || loginPending || accountAction !== null
+  const oauthBusy = loginStarting || loginPending || cancellingLogin
+  const authBusy = oauthBusy || apiKeySubmitting || accountAction !== null
   const runtimeBusy = installing || cancellingInstall
+  const apiKeyControlsDisabled = !snapshot.installed
+    || runtimeBusy
+    || oauthBusy
+    || accountAction !== null
+    || binding
+    || apiKeySubmitting
+  const canSubmitApiKeyLogin = canSubmitCodexRuntimeApiKeyLogin({
+    installed: snapshot.installed,
+    apiKey,
+    runtimeBusy,
+    oauthBusy,
+    otherRequestBusy: accountAction !== null || binding || apiKeySubmitting,
+  })
   const canBindSession = canAttemptCodexRuntimeSessionBinding(snapshot, currentSessionId)
   const currentSessionBound = boundSessionId !== null && boundSessionId === currentSessionId
 
   return (
     <SettingsSection
       title="Codex Runtime"
-      description="内部 dogfood Runtime、ChatGPT 账户与会话绑定"
+      description="内部 dogfood Runtime、认证与会话绑定"
     >
       <SettingsCard divided={false}>
         <div className="divide-y divide-border/50">
@@ -466,9 +537,9 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
                 <UserRound />
               </StatusIcon>
               <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">ChatGPT 账户</div>
+                <div className="text-sm font-medium text-foreground">Codex 账户</div>
                 <div className="truncate text-xs text-muted-foreground" aria-live="polite">
-                  {loginPending ? '等待浏览器登录' : LOGIN_STATUS_LABEL[snapshot.loginStatus]}
+                  {loginPending ? '等待 ChatGPT 浏览器登录' : LOGIN_STATUS_LABEL[snapshot.loginStatus]}
                 </div>
               </div>
             </div>
@@ -493,7 +564,7 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
                   disabled={!snapshot.installed || authBusy || runtimeBusy}
                 >
                   {loginStarting ? <Loader2 className="animate-spin" /> : <LogIn />}
-                  {loginStarting ? '启动中' : '登录 ChatGPT'}
+                  {loginStarting ? '启动中' : '使用 ChatGPT 登录'}
                 </Button>
               ) : (
                 <Button
@@ -520,6 +591,50 @@ export function CodexRuntimeSettings(): React.ReactElement | null {
                 <RefreshCw className={cn(accountAction === 'refresh' && 'animate-spin')} />
               </Button>
             </div>
+          </div>
+
+          <div className="flex flex-col items-stretch gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <StatusIcon active={false}>
+                <KeyRound />
+              </StatusIcon>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">OpenAI API Key</div>
+                <div className="text-xs text-muted-foreground">
+                  与 ChatGPT OAuth 分开，Key 仅传给本机 Codex Runtime
+                </div>
+              </div>
+            </div>
+
+            <form
+              className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-md"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void handleApiKeyLogin()
+              }}
+            >
+              <Input
+                type="password"
+                value={apiKey}
+                onChange={event => setApiKey(event.target.value)}
+                placeholder="输入 OpenAI API Key"
+                aria-label="OpenAI API Key"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={apiKeyControlsDisabled}
+                className="min-w-0"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                className="flex-shrink-0"
+                disabled={!canSubmitApiKeyLogin}
+              >
+                {apiKeySubmitting ? <Loader2 className="animate-spin" /> : <KeyRound />}
+                {apiKeySubmitting ? '登录中' : '使用 API Key'}
+              </Button>
+            </form>
           </div>
 
           {snapshot.loginStatus === 'signed-in' && (
