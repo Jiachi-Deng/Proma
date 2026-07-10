@@ -9,10 +9,16 @@ const productionRoots = [
   'apps/electron/src/renderer',
 ] as const
 const dormantModuleNames = [
+  'presentation-id',
   'claude-presentation-projector',
   'codex-presentation-projector',
+  'presentation-source-fingerprint',
   'presentation-sidecar-store',
+  'presentation-rebuild-coordinator',
 ] as const
+const dormantSourceFiles = new Set(dormantModuleNames.map(moduleName => (
+  `apps/electron/src/main/lib/agent-presentation/${moduleName}.ts`
+)))
 
 function sourceFiles(root: string): string[] {
   const result: string[] = []
@@ -34,14 +40,16 @@ function sourceFiles(root: string): string[] {
 }
 
 describe('Agent Presentation Phase 5 boundary', () => {
-  test('keeps projectors and sidecar outside every production caller', () => {
+  test('keeps the dormant Presentation module closure outside production callers', () => {
     const callers: string[] = []
 
     for (const relativeRoot of productionRoots) {
       for (const filePath of sourceFiles(path.join(repoRoot, relativeRoot))) {
+        const relativePath = path.relative(repoRoot, filePath)
+        if (dormantSourceFiles.has(relativePath)) continue
         const source = readFileSync(filePath, 'utf8')
         if (dormantModuleNames.some(moduleName => source.includes(moduleName))) {
-          callers.push(path.relative(repoRoot, filePath))
+          callers.push(relativePath)
         }
       }
     }
