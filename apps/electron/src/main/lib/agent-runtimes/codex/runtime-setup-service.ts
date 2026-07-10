@@ -51,6 +51,7 @@ type SetupSupervisor = Pick<CodexAppServerSupervisor, 'getProfileLease'>
 type SetupAuthCoordinator = Pick<
   CodexAuthCoordinator,
   | 'startChatgptLogin'
+  | 'loginWithApiKey'
   | 'waitForLogin'
   | 'cancelLogin'
   | 'readAccount'
@@ -73,6 +74,7 @@ export interface CodexRuntimeSetupServiceOptions {
   supervisor: SetupSupervisor
   createAuthCoordinator?: (
     lease: CodexAppServerProfileLease,
+    profileId: string,
   ) => SetupAuthCoordinator
 }
 
@@ -85,6 +87,7 @@ export class CodexRuntimeSetupService {
   private readonly supervisor: SetupSupervisor
   private readonly createAuthCoordinator: (
     lease: CodexAppServerProfileLease,
+    profileId: string,
   ) => SetupAuthCoordinator
   private readonly pendingLogins = new Map<string, PendingLogin>()
   private pendingProfileId?: string
@@ -99,7 +102,10 @@ export class CodexRuntimeSetupService {
     this.profileStore = options.profileStore
     this.supervisor = options.supervisor
     this.createAuthCoordinator = options.createAuthCoordinator
-      ?? ((lease) => new CodexAuthCoordinator(lease.transport))
+      ?? ((lease, profileId) => new CodexAuthCoordinator(
+        lease.transport,
+        { profileId },
+      ))
   }
 
   async snapshot(): Promise<CodexRuntimeSetupSnapshot> {
@@ -140,7 +146,7 @@ export class CodexRuntimeSetupService {
     const profile = await this.profileStore.getOrCreateDefault()
     const runtimeProfile = await this.profileStore.getRuntimeProfile(profile.id)
     const lease = await this.supervisor.getProfileLease(runtimeProfile)
-    const coordinator = this.createAuthCoordinator(lease)
+    const coordinator = this.createAuthCoordinator(lease, profile.id)
     try {
       const started = await coordinator.startChatgptLogin()
       const pending: PendingLogin = {
@@ -205,6 +211,23 @@ export class CodexRuntimeSetupService {
     })
   }
 
+  async loginWithApiKey(apiKey: string): Promise<CodexUiAuthState> {
+    this.assertActive()
+    this.assertRuntimeInstalled()
+    if (this.pendingProfileId) {
+      throw new Error('A Codex ChatGPT login is already pending')
+    }
+    return this.withDefaultCoordinator(async (profile, coordinator) => {
+      const state = await coordinator.loginWithApiKey(profile.id, apiKey)
+      this.assertActive()
+      if (state.status !== 'signed-in' || state.authMethod !== 'api-key') {
+        throw new Error('Codex API Key login did not produce a signed-in account')
+      }
+      await this.profileStore.setLoginStatus(profile.id, 'signed-in')
+      return state
+    })
+  }
+
   async logout(): Promise<CodexUiAuthState> {
     this.assertActive()
     this.assertRuntimeInstalled()
@@ -236,7 +259,7 @@ export class CodexRuntimeSetupService {
     const profile = await this.profileStore.getOrCreateDefault()
     const runtimeProfile = await this.profileStore.getRuntimeProfile(profile.id)
     const lease = await this.supervisor.getProfileLease(runtimeProfile)
-    const coordinator = this.createAuthCoordinator(lease)
+    const coordinator = this.createAuthCoordinator(lease, profile.id)
     try {
       return await operation(profile, coordinator)
     } finally {

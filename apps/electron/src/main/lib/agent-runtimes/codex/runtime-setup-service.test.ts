@@ -72,6 +72,46 @@ describe('CodexRuntimeSetupService', () => {
     expect((await fixture.profileStore.getOrCreateDefault()).loginStatus).toBe('signed-out')
   })
 
+  test('binds API Key login to the default profile and persists signed-in only after confirmation', async () => {
+    const fixture = createFixture({ installed: true })
+    expect(await fixture.service.loginWithApiKey('sk-setup-secret')).toEqual({
+      status: 'signed-in',
+      authMethod: 'api-key',
+      planType: null,
+    })
+    expect(fixture.apiKeyProfiles).toEqual(['profile-test'])
+    expect(fixture.releases).toBe(1)
+    expect((await fixture.profileStore.getOrCreateDefault()).loginStatus).toBe('signed-in')
+    expect(JSON.stringify({
+      profiles: fixture.apiKeyProfiles,
+      snapshot: await fixture.service.snapshot(),
+    })).not.toContain('setup-secret')
+  })
+
+  test('preserves the prior profile state when API Key confirmation fails', async () => {
+    const fixture = createFixture({
+      installed: true,
+      apiKeyError: new Error('provider failed'),
+    })
+    const profile = await fixture.profileStore.getOrCreateDefault()
+    await fixture.profileStore.setLoginStatus(profile.id, 'signed-in')
+
+    await expect(fixture.service.loginWithApiKey('sk-failed-secret'))
+      .rejects.toThrow('provider failed')
+    expect(fixture.releases).toBe(1)
+    expect((await fixture.profileStore.getOrCreateDefault()).loginStatus).toBe('signed-in')
+  })
+
+  test('does not overlap API Key login with a pending ChatGPT OAuth flow', async () => {
+    const fixture = createFixture({ installed: true })
+    await fixture.service.startChatgptLogin()
+
+    await expect(fixture.service.loginWithApiKey('sk-overlap-secret'))
+      .rejects.toThrow('already pending')
+    expect(fixture.apiKeyProfiles).toEqual([])
+    await fixture.service.cancelLogin('login-1')
+  })
+
   test('dispose cancels pending login and makes later operations fail closed', async () => {
     const fixture = createFixture({ installed: true })
     await fixture.service.startChatgptLogin()
@@ -92,7 +132,11 @@ describe('CodexRuntimeSetupService', () => {
   })
 })
 
-function createFixture(options: { installed?: boolean; waitError?: Error } = {}) {
+function createFixture(options: {
+  installed?: boolean
+  waitError?: Error
+  apiKeyError?: Error
+} = {}) {
   root = mkdtempSync(path.join(tmpdir(), 'proma-codex-setup-service-'))
   const runtimeRoot = path.join(root, 'runtime')
   if (options.installed) writeInstalledState(runtimeRoot)
@@ -103,6 +147,7 @@ function createFixture(options: { installed?: boolean; waitError?: Error } = {})
   })
   let releases = 0
   const cancelCalls: string[] = []
+  const apiKeyProfiles: string[] = []
   let resolveCompletion: ((value: CodexLoginCompletion) => void) | undefined
   const completion = new Promise<CodexLoginCompletion>((resolve) => {
     resolveCompletion = resolve
@@ -124,7 +169,7 @@ function createFixture(options: { installed?: boolean; waitError?: Error } = {})
     runtimeRoot,
     profileStore,
     supervisor: { getProfileLease: async () => lease },
-    createAuthCoordinator: () => ({
+    createAuthCoordinator: (_lease, profileId) => ({
       startChatgptLogin: async () => ({
         loginId: 'login-1',
         authUrl: 'https://auth.openai.com/oauth/authorize',
@@ -132,6 +177,12 @@ function createFixture(options: { installed?: boolean; waitError?: Error } = {})
       waitForLogin: async () => {
         if (options.waitError) throw options.waitError
         return completion
+      },
+      loginWithApiKey: async (requestedProfileId) => {
+        apiKeyProfiles.push(requestedProfileId)
+        expect(requestedProfileId).toBe(profileId)
+        if (options.apiKeyError) throw options.apiKeyError
+        return { status: 'signed-in', authMethod: 'api-key', planType: null }
       },
       cancelLogin: async (loginId) => {
         cancelCalls.push(loginId)
@@ -148,6 +199,7 @@ function createFixture(options: { installed?: boolean; waitError?: Error } = {})
     profileStore,
     profileId: 'profile-test',
     cancelCalls,
+    apiKeyProfiles,
     complete(value: CodexLoginCompletion) { resolveCompletion?.(value) },
     get releases() { return releases },
   }
