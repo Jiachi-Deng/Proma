@@ -23,6 +23,13 @@ export {
   DEFAULT_CODEX_RUNTIME_RELEASE_CATALOG_POLICY,
   refreshCodexRuntimeReleaseCatalog,
 } from './release-catalog'
+export { CodexRuntimeDistributionManager } from './distribution-manager'
+export type {
+  CodexRuntimeDistributionInstallResult,
+  CodexRuntimeDistributionManagerOptions,
+  CodexRuntimeDistributionStatus,
+  CodexRuntimeInstallRequest,
+} from './distribution-manager'
 export {
   CODEX_RUNTIME_RELEASE_KEY_ID,
   CODEX_RUNTIME_RELEASE_KEY_IDS,
