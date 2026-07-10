@@ -38,6 +38,9 @@ import type {
   SDKMessage,
   CodexRuntimeLoginCompletion,
   CodexRuntimeLoginStartResult,
+  CodexRuntimeMcpOAuthCompletion,
+  CodexRuntimeMcpOAuthStartResult,
+  CodexRuntimeMcpServerStatus,
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
@@ -106,6 +109,21 @@ const codexRuntimeHost = runtimeFeaturePolicy.codexRuntime
     })
   : null
 let codexRuntimeInstallAbortController: AbortController | undefined
+interface CodexRuntimeMcpFlowOwner {
+  readonly sessionId: string
+  readonly profileId: string
+  readonly providerSessionId: string
+  readonly serverName: string
+}
+const codexRuntimeMcpFlows = new Map<string, CodexRuntimeMcpFlowOwner>()
+
+function cancelAllCodexRuntimeMcpFlows(): void {
+  for (const owner of codexRuntimeMcpFlows.values()) {
+    codexRuntimeHost?.mcp.cancelOAuth(owner.profileId, owner.serverName)
+  }
+  codexRuntimeMcpFlows.clear()
+}
+
 const runtimeRouter = new RuntimeRouter({
   controllers: [
     claudeRuntimeController,
@@ -373,6 +391,7 @@ export function cancelCodexRuntimeInstall(): void {
 
 export async function startCodexChatgptLogin(): Promise<CodexRuntimeLoginStartResult> {
   const host = requireCodexRuntimeHost()
+  cancelAllCodexRuntimeMcpFlows()
   const started = await host.setup.startChatgptLogin()
   try {
     await shell.openExternal(started.authUrl)
@@ -398,6 +417,7 @@ export async function loginCodexWithApiKey(
   apiKey: string,
 ): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
+  cancelAllCodexRuntimeMcpFlows()
   await host.setup.loginWithApiKey(apiKey)
   return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
 }
@@ -410,8 +430,129 @@ export async function refreshCodexAccount(): Promise<CodexRuntimeSetupSnapshot> 
 
 export async function logoutCodexAccount(): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
+  cancelAllCodexRuntimeMcpFlows()
   await host.setup.logout()
   return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
+}
+
+function resolveCodexRuntimeMcpContext(sessionId: string): {
+  readonly profileId: string
+  readonly providerSessionId: string
+} {
+  const host = requireCodexRuntimeHost()
+  const binding = resolveCodexRuntimeBinding(sessionId)
+  if (binding.capabilitySetVersion !== CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
+    || !host.controller.capabilities(binding).mcp) {
+    throw new Error(`Agent 会话未绑定支持 MCP 的 Codex Runtime: ${sessionId}`)
+  }
+  if (!binding.providerSessionId) {
+    throw new Error(`Codex MCP 需要已创建的 provider session: ${sessionId}`)
+  }
+  return {
+    profileId: binding.profileId,
+    providerSessionId: binding.providerSessionId,
+  }
+}
+
+function codexRuntimeMcpFlowKey(profileId: string, serverName: string): string {
+  return JSON.stringify([profileId, serverName])
+}
+
+function requireCodexRuntimeMcpFlowOwner(
+  sessionId: string,
+  serverName: string,
+): CodexRuntimeMcpFlowOwner {
+  const context = resolveCodexRuntimeMcpContext(sessionId)
+  const owner = codexRuntimeMcpFlows.get(
+    codexRuntimeMcpFlowKey(context.profileId, serverName),
+  )
+  if (!owner
+    || owner.sessionId !== sessionId
+    || owner.profileId !== context.profileId
+    || owner.providerSessionId !== context.providerSessionId
+    || owner.serverName !== serverName) {
+    throw new Error('Codex MCP OAuth flow 不属于当前会话')
+  }
+  return owner
+}
+
+/** 查询绑定 Codex v2 会话的 renderer-safe MCP 状态。 */
+export async function getCodexRuntimeMcpStatus(
+  sessionId: string,
+): Promise<readonly CodexRuntimeMcpServerStatus[]> {
+  const host = requireCodexRuntimeHost()
+  const context = resolveCodexRuntimeMcpContext(sessionId)
+  const statuses = await host.mcp.listStatus(
+    context.profileId,
+    context.providerSessionId,
+  )
+  return Object.freeze(statuses.map(status => Object.freeze({
+    name: status.name,
+    connected: status.connected,
+    authStatus: status.authStatus,
+    toolNames: Object.freeze([...status.toolNames]),
+  })))
+}
+
+/** OAuth URL 仅在可信主进程打开，不返回 renderer。 */
+export async function startCodexRuntimeMcpOAuth(
+  sessionId: string,
+  serverName: string,
+): Promise<CodexRuntimeMcpOAuthStartResult> {
+  const host = requireCodexRuntimeHost()
+  const context = resolveCodexRuntimeMcpContext(sessionId)
+  const flowKey = codexRuntimeMcpFlowKey(context.profileId, serverName)
+  if (codexRuntimeMcpFlows.has(flowKey)) {
+    throw new Error('Codex MCP OAuth flow 已在进行中')
+  }
+  const started = await host.mcp.startOAuth(
+    context.profileId,
+    context.providerSessionId,
+    serverName,
+  )
+  const owner: CodexRuntimeMcpFlowOwner = {
+    sessionId,
+    profileId: context.profileId,
+    providerSessionId: context.providerSessionId,
+    serverName,
+  }
+  codexRuntimeMcpFlows.set(flowKey, owner)
+  try {
+    await shell.openExternal(started.authorizationUrl)
+  } catch (error) {
+    codexRuntimeMcpFlows.delete(flowKey)
+    host.mcp.cancelOAuth(context.profileId, serverName)
+    throw error
+  }
+  return { sessionId, serverName }
+}
+
+export async function waitForCodexRuntimeMcpOAuth(
+  sessionId: string,
+  serverName: string,
+): Promise<CodexRuntimeMcpOAuthCompletion> {
+  const host = requireCodexRuntimeHost()
+  const owner = requireCodexRuntimeMcpFlowOwner(sessionId, serverName)
+  const flowKey = codexRuntimeMcpFlowKey(owner.profileId, owner.serverName)
+  try {
+    const status = await host.mcp.waitForOAuth(owner.profileId, owner.serverName)
+    return { serverName: owner.serverName, status }
+  } finally {
+    if (codexRuntimeMcpFlows.get(flowKey) === owner) {
+      codexRuntimeMcpFlows.delete(flowKey)
+    }
+  }
+}
+
+export function cancelCodexRuntimeMcpOAuth(
+  sessionId: string,
+  serverName: string,
+): void {
+  const host = requireCodexRuntimeHost()
+  const owner = requireCodexRuntimeMcpFlowOwner(sessionId, serverName)
+  const flowKey = codexRuntimeMcpFlowKey(owner.profileId, owner.serverName)
+  codexRuntimeMcpFlows.delete(flowKey)
+  host.mcp.cancelOAuth(owner.profileId, owner.serverName)
 }
 
 /** 内部 dogfood 入口；公开 UI 不得按模型名称隐式调用。 */
@@ -817,6 +958,7 @@ export function stopAllAgents(): void {
     return
   }
   cancelCodexRuntimeInstall()
+  cancelAllCodexRuntimeMcpFlows()
   // Claude 的退出清理必须同步启动；Codex setup 则先取消 OAuth，再关闭 app-server。
   void claudeRuntimeController.dispose().catch((error) => {
     console.error('[Agent 服务] Claude Runtime dispose 失败', error)

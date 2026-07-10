@@ -212,6 +212,50 @@ describe('Agent service runtime boundary', () => {
       binding.indexOf('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION'),
     )
   })
+
+  test('keeps MCP OAuth profile-bound in main and never returns the authorization URL', () => {
+    const context = functionBody('resolveCodexRuntimeMcpContext')
+    expect(context).toContain('resolveCodexRuntimeBinding(sessionId)')
+    expect(context).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
+    expect(context).toContain('host.controller.capabilities(binding).mcp')
+    expect(context).toContain('binding.providerSessionId')
+
+    const status = functionBody('getCodexRuntimeMcpStatus')
+    expect(status).toContain('resolveCodexRuntimeMcpContext(sessionId)')
+    expect(status).toContain('host.mcp.listStatus')
+    expect(status).toContain('toolNames: Object.freeze([...status.toolNames])')
+    expect(status).toContain('return Object.freeze(statuses.map')
+
+    const start = functionBody('startCodexRuntimeMcpOAuth')
+    expect(start).toContain('host.mcp.startOAuth')
+    expect(start).toContain('await shell.openExternal(started.authorizationUrl)')
+    expect(start).toContain('host.mcp.cancelOAuth(context.profileId, serverName)')
+    expect(start).toContain('return { sessionId, serverName }')
+    expect(start).not.toMatch(/return\s+\{[^}]*authorizationUrl/)
+
+    const owner = functionBody('requireCodexRuntimeMcpFlowOwner')
+    for (const field of ['sessionId', 'profileId', 'providerSessionId', 'serverName']) {
+      expect(owner).toContain(`owner.${field}`)
+    }
+    expect(functionBody('waitForCodexRuntimeMcpOAuth')).toContain(
+      'codexRuntimeMcpFlows.delete(flowKey)',
+    )
+    expect(functionBody('cancelCodexRuntimeMcpOAuth')).toContain(
+      'requireCodexRuntimeMcpFlowOwner(sessionId, serverName)',
+    )
+    expect(functionBody('startCodexChatgptLogin')).toContain(
+      'cancelAllCodexRuntimeMcpFlows()',
+    )
+    expect(functionBody('loginCodexWithApiKey')).toContain(
+      'cancelAllCodexRuntimeMcpFlows()',
+    )
+    expect(functionBody('logoutCodexAccount')).toContain(
+      'cancelAllCodexRuntimeMcpFlows()',
+    )
+    expect(functionBody('stopAllAgents')).toContain(
+      'cancelAllCodexRuntimeMcpFlows()',
+    )
+  })
 })
 
 function namedFunction(name: string): ts.FunctionDeclaration {
