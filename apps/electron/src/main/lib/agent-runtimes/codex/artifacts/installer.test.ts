@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -19,11 +19,38 @@ import type { RuntimeArtifactCatalogEntry } from './catalog'
 import { CodexRuntimeArtifactError } from './errors'
 import {
   hasCodexRuntimeRollback,
-  installCodexRuntimeArtifact,
+  installCodexRuntimeArtifact as installCodexRuntimeArtifactWithTrust,
   readCodexRuntimeInstallState,
   resolveCodexRuntimeVersionPath,
   rollbackCodexRuntimeArtifact,
+  type InstallCodexRuntimeArtifactOptions,
+  type InstallCodexRuntimeArtifactResult,
 } from './installer'
+import {
+  CODEX_RUNTIME_SIGNATURE_SCHEMA_VERSION,
+  createCodexRuntimeSignatureMessage,
+  type CodexRuntimeTrustedPublicKeys,
+} from './signature'
+
+const TEST_SIGNATURE_KEY_ID = 'codex-release:test'
+const TEST_SIGNATURE_KEY_PAIR = generateKeyPairSync('ed25519')
+const TEST_TRUSTED_PUBLIC_KEYS: CodexRuntimeTrustedPublicKeys = new Map([
+  [TEST_SIGNATURE_KEY_ID, TEST_SIGNATURE_KEY_PAIR.publicKey],
+])
+
+type FixtureInstallOptions = Omit<InstallCodexRuntimeArtifactOptions, 'trustedPublicKeys'> & {
+  trustedPublicKeys?: CodexRuntimeTrustedPublicKeys
+}
+
+function installCodexRuntimeArtifact(
+  options: FixtureInstallOptions,
+): Promise<InstallCodexRuntimeArtifactResult> {
+  const { trustedPublicKeys = TEST_TRUSTED_PUBLIC_KEYS, ...installOptions } = options
+  return installCodexRuntimeArtifactWithTrust({
+    ...installOptions,
+    trustedPublicKeys,
+  })
+}
 
 describe('Codex managed runtime installer', () => {
   test('Given a local runtime pack When installed Then validates and activates the managed layout', async () => {
@@ -150,6 +177,136 @@ describe('Codex managed runtime installer', () => {
       expect(readCodexRuntimeInstallState(runtimeRoot).active).toBeNull()
       expect(existsSync(resolveCodexRuntimeVersionPath(runtimeRoot))).toBe(false)
       expect(listStagingEntries(runtimeRoot)).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given archive bytes change after signing When installed Then rejects before extraction', async () => {
+    const root = makeTempRoot()
+    try {
+      const archivePath = createRuntimeArchive(root, 'signature-tamper')
+      const artifact = createArtifact(archivePath)
+      const tamperedArchive = Buffer.concat([
+        readFileSync(archivePath),
+        Buffer.from('tampered-after-signing', 'utf-8'),
+      ])
+      writeFileSync(archivePath, tamperedArchive)
+      artifact.sha256 = sha256(tamperedArchive)
+      artifact.sizeBytes = tamperedArchive.byteLength
+      const runtimeRoot = path.join(root, 'managed-codex')
+      const stages: string[] = []
+
+      const error = await captureInstallError(installCodexRuntimeArtifact({
+        artifact,
+        rootDir: runtimeRoot,
+        onProgress: (progress) => stages.push(progress.stage),
+      }))
+
+      expect(error.code).toBe('PACKAGE_INVALID')
+      expect(stages).not.toContain('extracting')
+      expect(readCodexRuntimeInstallState(runtimeRoot).active).toBeNull()
+      expect(existsSync(resolveCodexRuntimeVersionPath(runtimeRoot))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given an unknown signature keyId When installed Then rejects before extraction', async () => {
+    const root = makeTempRoot()
+    try {
+      const archivePath = createRuntimeArchive(root, 'unknown-signature-key')
+      const artifact = createArtifact(archivePath, {
+        detachedSignature: {
+          algorithm: 'ed25519',
+          keyId: 'codex-release:unknown',
+          url: pathToFileURL(`${archivePath}.sig`).toString(),
+        },
+      })
+      const stages: string[] = []
+
+      const error = await captureInstallError(installCodexRuntimeArtifact({
+        artifact,
+        rootDir: path.join(root, 'managed-codex'),
+        onProgress: (progress) => stages.push(progress.stage),
+      }))
+
+      expect(error.code).toBe('PACKAGE_INVALID')
+      expect(error.message).toContain('No trusted Codex runtime public key')
+      expect(stages).not.toContain('extracting')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given a malformed trusted public key When installed Then rejects before extraction', async () => {
+    const root = makeTempRoot()
+    try {
+      const archivePath = createRuntimeArchive(root, 'malformed-public-key')
+      const stages: string[] = []
+
+      const error = await captureInstallError(installCodexRuntimeArtifact({
+        artifact: createArtifact(archivePath),
+        rootDir: path.join(root, 'managed-codex'),
+        trustedPublicKeys: { [TEST_SIGNATURE_KEY_ID]: 'not-a-public-key' },
+        onProgress: (progress) => stages.push(progress.stage),
+      }))
+
+      expect(error.code).toBe('PACKAGE_INVALID')
+      expect(error.message).toContain('public key is malformed')
+      expect(stages).not.toContain('extracting')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given a malformed signature envelope When installed Then rejects before extraction', async () => {
+    const root = makeTempRoot()
+    try {
+      const archivePath = createRuntimeArchive(root, 'malformed-signature')
+      const artifact = createArtifact(archivePath)
+      writeFileSync(`${archivePath}.sig`, `${JSON.stringify({
+        schemaVersion: CODEX_RUNTIME_SIGNATURE_SCHEMA_VERSION,
+        algorithm: 'ed25519',
+        keyId: TEST_SIGNATURE_KEY_ID,
+        signature: 'not-base64',
+      })}\n`)
+      const stages: string[] = []
+
+      const error = await captureInstallError(installCodexRuntimeArtifact({
+        artifact,
+        rootDir: path.join(root, 'managed-codex'),
+        onProgress: (progress) => stages.push(progress.stage),
+      }))
+
+      expect(error.code).toBe('PACKAGE_INVALID')
+      expect(stages).not.toContain('extracting')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given the detached signature download fails When installed Then rejects before extraction', async () => {
+    const root = makeTempRoot()
+    try {
+      const archivePath = createRuntimeArchive(root, 'missing-signature')
+      const artifact = createArtifact(archivePath, {
+        detachedSignature: {
+          algorithm: 'ed25519',
+          keyId: TEST_SIGNATURE_KEY_ID,
+          url: pathToFileURL(path.join(root, 'missing.sig')).toString(),
+        },
+      })
+      const stages: string[] = []
+
+      const error = await captureInstallError(installCodexRuntimeArtifact({
+        artifact,
+        rootDir: path.join(root, 'managed-codex'),
+        onProgress: (progress) => stages.push(progress.stage),
+      }))
+
+      expect(error.code).toBe('DOWNLOAD_FAILED')
+      expect(stages).not.toContain('extracting')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -434,7 +591,7 @@ function createArtifact(
   overrides: Partial<RuntimeArtifactCatalogEntry> = {},
 ): RuntimeArtifactCatalogEntry {
   const archive = readFileSync(archivePath)
-  return {
+  const artifact: RuntimeArtifactCatalogEntry = {
     runtimeId: 'codex',
     runtimeVersion: '0.139.0',
     protocolVersion: '0.139.0-stable',
@@ -447,7 +604,7 @@ function createArtifact(
     entrypoint: 'bin/codex',
     detachedSignature: {
       algorithm: 'ed25519',
-      keyId: 'codex-release:test',
+      keyId: TEST_SIGNATURE_KEY_ID,
       url: pathToFileURL(`${archivePath}.sig`).toString(),
     },
     provenance: {
@@ -461,6 +618,22 @@ function createArtifact(
     },
     ...overrides,
   }
+  writeSignatureFixture(`${archivePath}.sig`, artifact, TEST_SIGNATURE_KEY_PAIR.privateKey)
+  return artifact
+}
+
+function writeSignatureFixture(
+  signaturePath: string,
+  artifact: RuntimeArtifactCatalogEntry,
+  privateKey: KeyObject,
+): void {
+  const signature = sign(null, createCodexRuntimeSignatureMessage(artifact), privateKey)
+  writeFileSync(signaturePath, `${JSON.stringify({
+    schemaVersion: CODEX_RUNTIME_SIGNATURE_SCHEMA_VERSION,
+    algorithm: artifact.detachedSignature.algorithm,
+    keyId: artifact.detachedSignature.keyId,
+    signature: signature.toString('base64'),
+  }, null, 2)}\n`)
 }
 
 async function createTraversalArchive(root: string): Promise<string> {

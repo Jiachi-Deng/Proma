@@ -41,3 +41,19 @@ export type {
   RollbackCodexRuntimeArtifactOptions,
   RollbackCodexRuntimeArtifactResult,
 } from './installer'
+export {
+  CODEX_RUNTIME_SIGNATURE_MESSAGE_SCHEMA_VERSION,
+  CODEX_RUNTIME_SIGNATURE_SCHEMA_VERSION,
+  DEFAULT_CODEX_RUNTIME_SIGNATURE_DOWNLOAD_LIMITS,
+  MAX_CODEX_RUNTIME_SIGNATURE_BYTES,
+  createCodexRuntimeSignatureMessage,
+  verifyCodexRuntimeSignature,
+} from './signature'
+export type {
+  CodexRuntimeEd25519PublicKey,
+  CodexRuntimeSignatureDownloadLimits,
+  CodexRuntimeSignatureEnvelope,
+  CodexRuntimeTrustedPublicKeys,
+  VerifiedCodexRuntimeSignature,
+  VerifyCodexRuntimeSignatureOptions,
+} from './signature'

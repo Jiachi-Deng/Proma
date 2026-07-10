@@ -23,6 +23,11 @@ import {
   type RuntimePackValidationLimits,
   type ValidatedCodexRuntimePack,
 } from './runtime-pack'
+import {
+  verifyCodexRuntimeSignature,
+  type CodexRuntimeSignatureDownloadLimits,
+  type CodexRuntimeTrustedPublicKeys,
+} from './signature'
 
 export const CODEX_RUNTIME_INSTALL_STATE_SCHEMA_VERSION = 'codex-runtime-install-state-v1' as const
 
@@ -80,10 +85,12 @@ export interface CodexRuntimeInstallState {
 
 export interface InstallCodexRuntimeArtifactOptions {
   artifact: RuntimeArtifactCatalogEntry
+  trustedPublicKeys: CodexRuntimeTrustedPublicKeys
   rootDir?: string
   signal?: AbortSignal
   onProgress?: (progress: CodexRuntimeInstallProgress) => void
   downloadLimits?: Partial<RuntimeArtifactDownloadLimits>
+  signatureDownloadLimits?: Partial<CodexRuntimeSignatureDownloadLimits>
   validationLimits?: Partial<RuntimePackValidationLimits>
 }
 
@@ -146,6 +153,13 @@ export async function installCodexRuntimeArtifact(
           attempts: progress.attempts,
         }),
         onVerifying: () => emitProgress(options.onProgress, { stage: 'verifying' }),
+      })
+
+      await verifyCodexRuntimeSignature({
+        artifact,
+        trustedPublicKeys: options.trustedPublicKeys,
+        limits: options.signatureDownloadLimits,
+        signal: options.signal,
       })
 
       emitProgress(options.onProgress, { stage: 'extracting' })
