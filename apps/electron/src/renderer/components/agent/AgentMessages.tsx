@@ -38,7 +38,15 @@ import { buildLiveGroupSet } from './live-group-set'
 import { ContentBlock } from './ContentBlock'
 import { parseThinkTagsFromText } from './thinking-tag-parser'
 import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
-import type { AgentEventUsage, RetryAttempt, SDKMessage, SDKSystemMessage } from '@proma/shared'
+import { PresentationMessageHistory } from './PresentationMessageHistory'
+import { buildPresentationTextHistory } from './agent-presentation-history'
+import type {
+  AgentEventUsage,
+  AgentPresentationItem,
+  RetryAttempt,
+  SDKMessage,
+  SDKSystemMessage,
+} from '@proma/shared'
 import { getSDKCompactStatus } from '@proma/shared'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
 
@@ -104,6 +112,10 @@ interface AgentMessagesProps {
   messagesLoaded?: boolean
   /** Phase 4: 持久化的 SDKMessage（新格式） */
   persistedSDKMessages?: SDKMessage[]
+  /** Phase 5: 可重建的 Runtime-neutral 展示历史；null 表示不可用并回退 SDKMessage。 */
+  presentationItems?: AgentPresentationItem[] | null
+  /** Runtime 没有 provider model ID 时使用的可信展示标签。 */
+  runtimeModelLabel?: string | null
   streaming: boolean
   streamState?: AgentStreamState
   /** Phase 2: 实时 SDKMessage 列表（流式期间累积） */
@@ -403,7 +415,7 @@ function AgentRunningIndicator({ startedAt }: { startedAt?: number }): React.Rea
   )
 }
 
-export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persistedSDKMessages, streaming, streamState, liveMessages, sessionPath, attachedDirs, stoppedByUser, onRetry, onRetryInNewSession, onFork, onRewind, onCompact }: AgentMessagesProps): React.ReactElement {
+export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persistedSDKMessages, presentationItems, runtimeModelLabel, streaming, streamState, liveMessages, sessionPath, attachedDirs, stoppedByUser, onRetry, onRetryInNewSession, onFork, onRewind, onCompact }: AgentMessagesProps): React.ReactElement {
   const userProfile = useAtomValue(userProfileAtom)
   const setMinimapCache = useSetAtom(tabMinimapCacheAtom)
   const channels = useAtomValue(channelsAtom)
@@ -434,7 +446,11 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
       return
     }
 
-    if ((!persistedSDKMessages || persistedSDKMessages.length === 0) && !streaming) {
+    if (
+      (!persistedSDKMessages || persistedSDKMessages.length === 0)
+      && (!presentationItems || presentationItems.length === 0)
+      && !streaming
+    ) {
       setSkipFadeIn(true)
       setReady(true)
       return
@@ -444,7 +460,7 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
       if (!cancelled) setReady(true)
     })
     return () => { cancelled = true }
-  }, [streaming, liveMessages, persistedSDKMessages, messagesLoaded])
+  }, [streaming, liveMessages, persistedSDKMessages, presentationItems, messagesLoaded])
 
   // 从 streamState 属性中计算派生值
   const streamingContent = streamState?.content ?? ''
@@ -541,8 +557,6 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
       ...liveWithKeys,
     ]
   }, [persistedSDKMessages, liveMessages, streaming])
-  const hasContent = allSDKMessages.length > 0
-
   // 压缩流程进行中（含收尾窗口：compact_boundary 已到但 result 未到）
   // → 一律抑制 AgentRunningIndicator，避免压缩分隔符切换期间闪烁。
   // compactInFlight 从点击压缩 / SDK compacting 事件开始为 true，
@@ -556,6 +570,30 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
   const allGroups = React.useMemo(() => {
     return groupIntoTurns(allSDKMessages, sessionModelId)
   }, [allSDKMessages, sessionModelId])
+
+  // 首个 Presentation UI 切片只接管已完成的纯文本历史。任何实时消息、
+  // Claude 专属历史操作、复杂项目或失败恢复语义都会整段回退 SDKMessage，
+  // 从而避免重复渲染或能力缩水。
+  const presentationGroups = React.useMemo(() => {
+    if (
+      !presentationItems
+      || streaming
+      || (liveMessages?.length ?? 0) > 0
+      || onFork
+      || onRewind
+      || onCompact
+    ) return null
+
+    const groups = buildPresentationTextHistory(presentationItems)
+    if (groups?.some(group => group.type === 'assistant' && group.status?.state === 'failed')) {
+      return null
+    }
+    return groups
+  }, [presentationItems, streaming, liveMessages, onFork, onRewind, onCompact])
+  const usingPresentationHistory = presentationGroups !== null
+  const hasContent = usingPresentationHistory
+    ? presentationGroups.length > 0
+    : allSDKMessages.length > 0
 
   // 跨 turn 历史 TaskCreate id → subject 映射：顶层算一次，避免每个 AssistantTurnRenderer
   // 都对全量 allMessages 做 O(M) 扫描（流式期间 useMemo 因 allMessages 引用变化失效，
@@ -573,18 +611,28 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
     })
   }, [allGroups, liveMessages, streaming])
 
-  // 迷你地图数据 — 直接使用统一的 allGroups（无需去重）
+  // 迷你地图与当前实际 Renderer 使用同一组数据，防止 Presentation/SDK 双读时错位。
   const minimapItems: MinimapItem[] = React.useMemo(
-    () => allGroups.map((group) => ({
-      id: getGroupId(group),
-      role: group.type === 'user' ? 'user' as const
-        : group.type === 'system' ? 'status' as const
-        : 'assistant' as const,
-      preview: getGroupPreview(group),
-      avatar: group.type === 'user' ? userProfile.avatar : undefined,
-      model: group.type === 'assistant-turn' ? group.model : undefined,
-    })),
-    [allGroups, userProfile.avatar]
+    () => presentationGroups
+      ? presentationGroups.map(group => ({
+          id: group.id,
+          role: group.type,
+          preview: group.type === 'user'
+            ? group.text.slice(0, 100)
+            : (group.messages[0]?.text ?? group.reasoning[0]?.text ?? '').slice(0, 100),
+          avatar: group.type === 'user' ? userProfile.avatar : undefined,
+          model: group.type === 'assistant' ? (runtimeModelLabel ?? sessionModelId) : undefined,
+        }))
+      : allGroups.map((group) => ({
+          id: getGroupId(group),
+          role: group.type === 'user' ? 'user' as const
+            : group.type === 'system' ? 'status' as const
+            : 'assistant' as const,
+          preview: getGroupPreview(group),
+          avatar: group.type === 'user' ? userProfile.avatar : undefined,
+          model: group.type === 'assistant-turn' ? group.model : undefined,
+        })),
+    [allGroups, presentationGroups, runtimeModelLabel, sessionModelId, userProfile.avatar]
   )
 
   // 同步 minimap 缓存到 Tab 级别（供 Tab hover 预览使用）
@@ -600,6 +648,11 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
 
   // 所有用户消息的数据 — 供 StickyUserMessage 使用
   const allUserMessagesData = React.useMemo(() => {
+    if (presentationGroups) {
+      return presentationGroups
+        .filter(group => group.type === 'user')
+        .map(group => ({ id: group.id, text: group.text, attachments: [] }))
+    }
     return allGroups
       .filter((g): g is MessageGroup & { type: 'user' } => g.type === 'user')
       .map((g) => {
@@ -611,7 +664,7 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
           attachments: files.map((f) => ({ filename: f.filename, isImage: sdkIsImageFile(f.filename) })),
         }
       })
-  }, [allGroups])
+  }, [allGroups, presentationGroups])
 
   // 实时消息中是否已有可渲染的助手内容
   // 流式中：通过 liveGroupSet 精确判断（只有 streaming 时 liveGroupSet 才非空）
@@ -631,8 +684,15 @@ export function AgentMessages({ sessionId, sessionModelId, messagesLoaded, persi
             <EmptyState />
           ) : (
             <>
-              {/* 统一消息渲染（持久化 + 实时合并为一个列表，确保 system 消息位置正确） */}
-              {allGroups.map((group, idx) => {
+              {presentationGroups ? (
+                <PresentationMessageHistory
+                  groups={presentationGroups}
+                  sessionModelId={sessionModelId}
+                  runtimeModelLabel={runtimeModelLabel}
+                  basePath={sessionPath || undefined}
+                  basePaths={attachedDirs}
+                />
+              ) : allGroups.map((group, idx) => {
                 const isLive = liveGroupSet.has(group)
                 const isErrorGroup = group.type === 'assistant-turn'
                   && group.assistantMessages.some((m) => !!m.error)

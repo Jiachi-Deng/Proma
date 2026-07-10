@@ -1,0 +1,233 @@
+import * as React from 'react'
+import { useAtomValue } from 'jotai'
+import { Bot, Brain, ChevronRight } from 'lucide-react'
+import {
+  Message,
+  MessageActions,
+  MessageContent,
+  MessageHeader,
+  MessageResponse,
+  UserMessageContent,
+} from '@/components/ai-elements/message'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { Badge } from '@/components/ui/badge'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { UserAvatar } from '@/components/chat/UserAvatar'
+import { CopyButton } from '@/components/chat/CopyButton'
+import { formatMessageTime } from '@/components/chat/ChatMessageItem'
+import { channelsAtom, thinkingExpandedAtom } from '@/atoms/chat-atoms'
+import { userProfileAtom } from '@/atoms/user-profile'
+import { cn } from '@/lib/utils'
+import { getModelLogo, resolveModelDisplayName, resolveModelProvider } from '@/lib/model-logo'
+import type {
+  PresentationAssistantHistoryGroup,
+  PresentationHistoryGroup,
+} from './agent-presentation-history'
+
+interface PresentationMessageHistoryProps {
+  groups: readonly PresentationHistoryGroup[]
+  sessionModelId?: string
+  runtimeModelLabel?: string | null
+  basePath?: string
+  basePaths?: string[]
+}
+
+function AssistantLogo({ model }: { model?: string }): React.ReactElement {
+  const channels = useAtomValue(channelsAtom)
+  if (model) {
+    return (
+      <img
+        src={getModelLogo(model, resolveModelProvider(model, channels))}
+        alt={model}
+        className="size-[35px] rounded-[25%] object-cover"
+      />
+    )
+  }
+  return (
+    <div className="flex size-[35px] items-center justify-center rounded-[25%] bg-primary/10">
+      <Bot size={18} className="text-primary" />
+    </div>
+  )
+}
+
+function PresentationReasoningBlock({ text }: { text: string }): React.ReactElement {
+  const defaultOpen = useAtomValue(thinkingExpandedAtom)
+  const [open, setOpen] = React.useState(defaultOpen)
+
+  React.useEffect(() => setOpen(defaultOpen), [defaultOpen])
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full">
+      <CollapsibleTrigger className="flex max-w-full items-center gap-2 py-0.5 text-left text-[14px] text-muted-foreground transition-opacity hover:opacity-70">
+        <ChevronRight
+          className={cn(
+            'size-3 shrink-0 transition-transform duration-150',
+            open && 'rotate-90',
+          )}
+        />
+        <Brain className="size-3.5 shrink-0" />
+        <span>Thinking</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="ml-[5px] mt-1.5 border-l-2 border-dashed border-muted-foreground/20 pl-5 text-sm text-muted-foreground">
+          <MessageResponse>{text}</MessageResponse>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+function statusLabel(
+  status: PresentationAssistantHistoryGroup['status'],
+): string | null {
+  switch (status?.state) {
+    case 'failed':
+      return status.message || '运行失败'
+    case 'interrupted':
+    case 'stopped':
+      return '已被用户中断'
+    default:
+      return null
+  }
+}
+
+function AssistantHistoryGroup({
+  group,
+  sessionModelId,
+  runtimeModelLabel,
+  basePath,
+  basePaths,
+}: {
+  group: PresentationAssistantHistoryGroup
+  sessionModelId?: string
+  runtimeModelLabel?: string | null
+  basePath?: string
+  basePaths?: string[]
+}): React.ReactElement {
+  const channels = useAtomValue(channelsAtom)
+  const model = sessionModelId
+    ? resolveModelDisplayName(sessionModelId, channels)
+    : runtimeModelLabel || undefined
+  const text = group.messages.map(message => message.text).filter(Boolean).join('\n\n')
+  const reasoning = group.reasoning.map(item => item.text).filter(Boolean).join('\n\n')
+  const terminalLabel = statusLabel(group.status)
+  const totalTokens = group.usage?.total.totalTokens
+
+  return (
+    <Message from="assistant" data-presentation-group-id={group.id}>
+      <MessageHeader
+        model={model}
+        time={formatMessageTime(group.timestamp)}
+        logo={<AssistantLogo model={sessionModelId} />}
+      />
+      <MessageContent>
+        {reasoning && <PresentationReasoningBlock text={reasoning} />}
+        {group.messages.map(message => (
+          message.text
+            ? (
+                <MessageResponse key={message.id} basePath={basePath} basePaths={basePaths}>
+                  {message.text}
+                </MessageResponse>
+              )
+            : null
+        ))}
+        {group.status?.state === 'failed' && group.status.message && (
+          <p className="text-sm text-destructive">{group.status.message}</p>
+        )}
+      </MessageContent>
+      {(text || totalTokens !== undefined || terminalLabel) && (
+        <MessageActions className="min-h-[28px] justify-start pl-[46px] mt-0.5">
+          {totalTokens !== undefined && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="cursor-default text-[13px] tabular-nums text-muted-foreground/70">
+                  {totalTokens.toLocaleString()} tokens
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <p>
+                  输入 {group.usage?.total.inputTokens.toLocaleString() ?? 0}
+                  {' · '}输出 {group.usage?.total.outputTokens.toLocaleString() ?? 0}
+                  {group.usage?.total.reasoningTokens
+                    ? ` · 推理 ${group.usage.total.reasoningTokens.toLocaleString()}`
+                    : ''}
+                </p>
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {text && <CopyButton content={text} />}
+          {terminalLabel && (
+            <Badge
+              variant="outline"
+              className={cn(
+                'shrink-0 text-xs',
+                group.status?.state === 'failed'
+                  ? 'border-destructive/30 text-destructive'
+                  : 'border-muted-foreground/30 text-muted-foreground/70',
+              )}
+            >
+              {terminalLabel}
+            </Badge>
+          )}
+        </MessageActions>
+      )}
+    </Message>
+  )
+}
+
+export function PresentationMessageHistory({
+  groups,
+  sessionModelId,
+  runtimeModelLabel,
+  basePath,
+  basePaths,
+}: PresentationMessageHistoryProps): React.ReactElement {
+  const userProfile = useAtomValue(userProfileAtom)
+
+  return (
+    <>
+      {groups.map(group => {
+        if (group.type === 'assistant') {
+          return (
+            <AssistantHistoryGroup
+              key={group.id}
+              group={group}
+              sessionModelId={sessionModelId}
+              runtimeModelLabel={runtimeModelLabel}
+              basePath={basePath}
+              basePaths={basePaths}
+            />
+          )
+        }
+
+        return (
+          <Message key={group.id} from="user" data-presentation-group-id={group.id}>
+            <div className="mb-2.5 flex items-start gap-2.5">
+              <UserAvatar avatar={userProfile.avatar} size={35} />
+              <div className="flex h-[35px] flex-col justify-between">
+                <span className="text-sm font-semibold leading-none text-foreground/60">
+                  {userProfile.userName}
+                </span>
+                <span className="message-time text-[10px] leading-none text-foreground/[0.38]">
+                  {formatMessageTime(group.timestamp)}
+                </span>
+              </div>
+            </div>
+            <MessageContent>
+              {group.text && <UserMessageContent>{group.text}</UserMessageContent>}
+            </MessageContent>
+            {group.text && (
+              <MessageActions className="pl-[46px] mt-0.5">
+                <CopyButton content={group.text} />
+              </MessageActions>
+            )}
+          </Message>
+        )
+      })}
+    </>
+  )
+}

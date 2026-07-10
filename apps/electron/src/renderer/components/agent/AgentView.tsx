@@ -81,7 +81,9 @@ import {
   agentPromptSuggestionsAtom,
   agentMessageRefreshAtom,
   agentSDKMessagesCacheAtom,
+  agentPresentationItemsCacheAtom,
   setSessionMessagesCache,
+  setSessionPresentationItemsCache,
   agentDiffRefreshVersionAtom,
   agentSessionsAtom,
   agentAttachedDirectoriesMapAtom,
@@ -112,7 +114,7 @@ import { AgentSessionProvider } from '@/contexts/session-context'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { sendWithCmdEnterAtom } from '@/atoms/shortcut-atoms'
 import { useOpenPreview } from '@/components/diff/preview-opener'
-import type { AgentSendInput, AgentPendingFile, FileDialogLargeFile, ModelOption, SDKMessage, SDKUserMessage } from '@proma/shared'
+import type { AgentSendInput, AgentPendingFile, AgentPresentationItem, FileDialogLargeFile, ModelOption, SDKMessage, SDKUserMessage } from '@proma/shared'
 import { inferContextWindow, MAX_ATTACHMENT_SIZE } from '@proma/shared'
 import { fileToBase64, formatFileNames, getFileParentPath } from '@/lib/file-utils'
 import { buildQuotedSelectionBlock } from '@/lib/quoted-selection'
@@ -341,6 +343,9 @@ function DisplayOptionsPopover({
 
 export function AgentView({ sessionId }: { sessionId: string }): React.ReactElement {
   const [persistedSDKMessages, setPersistedSDKMessages] = React.useState<SDKMessage[]>([])
+  const [persistedPresentationItems, setPersistedPresentationItems] = React.useState<
+    AgentPresentationItem[] | null
+  >(null)
   const persistedSDKMessagesRef = React.useRef<SDKMessage[]>([])
   persistedSDKMessagesRef.current = persistedSDKMessages
   const setStreamingStates = useSetAtom(agentStreamingStatesAtom)
@@ -708,6 +713,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
 
   // 持久化消息缓存 setter — 仅写入，读取时用 store.get 同步取值避免订阅触发重渲染
   const setMessagesCache = useSetAtom(agentSDKMessagesCacheAtom)
+  const setPresentationCache = useSetAtom(agentPresentationItemsCacheAtom)
   const appendOptimisticPersistedMessage = React.useCallback((message: SDKMessage) => {
     // 切会话时优先命中内存缓存，因此乐观插入的用户消息也要同步写入缓存，
     // 否则“发送后立刻切走再切回”会短暂回退到旧消息数组。
@@ -715,7 +721,11 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
     persistedSDKMessagesRef.current = next
     setPersistedSDKMessages(next)
     setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, next))
-  }, [sessionId, setMessagesCache])
+    // Presentation sidecar 只代表上一次已完成快照。乐观插入后立即失效，
+    // 防止 streaming state 建立前的一帧回显旧历史。
+    setPersistedPresentationItems(null)
+    setPresentationCache((prev) => setSessionPresentationItemsCache(prev, sessionId, null))
+  }, [sessionId, setMessagesCache, setPresentationCache])
 
   const appendLiveUserMessage = React.useCallback((message: SDKMessage) => {
     store.set(liveMessagesMapAtom, (prev) => {
@@ -917,6 +927,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
       // 注意：refreshVersion bump（流结束/出错/rewind）不是会话切换，
       // 走 else 分支保留当前消息，并在下方 IPC 覆盖时获得最新数据。
       const cached = store.get(agentSDKMessagesCacheAtom).get(sessionId)
+      const presentationCache = store.get(agentPresentationItemsCacheAtom)
       if (cached) {
         setPersistedSDKMessages(cached)
         setMessagesLoaded(true)
@@ -924,18 +935,31 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         setPersistedSDKMessages([])
         setMessagesLoaded(false)
       }
+      setPersistedPresentationItems(
+        presentationCache.has(sessionId) ? (presentationCache.get(sessionId) ?? null) : null,
+      )
     }
     messagesRefreshingRef.current = true
     setMessagesRefreshing(true)
     let cancelled = false
-    window.electronAPI.getAgentSessionSDKMessages(sessionId)
-      .then((sdkMsgs) => {
+    Promise.all([
+      window.electronAPI.getAgentSessionSDKMessages(sessionId),
+      window.electronAPI.getAgentSessionPresentationItems(sessionId).catch((error) => {
+        console.warn('[Agent Presentation] 展示历史读取失败，继续使用 SDKMessage', error)
+        return null
+      }),
+    ])
+      .then(([sdkMsgs, presentationItems]) => {
         if (cancelled) return
         // 写入缓存（含 LRU 淘汰，防止会话数增长导致内存无限膨胀）
         setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, sdkMsgs))
+        setPresentationCache((prev) => (
+          setSessionPresentationItemsCache(prev, sessionId, presentationItems)
+        ))
         unstable_batchedUpdates(() => {
           persistedSDKMessagesRef.current = sdkMsgs
           setPersistedSDKMessages(sdkMsgs)
+          setPersistedPresentationItems(presentationItems)
           setMessagesLoaded(true)
           messagesRefreshingRef.current = false
           setMessagesRefreshing(false)
@@ -997,7 +1021,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
         setMessagesRefreshing(false)
       })
     return () => { cancelled = true }
-  }, [sessionId, refreshVersion, setStreamingStates, setLiveMessagesMap, setMessagesCache, store])
+  }, [sessionId, refreshVersion, setStreamingStates, setLiveMessagesMap, setMessagesCache, setPresentationCache, store])
 
   // 从会话元数据初始化附加目录（仅冷启动水合，后续由 handleAttachFolder/handleDetachDirectory 实时写入）
   React.useEffect(() => {
@@ -2559,6 +2583,8 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
           sessionModelId={agentModelId || undefined}
           messagesLoaded={messagesLoaded}
           persistedSDKMessages={persistedSDKMessages}
+          presentationItems={persistedPresentationItems}
+          runtimeModelLabel={runtimeUiPolicy.runtimeModelLabel}
           streaming={streaming}
           streamState={streamState}
           liveMessages={liveMessages}

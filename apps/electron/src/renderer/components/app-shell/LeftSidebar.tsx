@@ -36,6 +36,7 @@ import {
 import {
   agentSessionsAtom,
   agentSDKMessagesCacheAtom,
+  agentPresentationItemsCacheAtom,
   currentAgentSessionIdAtom,
   agentSessionIndicatorMapAtom,
   unviewedCompletedSessionIdsAtom,
@@ -698,6 +699,7 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
   const draftSessionIds = useAtomValue(draftSessionIdsAtom)
   const setDraftSessionIds = useSetAtom(draftSessionIdsAtom)
   const setAgentMessagesCache = useSetAtom(agentSDKMessagesCacheAtom)
+  const setAgentPresentationCache = useSetAtom(agentPresentationItemsCacheAtom)
 
   /** 待删除对话 ID，非空时显示确认弹窗 */
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
@@ -1217,6 +1219,12 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
               next.delete(childId)
               return next
             })
+            setAgentPresentationCache((prev) => {
+              if (!prev.has(childId)) return prev
+              const next = new Map(prev)
+              next.delete(childId)
+              return next
+            })
           }
         }
         await window.electronAPI.deleteAgentSession(pendingDeleteId)
@@ -1230,6 +1238,12 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
       } finally {
         // 清理该会话的消息缓存，避免已删除会话的消息数组滞留内存
         setAgentMessagesCache((prev) => {
+          if (!prev.has(pendingDeleteId)) return prev
+          const next = new Map(prev)
+          next.delete(pendingDeleteId)
+          return next
+        })
+        setAgentPresentationCache((prev) => {
           if (!prev.has(pendingDeleteId)) return prev
           const next = new Map(prev)
           next.delete(pendingDeleteId)
@@ -1394,6 +1408,14 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
         }
         return changed ? next : prev
       })
+      setAgentPresentationCache((prev) => {
+        let changed = false
+        const next = new Map(prev)
+        for (const sessionId of deletedSessionIds) {
+          if (next.delete(sessionId)) changed = true
+        }
+        return changed ? next : prev
+      })
       setAutomations((prev) => prev.filter((automation) => automation.workspaceId !== workspaceId))
 
       const currentTabs = store.get(tabsAtom)
@@ -1461,6 +1483,7 @@ export function LeftSidebar({ width, noTransition }: LeftSidebarProps): React.Re
     cleanupMapAtoms,
     setDraftSessionIds,
     setAgentMessagesCache,
+    setAgentPresentationCache,
     setAutomations,
     store,
     setTabs,
