@@ -12,8 +12,12 @@ const KNOWN_MAPPINGS = [
   ['item/started', 'item.started'],
   ['item/completed', 'item.completed'],
   ['item/agentMessage/delta', 'message.delta'],
+  ['item/commandExecution/outputDelta', 'command.output.delta'],
+  ['item/fileChange/patchUpdated', 'file_change.patch.updated'],
+  ['item/mcpToolCall/progress', 'tool.progress'],
   ['item/reasoning/summaryTextDelta', 'reasoning.summary.delta'],
   ['item/reasoning/textDelta', 'reasoning.delta'],
+  ['turn/diff/updated', 'turn.diff.updated'],
   ['thread/tokenUsage/updated', 'usage.updated'],
   ['error', 'provider.error'],
 ] as const
@@ -34,6 +38,67 @@ describe('translateCodexNotification', () => {
         itemId: 'item-1',
         payload: { method, params },
       })
+    }
+  })
+
+  test('associates Phase 4A display events with their protocol IDs and original payloads', () => {
+    const cases = [
+      {
+        method: 'item/commandExecution/outputDelta',
+        type: 'command.output.delta',
+        itemId: 'command-1',
+        params: {
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId: 'command-1',
+          delta: 'build output',
+        },
+      },
+      {
+        method: 'item/fileChange/patchUpdated',
+        type: 'file_change.patch.updated',
+        itemId: 'file-change-1',
+        params: {
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId: 'file-change-1',
+          changes: [{ path: 'src/main.ts', kind: 'update' }],
+        },
+      },
+      {
+        method: 'item/mcpToolCall/progress',
+        type: 'tool.progress',
+        itemId: 'tool-1',
+        params: {
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId: 'tool-1',
+          message: 'Reading resource',
+        },
+      },
+      {
+        method: 'turn/diff/updated',
+        type: 'turn.diff.updated',
+        itemId: undefined,
+        params: {
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          diff: 'diff --git a/src/main.ts b/src/main.ts',
+        },
+      },
+    ] as const
+
+    for (const { method, type, itemId, params } of cases) {
+      const translated = translateCodexNotification({ method, params })
+
+      expect(translated).toEqual({
+        type,
+        providerSessionId: 'thread-1',
+        turnId: 'turn-1',
+        ...(itemId === undefined ? {} : { itemId }),
+        payload: { method, params },
+      })
+      expect(translated.payload.params).toBe(params)
     }
   })
 
@@ -61,6 +126,65 @@ describe('translateCodexNotification', () => {
     })
     expect(JSON.stringify(translated)).not.toContain('top-level-secret')
     expect(JSON.stringify(translated)).not.toContain('shouldNotSurvive')
+  })
+
+  test('keeps deprecated and raw response notifications provider-owned', () => {
+    const cases = [
+      {
+        method: 'item/fileChange/outputDelta',
+        params: {
+          threadId: 'thread-deprecated',
+          turnId: 'turn-deprecated',
+          itemId: 'item-deprecated',
+          delta: 'legacy output',
+        },
+        expectedIds: {
+          providerSessionId: 'thread-deprecated',
+          turnId: 'turn-deprecated',
+          itemId: 'item-deprecated',
+        },
+      },
+      {
+        method: 'rawResponseItem/completed',
+        params: {
+          threadId: 'thread-raw',
+          turnId: 'turn-raw',
+          item: { id: 'item-raw', type: 'message' },
+        },
+        expectedIds: {
+          providerSessionId: 'thread-raw',
+          turnId: 'turn-raw',
+          itemId: 'item-raw',
+        },
+      },
+    ] as const
+
+    for (const { method, params, expectedIds } of cases) {
+      expect(translateCodexNotification({ method, params })).toEqual({
+        type: 'provider.unknown',
+        ...expectedIds,
+        payload: { method, params },
+      })
+    }
+  })
+
+  test('falls back to provider.unknown without throwing for malformed unknown params', () => {
+    const malformedParams: unknown[] = [
+      undefined,
+      null,
+      42,
+      ['not', 'an', 'object'],
+      { threadId: false, turnId: {}, itemId: '   ' },
+    ]
+
+    for (const params of malformedParams) {
+      const notification = { method: 'future/malformed', params }
+      expect(() => translateCodexNotification(notification)).not.toThrow()
+      expect(translateCodexNotification(notification)).toEqual({
+        type: 'provider.unknown',
+        payload: { method: 'future/malformed', params },
+      })
+    }
   })
 
   test('extracts direct and nested IDs with protocol-shape precedence', () => {

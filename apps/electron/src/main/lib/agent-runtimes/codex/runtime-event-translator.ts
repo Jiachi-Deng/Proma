@@ -18,8 +18,12 @@ const EVENT_TYPE_BY_METHOD: Readonly<Record<string, string>> = {
   'item/started': 'item.started',
   'item/completed': 'item.completed',
   'item/agentMessage/delta': 'message.delta',
+  'item/commandExecution/outputDelta': 'command.output.delta',
+  'item/fileChange/patchUpdated': 'file_change.patch.updated',
+  'item/mcpToolCall/progress': 'tool.progress',
   'item/reasoning/summaryTextDelta': 'reasoning.summary.delta',
   'item/reasoning/textDelta': 'reasoning.delta',
+  'turn/diff/updated': 'turn.diff.updated',
   'thread/tokenUsage/updated': 'usage.updated',
   error: 'provider.error',
 }
