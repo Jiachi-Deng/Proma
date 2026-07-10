@@ -93,7 +93,7 @@ describe('Agent runtime shared contract', () => {
           schemaVersion: 1,
           eventId: 'event-1',
           runId: 'run-1',
-          sequence: 0,
+          sequence: 1,
           runtime: this.kind,
           sessionId: input.sessionId,
           turnId: 'turn-1',

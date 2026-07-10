@@ -153,7 +153,7 @@ export class DeterministicFakeRuntimeController implements AgentRuntimeControlle
       turnId: `turn-${ordinal}`,
       binding: this.bindingFor(input.sessionId),
       eventSink,
-      sequence: 0,
+      sequence: 1,
       outcomeGate: createDeferred<FakeRunOutcome>(),
       startedGate: createDeferred<void>(),
       finishedGate: createDeferred<void>(),

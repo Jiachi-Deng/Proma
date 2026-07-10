@@ -26,7 +26,7 @@ export interface AgentRuntimeEvent<TPayload = unknown> {
   schemaVersion: 1
   eventId: string
   runId: string
-  /** 同一 run 内单调递增的事件序号。 */
+  /** 同一 run 内从 1 开始、严格连续递增的事件序号。 */
   sequence: number
   runtime: AgentRuntimeKind
   /** Proma 会话 ID。 */

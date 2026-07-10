@@ -118,7 +118,7 @@ export class ClaudeRuntimeController implements AgentRuntimeController {
     const state: ActiveClaudeRun = {
       runId: this.createRunId(),
       binding: Object.freeze({ ...binding }) as AgentRuntimeBinding,
-      sequence: 0,
+      sequence: 1,
       stopped: false,
     }
     this.addActiveRun(input.sessionId, state)

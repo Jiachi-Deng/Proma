@@ -71,7 +71,7 @@ describe('ClaudeRuntimeController', () => {
       }],
     ])
     expect(events.map((event) => event.type)).toEqual(['run.started', 'run.completed'])
-    expect(events.map((event) => event.sequence)).toEqual([0, 1])
+    expect(events.map((event) => event.sequence)).toEqual([1, 2])
     expect(result).toEqual({
       runId: 'run-1',
       sessionId: input.sessionId,

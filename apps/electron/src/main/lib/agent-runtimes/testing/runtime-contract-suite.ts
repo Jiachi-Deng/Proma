@@ -170,7 +170,7 @@ function expectRuntimeEventEnvelope(
 ): void {
   expect(events.length).toBeGreaterThanOrEqual(2)
   expect(events.map((event) => event.sequence)).toEqual(
-    events.map((_, index) => index),
+    events.map((_, index) => index + 1),
   )
   expect(new Set(events.map((event) => event.eventId)).size).toBe(events.length)
 
