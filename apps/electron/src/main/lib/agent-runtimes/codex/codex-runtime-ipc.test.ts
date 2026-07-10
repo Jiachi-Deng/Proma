@@ -1,0 +1,196 @@
+import { describe, expect, mock, test } from 'bun:test'
+import { AGENT_IPC_CHANNELS } from '@proma/shared'
+import type { IpcMainInvokeEvent } from 'electron'
+import type { CodexRuntimeIpcService } from './codex-runtime-ipc'
+
+mock.module('electron', () => ({
+  ipcMain: { handle: () => undefined },
+}))
+mock.module('../../agent-service', () => ({
+  bindInternalCodexRuntimeSession: async () => { throw new Error('unexpected default service') },
+  cancelCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
+  cancelCodexRuntimeInstall: () => { throw new Error('unexpected default service') },
+  getCodexRuntimeSetupSnapshot: async () => { throw new Error('unexpected default service') },
+  installCodexRuntime: async () => { throw new Error('unexpected default service') },
+  logoutCodexAccount: async () => { throw new Error('unexpected default service') },
+  refreshCodexAccount: async () => { throw new Error('unexpected default service') },
+  startCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
+  waitForCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
+}))
+
+const { registerCodexRuntimeIpc } = await import('./codex-runtime-ipc')
+
+const SETUP_CHANNELS = [
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_SNAPSHOT,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_CANCEL,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION,
+] as const
+
+describe('Codex Runtime trusted setup IPC', () => {
+  test('rejects every untrusted sender before parsing input or touching setup state', async () => {
+    const harness = createHarness(() => false)
+
+    for (const channel of SETUP_CHANNELS) {
+      await expect(harness.invoke(channel, {
+        credentialProfile: 'must-not-be-parsed',
+      })).rejects.toThrow('sender is not trusted')
+    }
+
+    expect(harness.calls).toEqual([])
+  })
+
+  test('fails closed when the trusted sender predicate throws', async () => {
+    const harness = createHarness(() => {
+      throw new Error('host window race')
+    })
+
+    await expect(harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_SNAPSHOT))
+      .rejects.toThrow('sender is not trusted')
+    expect(harness.calls).toEqual([])
+  })
+
+  test('routes trusted calls and keeps install source details out of renderer progress', async () => {
+    const harness = createHarness(() => true)
+
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_SNAPSHOT)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_CANCEL)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT, 'login-1')
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL, 'login-1')
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT)
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION, {
+      sessionId: 'session-1',
+      profileId: 'profile-1',
+    })
+
+    expect(harness.calls).toEqual([
+      'snapshot',
+      'install',
+      'cancel-install',
+      'login-start',
+      'login-wait:login-1',
+      'login-cancel:login-1',
+      'account-refresh',
+      'logout',
+      'bind:session-1:profile-1',
+    ])
+    expect(harness.sent).toEqual([{
+      channel: AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS,
+      payload: {
+        runtimeId: 'codex',
+        stage: 'downloading',
+        downloadedBytes: 1,
+        totalBytes: 2,
+      },
+    }])
+  })
+
+  test('requires an explicit trusted sender predicate', () => {
+    expect(() => registerCodexRuntimeIpc({} as never)).toThrow(
+      'trusted sender predicate is required',
+    )
+  })
+})
+
+function createHarness(isTrustedSender: (event: IpcMainInvokeEvent) => boolean): {
+  calls: string[]
+  sent: Array<{ channel: string; payload: unknown }>
+  invoke(channel: string, input?: unknown): Promise<unknown>
+} {
+  type Handler = (event: IpcMainInvokeEvent, input?: unknown) => unknown
+  const handlers = new Map<string, Handler>()
+  const calls: string[] = []
+  const sent: Array<{ channel: string; payload: unknown }> = []
+  const event = {
+    sender: {
+      isDestroyed: () => false,
+      send: (channel: string, payload: unknown) => sent.push({ channel, payload }),
+    },
+  } as unknown as IpcMainInvokeEvent
+  const snapshot = {
+    enabled: true,
+    installed: true,
+    rollbackAvailable: false,
+    profileId: 'profile-1',
+    loginStatus: 'signed-in' as const,
+    installAvailable: true,
+  }
+  const service: CodexRuntimeIpcService = {
+    async getSnapshot() {
+      calls.push('snapshot')
+      return snapshot
+    },
+    async install(onProgress) {
+      calls.push('install')
+      onProgress?.({
+        runtimeId: 'codex',
+        stage: 'downloading',
+        downloadedBytes: 1,
+        totalBytes: 2,
+        sourceUrl: 'https://private.example.test/runtime',
+      })
+      return snapshot
+    },
+    cancelInstall() {
+      calls.push('cancel-install')
+    },
+    async startChatgptLogin() {
+      calls.push('login-start')
+      return { loginId: 'login-1', profileId: 'profile-1' }
+    },
+    async waitForChatgptLogin(loginId) {
+      calls.push(`login-wait:${loginId}`)
+      return { status: 'succeeded' }
+    },
+    async cancelChatgptLogin(loginId) {
+      calls.push(`login-cancel:${loginId}`)
+    },
+    async refreshAccount() {
+      calls.push('account-refresh')
+      return snapshot
+    },
+    async logoutAccount() {
+      calls.push('logout')
+      return snapshot
+    },
+    async bindSession(sessionId, profileId) {
+      calls.push(`bind:${sessionId}:${profileId}`)
+      return {
+        schemaVersion: 1,
+        kind: 'codex-app-server',
+        profileId,
+        adapterVersion: '1',
+        capabilitySetVersion: 'codex-read-only-v1',
+        boundAt: 1,
+      }
+    },
+  }
+
+  registerCodexRuntimeIpc({
+    isTrustedSender,
+    ipc: {
+      handle(channel, handler) {
+        handlers.set(channel, handler as Handler)
+      },
+    },
+    service,
+  })
+
+  return {
+    calls,
+    sent,
+    async invoke(channel, input) {
+      const handler = handlers.get(channel)
+      if (!handler) throw new Error(`missing handler: ${channel}`)
+      return handler(event, input)
+    },
+  }
+}

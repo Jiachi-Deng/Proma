@@ -836,7 +836,12 @@ export interface RegisterIpcHandlersOptions {
 export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
   console.log('[IPC] 正在注册 IPC 处理器...')
   registerSimulatorHostAppIpc()
-  registerCodexRuntimeIpc()
+  registerCodexRuntimeIpc({
+    isTrustedSender: (event) => isTrustedAgentHostInteractionSender(
+      event,
+      options.getMainWindow,
+    ),
+  })
   registerAgentHostInteractionIpc({
     ipcMain,
     service: agentHostInteractionService,

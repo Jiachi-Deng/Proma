@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { AGENT_IPC_CHANNELS } from '@proma/shared'
 import type {
   AgentRuntimeBinding,
@@ -23,63 +24,137 @@ import {
   waitForCodexChatgptLogin,
 } from '../../agent-service'
 
+type CodexRuntimeIpcMain = Pick<IpcMain, 'handle'>
+
+export interface CodexRuntimeIpcService {
+  getSnapshot(): Promise<CodexRuntimeSetupSnapshot>
+  install(
+    onProgress: Parameters<typeof installCodexRuntime>[0],
+  ): Promise<CodexRuntimeSetupSnapshot>
+  cancelInstall(): void
+  startChatgptLogin(): Promise<CodexRuntimeLoginStartResult>
+  waitForChatgptLogin(loginId: string): Promise<CodexRuntimeLoginCompletion>
+  cancelChatgptLogin(loginId: string): Promise<void>
+  refreshAccount(): Promise<CodexRuntimeSetupSnapshot>
+  logoutAccount(): Promise<CodexRuntimeSetupSnapshot>
+  bindSession(sessionId: string, profileId: string): Promise<AgentRuntimeBinding>
+}
+
+export interface RegisterCodexRuntimeIpcOptions {
+  readonly isTrustedSender: (event: IpcMainInvokeEvent) => boolean
+  readonly ipc?: CodexRuntimeIpcMain
+  readonly service?: CodexRuntimeIpcService
+}
+
+const defaultService: CodexRuntimeIpcService = {
+  getSnapshot: getCodexRuntimeSetupSnapshot,
+  install: installCodexRuntime,
+  cancelInstall: cancelCodexRuntimeInstall,
+  startChatgptLogin: startCodexChatgptLogin,
+  waitForChatgptLogin: waitForCodexChatgptLogin,
+  cancelChatgptLogin: cancelCodexChatgptLogin,
+  refreshAccount: refreshCodexAccount,
+  logoutAccount: logoutCodexAccount,
+  bindSession: bindInternalCodexRuntimeSession,
+}
+
+function assertTrustedSender(
+  event: IpcMainInvokeEvent,
+  isTrustedSender: RegisterCodexRuntimeIpcOptions['isTrustedSender'],
+): void {
+  let trusted = false
+  try {
+    trusted = isTrustedSender(event) === true
+  } catch {
+    trusted = false
+  }
+  if (!trusted) throw new Error('Codex Runtime IPC sender is not trusted')
+}
+
 /** 注册仅在内部 feature flag 下可执行的 Codex setup IPC。 */
-export function registerCodexRuntimeIpc(): void {
-  ipcMain.handle(
+export function registerCodexRuntimeIpc(options: RegisterCodexRuntimeIpcOptions): void {
+  if (!options || typeof options !== 'object' || typeof options.isTrustedSender !== 'function') {
+    throw new TypeError('Codex Runtime IPC trusted sender predicate is required')
+  }
+  const runtimeIpc = options.ipc ?? ipcMain
+  const service = options.service ?? defaultService
+
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_SNAPSHOT,
-    async (): Promise<CodexRuntimeSetupSnapshot> => getCodexRuntimeSetupSnapshot(),
+    async (event): Promise<CodexRuntimeSetupSnapshot> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.getSnapshot()
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL,
-    async (event): Promise<CodexRuntimeSetupSnapshot> => installCodexRuntime((progress) => {
-      if (event.sender.isDestroyed()) return
-      event.sender.send(
-        AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS,
-        toRendererInstallProgress(progress),
-      )
-    }),
+    async (event): Promise<CodexRuntimeSetupSnapshot> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.install((progress) => {
+        if (event.sender.isDestroyed()) return
+        event.sender.send(
+          AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS,
+          toRendererInstallProgress(progress),
+        )
+      })
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_CANCEL,
-    async (): Promise<void> => cancelCodexRuntimeInstall(),
+    async (event): Promise<void> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      service.cancelInstall()
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START,
-    async (): Promise<CodexRuntimeLoginStartResult> => startCodexChatgptLogin(),
+    async (event): Promise<CodexRuntimeLoginStartResult> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.startChatgptLogin()
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT,
-    async (_, loginId: unknown): Promise<CodexRuntimeLoginCompletion> => (
-      waitForCodexChatgptLogin(parseCodexRuntimeOpaqueId(loginId, 'loginId'))
-    ),
+    async (event, loginId: unknown): Promise<CodexRuntimeLoginCompletion> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.waitForChatgptLogin(parseCodexRuntimeOpaqueId(loginId, 'loginId'))
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL,
-    async (_, loginId: unknown): Promise<void> => (
-      cancelCodexChatgptLogin(parseCodexRuntimeOpaqueId(loginId, 'loginId'))
-    ),
+    async (event, loginId: unknown): Promise<void> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.cancelChatgptLogin(parseCodexRuntimeOpaqueId(loginId, 'loginId'))
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH,
-    async (): Promise<CodexRuntimeSetupSnapshot> => refreshCodexAccount(),
+    async (event): Promise<CodexRuntimeSetupSnapshot> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.refreshAccount()
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT,
-    async (): Promise<CodexRuntimeSetupSnapshot> => logoutCodexAccount(),
+    async (event): Promise<CodexRuntimeSetupSnapshot> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      return service.logoutAccount()
+    },
   )
 
-  ipcMain.handle(
+  runtimeIpc.handle(
     AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION,
-    async (_, input: unknown): Promise<AgentRuntimeBinding> => {
+    async (event, input: unknown): Promise<AgentRuntimeBinding> => {
+      assertTrustedSender(event, options.isTrustedSender)
       const parsed = parseCodexRuntimeBindSessionInput(input)
-      return bindInternalCodexRuntimeSession(parsed.sessionId, parsed.profileId)
+      return service.bindSession(parsed.sessionId, parsed.profileId)
     },
   )
 }
