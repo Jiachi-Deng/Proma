@@ -78,6 +78,43 @@ describe('Host app release readiness inspector', () => {
     expect(failedBudgetChecks.length).toBeGreaterThan(0)
   })
 
+  test('Given exact-tag macOS arm64 release within module budgets When inspected Then it is ready', async () => {
+    const root = makeTempDir('proma-host-app-release-policy-')
+    const manifestPath = createReleaseFixture(path.join(root, 'release'))
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, any>
+    const baseUrl = 'https://github.com/proma-ai/Proma/releases/download/host-apps-v1.2.3/'
+    manifest.platform.platformArch = 'macos-15-arm64'
+    for (const artifact of manifest.artifacts) artifact.url = `${baseUrl}${artifact.relativePath}`
+    for (const entry of JSON.parse(readFileSync(manifest.catalogPath, 'utf-8')).packages) {
+      entry.installation.downloadUrl = manifest.artifacts.find((artifact: any) => artifact.ownerId === entry.id && artifact.role === 'module-package').url
+    }
+    const catalog = JSON.parse(readFileSync(manifest.catalogPath, 'utf-8'))
+    for (const entry of catalog.packages) {
+      entry.installation.downloadUrl = manifest.artifacts.find((artifact: any) => artifact.ownerId === entry.id && artifact.role === 'module-package').url
+      for (const dependency of entry.installation.resourceDependencies ?? []) {
+        dependency.downloadUrl = manifest.artifacts.find((artifact: any) => artifact.ownerId === entry.id && artifact.role === 'resource-pack' && artifact.dependencyId === dependency.id).url
+      }
+    }
+    writeJson(manifest.catalogPath, catalog)
+    manifest.catalogSha256 = sha256File(manifest.catalogPath)
+    writeJson(manifestPath, manifest)
+
+    const result = await runCli([
+      '--manifest', manifestPath,
+      '--expected-platform-arch', 'macos-15-arm64',
+      '--expected-release-base-url', baseUrl,
+      '--max-module-download-mib', 'open-design=180',
+      '--max-module-uncompressed-mib', 'open-design=550',
+      '--max-module-download-mib', 'openscience=90',
+      '--max-module-uncompressed-mib', 'openscience=200',
+      '--max-total-artifact-mib', '300',
+      '--json', '--fail-if-not-ready',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    expect(JSON.parse(result.stdout).ready).toBe(true)
+  })
+
   test('Given OpenScience models dev API build input When CLI runs Then readiness does not fail for missing models input', async () => {
     const root = makeTempDir('proma-host-app-release-openscience-models-input-')
     const releaseDir = path.join(root, 'release')
@@ -281,8 +318,8 @@ function createReleaseFixture(
     },
     packageSizeSummary: {
       reports: [
-        { id: 'open-design', totalDownloadSizeBytes: statSync(openDesignArchive).size + statSync(openDesignResourcePack).size },
-        { id: 'openscience', totalDownloadSizeBytes: statSync(openScienceArchive).size },
+        { id: 'open-design', totalDownloadSizeBytes: statSync(openDesignArchive).size + statSync(openDesignResourcePack).size, uncompressedBytes: 100 },
+        { id: 'openscience', totalDownloadSizeBytes: statSync(openScienceArchive).size, uncompressedBytes: 100 },
       ],
     },
     artifacts: [

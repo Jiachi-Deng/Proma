@@ -1,0 +1,164 @@
+name: Host App Modules Release
+
+on:
+  push:
+    tags:
+      - 'host-apps-v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing exact host-apps-v* tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: host-app-modules-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      PLATFORM_ARCH: darwin-arm64
+      RELEASE_DIR: ${{ github.workspace }}/host-app-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: nexu-io/open-design
+          ref: 1d83115fd4b497d45edc2850b6fcecff788a0d4f
+          path: external/open-design
+
+      - uses: actions/checkout@v4
+        with:
+          repository: synthetic-sciences/openscience
+          ref: 075199a9355c3b3e151a775bbd645bbb121f9d37
+          path: external/openscience
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Validate exact tag and absence of release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_TAG" == host-apps-v* ]] || { echo "tag must match host-apps-v*: $REQUESTED_TAG" >&2; exit 1; }
+          git rev-parse --verify "refs/tags/$REQUESTED_TAG^{commit}" >/dev/null
+          if gh release view "$REQUESTED_TAG" --repo proma-ai/Proma >/dev/null 2>&1; then
+            echo "release already exists; refusing to overwrite: $REQUESTED_TAG" >&2
+            exit 1
+          fi
+          echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+          echo "base_url=https://github.com/proma-ai/Proma/releases/download/$REQUESTED_TAG/" >> "$GITHUB_OUTPUT"
+
+      - name: Install Proma dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Host App release inputs
+        env:
+          OPEN_DESIGN_SOURCE_ROOT: ${{ github.workspace }}/external/open-design
+          OPENSCIENCE_SOURCE_ROOT: ${{ github.workspace }}/external/openscience
+        run: |
+          set -euo pipefail
+          test -d "$OPEN_DESIGN_SOURCE_ROOT" || { echo "OpenDesign source checkout is required at $OPEN_DESIGN_SOURCE_ROOT" >&2; exit 1; }
+          test -d "$OPENSCIENCE_SOURCE_ROOT" || { echo "OpenScience source checkout is required at $OPENSCIENCE_SOURCE_ROOT" >&2; exit 1; }
+          corepack enable
+          pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" install --frozen-lockfile
+          (cd "$OPENSCIENCE_SOURCE_ROOT" && bun install --frozen-lockfile)
+          MODELS_DEV_API_JSON="$OPENSCIENCE_SOURCE_ROOT/backend/cli/test/tool/fixtures/models-api.json" \
+            bun run --cwd "$OPENSCIENCE_SOURCE_ROOT/backend/cli" build --single
+          openscience_binary="$OPENSCIENCE_SOURCE_ROOT/backend/cli/dist/@synsci/openscience-darwin-arm64/bin/openscience"
+          test -x "$openscience_binary"
+          mkdir -p host-app-build/open-design host-app-build/openscience runtime-packs
+          cd apps/electron
+          bun run scripts/package-open-design-host-app.ts --open-design-root "$OPEN_DESIGN_SOURCE_ROOT" --out-dir "$GITHUB_WORKSPACE/host-app-build/open-design" --link-runtime-node-modules
+          bun run scripts/package-openscience-host-app.ts --openscience-root "$OPENSCIENCE_SOURCE_ROOT" --out-dir "$GITHUB_WORKSPACE/host-app-build/openscience" --compiled-runtime --compiled-binary "$openscience_binary"
+          node_root="$RUNNER_TEMP/node-runtime"
+          mkdir -p "$node_root/bin"
+          cp "$(command -v node)" "$node_root/bin/node"
+          bun run scripts/package-host-app-runtime-pack.ts --id node24 --runtime-directory-name node24 --source-root "$node_root" --out-dir "$GITHUB_WORKSPACE/runtime-packs" --binary bin/node --platform-arch "$PLATFORM_ARCH"
+
+      - name: Assemble exact-tag release payload
+        run: |
+          set -euo pipefail
+          bun run apps/electron/scripts/assemble-host-app-release.ts \
+            --catalog host-app-build/open-design/host-app-catalog.open-design.json \
+            --catalog host-app-build/openscience/host-app-catalog.openscience.json \
+            --report host-app-build/open-design/open-design-package-size-report.json \
+            --report host-app-build/openscience/openscience-package-size-report.json \
+            --runtime-artifact "open-design:node24=runtime-packs/node24-$PLATFORM_ARCH.zip" \
+            --out-dir "$RELEASE_DIR" \
+            --base-url "${{ steps.release.outputs.base_url }}" \
+            --platform-arch "$PLATFORM_ARCH" \
+            --source-root "proma=$GITHUB_WORKSPACE" \
+            --source-root "open-design=$GITHUB_WORKSPACE/external/open-design" \
+            --source-root "openscience=$GITHUB_WORKSPACE/external/openscience" \
+            --json > "$RUNNER_TEMP/host-app-release-assembly.json"
+
+      - name: Enforce release budgets and URLs
+        run: |
+          bun run apps/electron/scripts/inspect-host-app-release-readiness.ts \
+            --manifest "$RELEASE_DIR/host-app-release-manifest.json" \
+            --require-module open-design --require-module openscience \
+            --max-module-download-mib open-design=180 \
+            --max-module-uncompressed-mib open-design=550 \
+            --max-module-download-mib openscience=90 \
+            --max-module-uncompressed-mib openscience=200 \
+            --max-total-artifact-mib 300 \
+            --expected-platform-arch "$PLATFORM_ARCH" \
+            --expected-release-base-url "${{ steps.release.outputs.base_url }}" \
+            --fail-if-not-ready --json
+
+      - name: Sign catalog with temporary private key
+        env:
+          HOST_APP_CATALOG_PRIVATE_KEY_B64: ${{ secrets.HOST_APP_CATALOG_PRIVATE_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$HOST_APP_CATALOG_PRIVATE_KEY_B64"
+          key_file="$RUNNER_TEMP/host-app-catalog-private-key.pem"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s' "$HOST_APP_CATALOG_PRIVATE_KEY_B64" | base64 --decode > "$key_file"
+          chmod 600 "$key_file"
+          public_key_file="$RUNNER_TEMP/host-app-catalog-public-key.pem"
+          bun -e "import { writeFileSync } from 'node:fs'; import { HOST_APP_RELEASE_PUBLIC_KEY_PEM } from './apps/electron/src/main/lib/host-apps/release-trust'; writeFileSync(process.argv[1], HOST_APP_RELEASE_PUBLIC_KEY_PEM)" "$public_key_file"
+          bun run apps/electron/scripts/sign-host-app-catalog.ts \
+            --catalog "$RELEASE_DIR/host-app-catalog.json" \
+            --private-key "$key_file" \
+            --public-key "$public_key_file" \
+            --signature-out "$RELEASE_DIR/host-app-catalog.json.sig" \
+            --json
+
+      - name: Refuse duplicate assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          upload_dir="$RUNNER_TEMP/host-app-release-assets"
+          mkdir -p "$upload_dir"
+          while IFS= read -r asset; do
+            name=$(basename "$asset")
+            test ! -e "$upload_dir/$name" || { echo "duplicate asset name is forbidden: $name" >&2; exit 1; }
+            cp "$asset" "$upload_dir/$name"
+          done < <(find "$RELEASE_DIR" -type f -print | sort)
+          prerelease_args=()
+          [[ "$TAG" == *-rc.* ]] && prerelease_args+=(--prerelease)
+          gh release create "$TAG" "$upload_dir"/* "${prerelease_args[@]}" \
+            --repo proma-ai/Proma \
+            --verify-tag \
+            --title "Host Apps ${TAG#host-apps-v}" \
+            --notes-file "$RELEASE_DIR/host-app-package-size-summary.md"

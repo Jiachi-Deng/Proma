@@ -17,6 +17,7 @@ import type {
   HostAppModuleCatalog,
   HostAppModuleCatalogEntry,
   HostAppResourceDependency,
+  HostAppRuntimePackCatalogEntry,
 } from '@proma/shared'
 import { parseHostAppModuleCatalog } from '../src/main/lib/host-apps/catalog'
 import {
@@ -34,6 +35,7 @@ interface CliOptions {
   platformArch?: string
   sourceRoots: Partial<Record<HostAppReleaseSourceId, string>>
   buildInputs: Record<string, string>
+  runtimeArtifacts: HostAppRuntimeArtifactInput[]
   json: boolean
 }
 
@@ -45,6 +47,13 @@ export interface AssembleHostAppReleaseOptions {
   platformArch?: string
   sourceRoots?: Partial<Record<HostAppReleaseSourceId, string>>
   buildInputs?: Record<string, string>
+  runtimeArtifacts?: HostAppRuntimeArtifactInput[]
+}
+
+export interface HostAppRuntimeArtifactInput {
+  ownerId: HostAppId
+  dependencyId: string
+  path: string
 }
 
 export interface HostAppReleaseAssembly {
@@ -55,6 +64,7 @@ export interface HostAppReleaseAssembly {
   catalogSha256: string
   platform: HostAppReleasePlatform
   provenance: HostAppReleaseProvenance
+  provenancePath: string
   sizeSummaryJsonPath?: string
   sizeSummaryMarkdownPath?: string
   artifacts: HostAppReleaseArtifact[]
@@ -131,7 +141,7 @@ export interface HostAppReleaseGitInfo {
 
 export interface HostAppReleaseArtifact {
   ownerId: HostAppId
-  role: 'module-package' | 'resource-pack'
+  role: 'module-package' | 'resource-pack' | 'runtime-pack'
   dependencyId?: string
   sourcePath: string
   relativePath: string
@@ -155,6 +165,7 @@ interface SourceCatalogEntry {
 
 const DEFAULT_CATALOG_FILE = 'host-app-catalog.json'
 const RELEASE_MANIFEST_FILE = 'host-app-release-manifest.json'
+const RELEASE_PROVENANCE_FILE = 'host-app-release-provenance.json'
 const SIZE_SUMMARY_JSON_FILE = 'host-app-package-size-summary.json'
 const SIZE_SUMMARY_MARKDOWN_FILE = 'host-app-package-size-summary.md'
 const electronDir = path.resolve(import.meta.dir, '..')
@@ -168,6 +179,7 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
   mkdirSync(outDir, { recursive: true })
 
   const artifacts: HostAppReleaseArtifact[] = []
+  const runtimePacks: HostAppRuntimePackCatalogEntry[] = []
   const packages: MutableCatalogEntry[] = []
   const sourceEntries: SourceCatalogEntry[] = []
   const seenPackageIds = new Set<HostAppId>()
@@ -187,9 +199,30 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
     }
   }
 
+  for (const runtimeArtifact of options.runtimeArtifacts ?? []) {
+    const artifact = copyAndDescribeArtifact({
+      ownerId: runtimeArtifact.ownerId,
+      role: 'runtime-pack',
+      dependencyId: runtimeArtifact.dependencyId,
+      sourceUrl: runtimeArtifact.path,
+      relativePath: posixJoin(
+        'artifacts',
+        runtimeArtifact.ownerId,
+        'runtime-packs',
+        runtimeArtifact.dependencyId,
+        `${sanitizePathSegment(runtimeArtifact.ownerId)}-${inferArtifactFileName(runtimeArtifact.path, `${runtimeArtifact.dependencyId}.zip`)}`,
+      ),
+      outDir: options.outDir,
+      baseUrl: options.baseUrl,
+    })
+    artifacts.push(artifact)
+    runtimePacks.push(readRuntimePackCatalogEntry(runtimeArtifact, artifact, options.platformArch))
+  }
+
   const mergedCatalog: HostAppModuleCatalog = {
     schemaVersion: 'host-app-module-catalog-v0',
     packages,
+    ...(runtimePacks.length > 0 ? { runtimePacks } : {}),
   }
   const catalogPath = path.join(outDir, DEFAULT_CATALOG_FILE)
   writeJson(catalogPath, mergedCatalog)
@@ -214,6 +247,8 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
     sourceRoots: options.sourceRoots ?? {},
     buildInputs: options.buildInputs ?? {},
   })
+  const provenancePath = path.join(outDir, RELEASE_PROVENANCE_FILE)
+  writeJson(provenancePath, provenance)
   const assembly: HostAppReleaseAssembly = {
     schemaVersion: 'host-app-release-assembly-v0',
     generatedAt: new Date().toISOString(),
@@ -222,6 +257,7 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
     catalogSha256,
     platform,
     provenance,
+    provenancePath,
     ...(sizeSummaryJsonPath ? { sizeSummaryJsonPath } : {}),
     ...(sizeSummaryMarkdownPath ? { sizeSummaryMarkdownPath } : {}),
     artifacts,
@@ -230,6 +266,55 @@ export function assembleHostAppRelease(options: AssembleHostAppReleaseOptions): 
 
   writeJson(path.join(outDir, RELEASE_MANIFEST_FILE), assembly)
   return assembly
+}
+
+function readRuntimePackCatalogEntry(
+  input: HostAppRuntimeArtifactInput,
+  artifact: HostAppReleaseArtifact,
+  expectedPlatformArch?: string,
+): HostAppRuntimePackCatalogEntry {
+  const zip = new AdmZip(input.path)
+  const manifestEntry = zip.getEntries().find((entry) =>
+    !entry.isDirectory && entry.entryName.endsWith('/RUNTIME_PACK_MANIFEST.json'),
+  )
+  if (!manifestEntry) throw new Error(`runtime pack manifest is missing: ${input.path}`)
+  const manifest = JSON.parse(manifestEntry.getData().toString('utf-8')) as Record<string, unknown>
+  const id = requiredRuntimeManifestString(manifest, 'id', input.path)
+  const version = requiredRuntimeManifestString(manifest, 'version', input.path)
+  const platformArch = requiredRuntimeManifestString(manifest, 'platformArch', input.path)
+  const resourceDirectoryName = requiredRuntimeManifestString(manifest, 'runtimeDirectoryName', input.path)
+  if (id !== input.dependencyId) {
+    throw new Error(`runtime pack id mismatch: expected ${input.dependencyId}, got ${id}`)
+  }
+  if (expectedPlatformArch && platformArch !== expectedPlatformArch) {
+    throw new Error(`runtime pack platform mismatch: expected ${expectedPlatformArch}, got ${platformArch}`)
+  }
+  return {
+    id,
+    version,
+    resourceDirectoryName,
+    manifestFileName: 'RUNTIME_PACK_MANIFEST.json',
+    artifacts: {
+      [platformArch]: {
+        downloadUrl: artifact.url,
+        archiveType: 'zip',
+        sha256: artifact.sha256,
+        sizeBytes: artifact.sizeBytes,
+      },
+    },
+  }
+}
+
+function requiredRuntimeManifestString(
+  manifest: Record<string, unknown>,
+  field: string,
+  archivePath: string,
+): string {
+  const value = manifest[field]
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`runtime pack manifest ${field} is invalid: ${archivePath}`)
+  }
+  return value
 }
 
 function createReleasePlatform(platformArch = `${process.platform}-${process.arch}`): HostAppReleasePlatform {
@@ -657,7 +742,7 @@ function copyAndDescribeArtifact(options: {
     sourcePath,
     relativePath: options.relativePath,
     path: destinationPath,
-    url: formatReleaseUrl(options.relativePath, destinationPath, options.baseUrl),
+    url: formatReleaseUrl(destinationPath, options.baseUrl),
     sha256,
     sizeBytes,
   }
@@ -674,10 +759,10 @@ function resolveLocalArtifactPath(sourceUrl: string): string {
   }
 }
 
-function formatReleaseUrl(relativePath: string, destinationPath: string, baseUrl?: string): string {
+function formatReleaseUrl(destinationPath: string, baseUrl?: string): string {
   if (!baseUrl) return pathToFileURL(destinationPath).href
   const normalizedBaseUrl = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
-  return new URL(relativePath, normalizedBaseUrl).href
+  return new URL(encodeURIComponent(path.basename(destinationPath)), normalizedBaseUrl).href
 }
 
 function inferArtifactFileName(sourceUrl: string | undefined, fallback: string): string {
@@ -723,6 +808,7 @@ function parseArgs(args: string[]): CliOptions {
   const reportPaths: string[] = []
   const sourceRoots: Partial<Record<HostAppReleaseSourceId, string>> = {}
   const buildInputs: Record<string, string> = {}
+  const runtimeArtifacts: HostAppRuntimeArtifactInput[] = []
   let outDir = ''
   let baseUrl: string | undefined
   let platformArch: string | undefined
@@ -798,6 +884,15 @@ function parseArgs(args: string[]): CliOptions {
       index += 1
       continue
     }
+    if (arg === '--runtime-artifact') {
+      runtimeArtifacts.push(parseRuntimeArtifact(readArgValue(args, index, '--runtime-artifact')))
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--runtime-artifact=')) {
+      runtimeArtifacts.push(parseRuntimeArtifact(readEqualsArgValue(arg, '--runtime-artifact=')))
+      continue
+    }
     if (arg?.startsWith('--build-input-file=')) {
       assignBuildInputFile(buildInputs, readEqualsArgValue(arg, '--build-input-file='))
       continue
@@ -814,7 +909,24 @@ function parseArgs(args: string[]): CliOptions {
 
   if (catalogPaths.length === 0) throw new Error('--catalog is required and can be repeated')
   if (!outDir) throw new Error('--out-dir is required')
-  return { catalogPaths, reportPaths, outDir, baseUrl, platformArch, sourceRoots, buildInputs, json }
+  return { catalogPaths, reportPaths, outDir, baseUrl, platformArch, sourceRoots, buildInputs, runtimeArtifacts, json }
+}
+
+function parseRuntimeArtifact(value: string): HostAppRuntimeArtifactInput {
+  const [identity, artifactPath] = splitKeyValue(value, '--runtime-artifact')
+  const separator = identity.indexOf(':')
+  if (separator <= 0 || separator === identity.length - 1) {
+    throw new Error('--runtime-artifact expects <ownerId>:<dependencyId>=<path>')
+  }
+  const ownerId = identity.slice(0, separator)
+  const dependencyId = identity.slice(separator + 1)
+  if (!isHostAppReleaseSourceId(ownerId) || ownerId === 'proma') {
+    throw new Error(`unsupported --runtime-artifact owner: ${ownerId}`)
+  }
+  if (!/^[a-zA-Z0-9._-]+$/.test(dependencyId)) {
+    throw new Error(`invalid --runtime-artifact dependency id: ${dependencyId}`)
+  }
+  return { ownerId, dependencyId, path: artifactPath }
 }
 
 function assignSourceRoot(
@@ -881,7 +993,7 @@ function printHelpAndExit(): never {
     'Assembles module package catalogs into one release directory.',
     '',
     'Usage:',
-    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--base-url <url>] [--platform-arch <platform-arch>] [--source-root <id=path>] [--build-input <key=value>] [--build-input-file <key=path>] [--json]',
+    '  bun run scripts/assemble-host-app-release.ts --catalog <catalog.json> --out-dir <release-dir> [--catalog <catalog.json>] [--report <report.json>] [--runtime-artifact <ownerId:dependencyId=path>] [--base-url <url>] [--platform-arch <platform-arch>] [--source-root <id=path>] [--build-input <key=value>] [--build-input-file <key=path>] [--json]',
   ].join('\n'))
   process.exit(0)
 }

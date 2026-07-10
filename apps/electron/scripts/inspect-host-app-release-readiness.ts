@@ -7,6 +7,10 @@ interface CliOptions {
   manifestPath: string
   requiredModules: string[]
   maxTotalArtifactBytes?: number
+  maxModuleDownloadBytes: Record<string, number>
+  maxModuleUncompressedBytes: Record<string, number>
+  expectedPlatformArch?: string
+  expectedReleaseBaseUrl?: string
   json: boolean
   failIfNotReady: boolean
 }
@@ -45,6 +49,10 @@ export function inspectReleaseReadiness(options: {
   manifestPath: string
   requiredModules?: string[]
   maxTotalArtifactBytes?: number
+  maxModuleDownloadBytes?: Record<string, number>
+  maxModuleUncompressedBytes?: Record<string, number>
+  expectedPlatformArch?: string
+  expectedReleaseBaseUrl?: string
 }): ReleaseReadinessReport {
   const manifestPath = path.resolve(options.manifestPath)
   const requiredModules = [...new Set(options.requiredModules ?? [])].sort()
@@ -52,6 +60,10 @@ export function inspectReleaseReadiness(options: {
   const manifest = readJsonRecord(manifestPath)
 
   addCheck(checks, manifest.schemaVersion === 'host-app-release-assembly-v0', 'manifest.schemaVersion', 'release manifest schema is valid')
+  if (options.expectedPlatformArch) {
+    const platform = isRecord(manifest.platform) ? manifest.platform : {}
+    addCheck(checks, platform.platformArch === options.expectedPlatformArch, 'platform.arch', `release platform is ${options.expectedPlatformArch}`)
+  }
 
   const catalogPath = typeof manifest.catalogPath === 'string' ? manifest.catalogPath : ''
   const catalogSha256 = typeof manifest.catalogSha256 === 'string' ? manifest.catalogSha256 : ''
@@ -75,6 +87,27 @@ export function inspectReleaseReadiness(options: {
     .map((artifact) => typeof artifact.ownerId === 'string' ? artifact.ownerId : '')
     .filter(Boolean))].sort()
   const resourcePackArtifacts = artifacts.filter((artifact) => artifact.role === 'resource-pack')
+  const runtimePackArtifacts = artifacts.filter((artifact) => artifact.role === 'runtime-pack')
+  const catalogRuntimePacks = Array.isArray(catalog?.runtimePacks) ? catalog.runtimePacks.filter(isRecord) : []
+
+  if (options.expectedReleaseBaseUrl) {
+    const baseUrl = normalizeBaseUrl(options.expectedReleaseBaseUrl)
+    for (const artifact of artifacts) {
+      addCheck(checks, typeof artifact.url === 'string' && artifact.url.startsWith(baseUrl), `artifact.${formatArtifactLabel(artifact)}.releaseUrl`, `artifact URL uses exact-tag GitHub Release base URL`)
+    }
+    for (const catalogPackage of catalogPackages) {
+      const installation = isRecord(catalogPackage.installation) ? catalogPackage.installation : {}
+      const moduleId = typeof catalogPackage.id === 'string' ? catalogPackage.id : 'unknown'
+      addCheck(checks, typeof installation.downloadUrl === 'string' && installation.downloadUrl.startsWith(baseUrl), `module.${formatCheckSegment(moduleId)}.releaseUrl`, `${moduleId} catalog URL uses exact-tag GitHub Release base URL`)
+    }
+    for (const runtimePack of catalogRuntimePacks) {
+      const packId = typeof runtimePack.id === 'string' ? runtimePack.id : 'unknown'
+      const packArtifacts = isRecord(runtimePack.artifacts) ? Object.values(runtimePack.artifacts).filter(isRecord) : []
+      for (const packArtifact of packArtifacts) {
+        addCheck(checks, typeof packArtifact.downloadUrl === 'string' && packArtifact.downloadUrl.startsWith(baseUrl), `runtimePack.${formatCheckSegment(packId)}.releaseUrl`, `${packId} runtime pack URL uses exact-tag GitHub Release base URL`)
+      }
+    }
+  }
 
   for (const requiredModule of requiredModules) {
     addCheck(
@@ -187,8 +220,35 @@ export function inspectReleaseReadiness(options: {
         `${requiredModule} size summary is present`,
       )
     }
+    for (const [moduleId, budget] of Object.entries(options.maxModuleDownloadBytes ?? {})) {
+      const report = reports.find((candidate) => candidate.id === moduleId)
+      const bytes = typeof report?.totalDownloadSizeBytes === 'number' ? report.totalDownloadSizeBytes : Number.POSITIVE_INFINITY
+      addCheck(checks, bytes <= budget, `module.${formatCheckSegment(moduleId)}.downloadSizeBudget`, `${moduleId} download bytes are within budget: ${bytes} <= ${budget}`)
+    }
+    for (const [moduleId, budget] of Object.entries(options.maxModuleUncompressedBytes ?? {})) {
+      const report = reports.find((candidate) => candidate.id === moduleId)
+      const bytes = typeof report?.uncompressedBytes === 'number' ? report.uncompressedBytes : Number.POSITIVE_INFINITY
+      addCheck(checks, bytes <= budget, `module.${formatCheckSegment(moduleId)}.uncompressedSizeBudget`, `${moduleId} uncompressed bytes are within budget: ${bytes} <= ${budget}`)
+    }
   } else {
     addWarning(checks, 'sizeSummary.missing', 'package size summary is not present in release manifest')
+  }
+
+  for (const requiredModule of requiredModules) {
+    const runtimeDependencyIds = catalogPackages
+      .filter((entry) => entry.id === requiredModule)
+      .flatMap((entry) => {
+        const installation = isRecord(entry.installation) ? entry.installation : {}
+        return Array.isArray(installation.runtimeDependencies) ? installation.runtimeDependencies.filter(isRecord) : []
+      })
+      .map((dependency) => normalizeRuntimePackDependencyId(typeof dependency.id === 'string' ? dependency.id : ''))
+      .filter(Boolean)
+    for (const dependencyId of runtimeDependencyIds) {
+      const releaseArtifact = runtimePackArtifacts.find((artifact) => artifact.ownerId === requiredModule && artifact.dependencyId === dependencyId)
+      const catalogPack = catalogRuntimePacks.find((pack) => pack.id === dependencyId)
+      addCheck(checks, Boolean(releaseArtifact), `module.${requiredModule}.runtimeDependency.${formatCheckSegment(dependencyId)}.artifact`, `${requiredModule} runtime dependency ${dependencyId} release artifact is present`)
+      addCheck(checks, Boolean(catalogPack), `module.${requiredModule}.runtimeDependency.${formatCheckSegment(dependencyId)}.catalog`, `${requiredModule} runtime dependency ${dependencyId} catalog entry is present`)
+    }
   }
 
   const releaseWarnings = Array.isArray(provenance.warnings) ? provenance.warnings : []
@@ -206,6 +266,11 @@ export function inspectReleaseReadiness(options: {
     totalArtifactBytes,
     checks,
   }
+}
+
+function normalizeRuntimePackDependencyId(id: string): string {
+  if (id === 'node' || id === 'nodejs') return 'node24'
+  return id
 }
 
 function addCheck(checks: ReadinessCheck[], condition: boolean, id: string, message: string): void {
@@ -268,6 +333,10 @@ function parseArgs(args: string[]): CliOptions {
   let manifestPath = ''
   const requiredModules: string[] = []
   let maxTotalArtifactBytes: number | undefined
+  const maxModuleDownloadBytes: Record<string, number> = {}
+  const maxModuleUncompressedBytes: Record<string, number> = {}
+  let expectedPlatformArch: string | undefined
+  let expectedReleaseBaseUrl: string | undefined
   let json = false
   let failIfNotReady = false
 
@@ -304,6 +373,32 @@ function parseArgs(args: string[]): CliOptions {
       json = true
       continue
     }
+    if (arg === '--max-module-download-mib' || arg === '--max-module-uncompressed-mib') {
+      const target = arg === '--max-module-download-mib' ? maxModuleDownloadBytes : maxModuleUncompressedBytes
+      assignModuleBudget(target, readArgValue(args, index, arg), arg)
+      index += 1
+      continue
+    }
+    if (arg?.startsWith('--max-module-download-mib=')) {
+      assignModuleBudget(maxModuleDownloadBytes, readEqualsArgValue(arg, '--max-module-download-mib='), '--max-module-download-mib')
+      continue
+    }
+    if (arg?.startsWith('--max-module-uncompressed-mib=')) {
+      assignModuleBudget(maxModuleUncompressedBytes, readEqualsArgValue(arg, '--max-module-uncompressed-mib='), '--max-module-uncompressed-mib')
+      continue
+    }
+    if (arg === '--expected-platform-arch') {
+      expectedPlatformArch = readArgValue(args, index, arg); index += 1; continue
+    }
+    if (arg?.startsWith('--expected-platform-arch=')) {
+      expectedPlatformArch = readEqualsArgValue(arg, '--expected-platform-arch='); continue
+    }
+    if (arg === '--expected-release-base-url') {
+      expectedReleaseBaseUrl = readArgValue(args, index, arg); index += 1; continue
+    }
+    if (arg?.startsWith('--expected-release-base-url=')) {
+      expectedReleaseBaseUrl = readEqualsArgValue(arg, '--expected-release-base-url='); continue
+    }
     if (arg === '--fail-if-not-ready') {
       failIfNotReady = true
       continue
@@ -315,7 +410,17 @@ function parseArgs(args: string[]): CliOptions {
   }
 
   if (!manifestPath) throw new Error('--manifest is required')
-  return { manifestPath, requiredModules, maxTotalArtifactBytes, json, failIfNotReady }
+  return { manifestPath, requiredModules, maxTotalArtifactBytes, maxModuleDownloadBytes, maxModuleUncompressedBytes, expectedPlatformArch, expectedReleaseBaseUrl, json, failIfNotReady }
+}
+
+function assignModuleBudget(target: Record<string, number>, value: string, flag: string): void {
+  const separator = value.indexOf('=')
+  if (separator <= 0) throw new Error(`${flag} expects <moduleId>=<mib>`)
+  target[value.slice(0, separator)] = parseMiB(value.slice(separator + 1), flag)
+}
+
+function normalizeBaseUrl(value: string): string {
+  return value.endsWith('/') ? value : `${value}/`
 }
 
 function readArgValue(args: string[], index: number, flag: string): string {
@@ -343,7 +448,7 @@ function printHelpAndExit(): never {
     'Inspects a Host App release manifest for release-readiness signals.',
     '',
     'Usage:',
-    '  bun run scripts/inspect-host-app-release-readiness.ts --manifest <host-app-release-manifest.json> [--require-module <id>] [--max-total-artifact-mib <mib>] [--json] [--fail-if-not-ready]',
+    '  bun run scripts/inspect-host-app-release-readiness.ts --manifest <host-app-release-manifest.json> [--require-module <id>] [--max-module-download-mib <id=mib>] [--max-module-uncompressed-mib <id=mib>] [--max-total-artifact-mib <mib>] [--expected-platform-arch <platform-arch>] [--expected-release-base-url <url>] [--json] [--fail-if-not-ready]',
   ].join('\n'))
   process.exit(0)
 }

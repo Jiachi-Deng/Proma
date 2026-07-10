@@ -11,6 +11,7 @@ import {
   resolveHostAppRuntimeDependencyErrors,
   resolveHostAppRuntimePathPrefixes,
 } from './host-apps-config'
+import { HOST_APP_RELEASE_PUBLIC_KEY_PEM } from '../host-apps/release-trust'
 import { DEFAULT_HOST_APP_MANIFESTS } from '../host-apps/manifests'
 
 const hostAppConfigEnvKeys = [
@@ -341,9 +342,10 @@ describe('createSimulatorHostAppCatalogRefreshOptions', () => {
     expect(createSimulatorHostAppCatalogRefreshOptions()).toEqual({
       catalogUrl,
       cachePath: path.join(hostStateDir, 'catalog', 'host-app-catalog.json'),
-      signatureUrl: undefined,
+      signatureUrl: `${catalogUrl}.sig`,
       signatureCachePath: path.join(hostStateDir, 'catalog', 'host-app-catalog.json.sig'),
       publicKeyPath: undefined,
+      publicKeyPem: HOST_APP_RELEASE_PUBLIC_KEY_PEM,
       expectedSha256: undefined,
       timeoutMs: undefined,
     })

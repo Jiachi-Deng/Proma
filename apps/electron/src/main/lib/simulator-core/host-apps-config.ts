@@ -16,6 +16,7 @@ import {
 } from '../host-apps/runtime-packs'
 import { resolveResourcePackDependencies } from '../host-apps/resource-packs'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
+import { HOST_APP_RELEASE_PUBLIC_KEY_PEM } from '../host-apps/release-trust'
 
 export interface HostAppRuntimeDependencyOptions {
   runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
@@ -30,6 +31,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
     expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
     signaturePath: resolveInitialHostAppCatalogSignaturePath(catalogPath, hostStateDir),
     publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
+    publicKeyPem: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH ? undefined : HOST_APP_RELEASE_PUBLIC_KEY_PEM,
   })
   const resourcePackResourcesDirs = resolveSimulatorHostAppResourcePackResourcesDirs(hostStateDir)
 
@@ -66,9 +68,10 @@ export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCata
   return {
     catalogUrl,
     cachePath: resolveHostAppCatalogCachePath(hostStateDir),
-    signatureUrl: process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_URL,
+    signatureUrl: process.env.PROMA_HOST_APP_CATALOG_SIGNATURE_URL ?? `${catalogUrl}.sig`,
     signatureCachePath: resolveHostAppCatalogSignatureCachePath(hostStateDir),
     publicKeyPath: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH,
+    publicKeyPem: process.env.PROMA_HOST_APP_CATALOG_PUBLIC_KEY_PATH ? undefined : HOST_APP_RELEASE_PUBLIC_KEY_PEM,
     expectedSha256: process.env.PROMA_HOST_APP_CATALOG_SHA256,
     timeoutMs: parsePositiveInteger(process.env.PROMA_HOST_APP_CATALOG_TIMEOUT_MS),
   }

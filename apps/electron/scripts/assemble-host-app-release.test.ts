@@ -153,6 +153,7 @@ describe('Host app release assembler', () => {
         buildInputs: Record<string, string>
         warnings: string[]
       }
+      provenancePath: string
       artifacts: Array<{ ownerId: string; role: string; relativePath: string; url: string }>
     }
     expect(output.artifacts).toHaveLength(3)
@@ -210,6 +211,7 @@ describe('Host app release assembler', () => {
       'openscience.modelsDevApiSha256': 'abc123',
     })
     expect(output.provenance.warnings).toEqual([])
+    expect(JSON.parse(readFileSync(output.provenancePath, 'utf-8'))).toEqual(output.provenance)
 
     const catalog = JSON.parse(readFileSync(output.catalogPath, 'utf-8')) as {
       packages: Array<{
@@ -228,13 +230,13 @@ describe('Host app release assembler', () => {
     }
     expect(catalog.packages.map((entry) => entry.id)).toEqual(['open-design', 'openscience'])
     expect(catalog.packages[0]?.installation.downloadUrl).toBe(
-      'https://cdn.example.test/simulator/host-apps/v1/artifacts/open-design/packages/open-design.zip',
+      'https://cdn.example.test/simulator/host-apps/v1/open-design.zip',
     )
     expect(catalog.packages[0]?.installation.resourceDependencies?.[0]?.downloadUrl).toBe(
-      'https://cdn.example.test/simulator/host-apps/v1/artifacts/open-design/resource-packs/open-design-runtime-node-modules/open-design-runtime-node-modules.zip',
+      'https://cdn.example.test/simulator/host-apps/v1/open-design-runtime-node-modules.zip',
     )
     expect(catalog.packages[1]?.installation.downloadUrl).toBe(
-      'https://cdn.example.test/simulator/host-apps/v1/artifacts/openscience/packages/openscience.zip',
+      'https://cdn.example.test/simulator/host-apps/v1/openscience.zip',
     )
 
     const summary = JSON.parse(readFileSync(output.sizeSummaryJsonPath, 'utf-8')) as {
@@ -291,6 +293,43 @@ describe('Host app release assembler', () => {
       }
     }
     expect(releaseManifest.provenance.buildInputs['openscience.modelsDevApiSha256']).toBe(sha256File(buildInputFile))
+  })
+
+  test('Given a runtime pack When CLI runs Then manifest includes a rewritten runtime artifact', async () => {
+    const root = makeTempDir('proma-host-app-release-runtime-')
+    const releaseDir = path.join(root, 'release')
+    const archive = writeModulePackageArchive(path.join(root, 'open-design.zip'), 'open-design', {
+      schemaVersion: 'simulator-host-app-package-provenance-v0', source: { id: 'open-design' }, warnings: [],
+    })
+    const runtimePack = writeRuntimePack(path.join(root, 'bun-darwin-arm64.zip'), {
+      id: 'bun', version: '1.3.5', platformArch: 'darwin-arm64', runtimeDirectoryName: 'bun',
+    })
+    const catalog = writeCatalog(path.join(root, 'host-app-catalog.open-design.json'), {
+      id: 'open-design', downloadUrl: pathToFileURL(archive).href, sha256: sha256File(archive), sizeBytes: statSync(archive).size,
+    })
+    const baseUrl = 'https://github.com/proma-ai/Proma/releases/download/host-apps-v1.2.3/'
+
+    const result = await runCli([
+      '--catalog', catalog,
+      '--out-dir', releaseDir,
+      '--runtime-artifact', `open-design:bun=${runtimePack}`,
+      '--base-url', baseUrl,
+      '--platform-arch', 'darwin-arm64',
+      '--json',
+    ])
+
+    expect(result.exitCode).toBe(0)
+    const manifest = JSON.parse(result.stdout) as { artifacts: Array<Record<string, unknown>>; catalogPath: string }
+    expect(manifest.artifacts).toContainEqual(expect.objectContaining({
+      ownerId: 'open-design', dependencyId: 'bun', role: 'runtime-pack',
+      relativePath: 'artifacts/open-design/runtime-packs/bun/open-design-bun-darwin-arm64.zip',
+      url: `${baseUrl}open-design-bun-darwin-arm64.zip`,
+    }))
+    const releaseCatalog = JSON.parse(readFileSync(manifest.catalogPath, 'utf-8')) as { runtimePacks: unknown[] }
+    expect(releaseCatalog.runtimePacks).toEqual([expect.objectContaining({
+      id: 'bun', version: '1.3.5', resourceDirectoryName: 'bun', manifestFileName: 'RUNTIME_PACK_MANIFEST.json',
+      artifacts: { 'darwin-arm64': expect.objectContaining({ downloadUrl: `${baseUrl}open-design-bun-darwin-arm64.zip` }) },
+    })])
   })
 
   test('Given catalog artifact sha mismatch When CLI runs Then it fails before writing a release catalog', async () => {
@@ -361,6 +400,17 @@ function writeModulePackageArchive(
     provenance,
   }, null, 2), 'utf-8'))
   zip.addFile(`${id}/SIMULATOR_RUNTIME_MANIFEST.json`, Buffer.from('{}\n', 'utf-8'))
+  zip.writeZip(filePath)
+  return filePath
+}
+
+function writeRuntimePack(filePath: string, manifest: Record<string, unknown>): string {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  const zip = new AdmZip()
+  zip.addFile(`runtimes/${manifest.runtimeDirectoryName}/${manifest.platformArch}/RUNTIME_PACK_MANIFEST.json`, Buffer.from(JSON.stringify({
+    schemaVersion: 'host-app-runtime-pack-v0', ...manifest,
+  })))
+  zip.addFile(`runtimes/${manifest.runtimeDirectoryName}/${manifest.platformArch}/bin/runtime`, Buffer.from('runtime'))
   zip.writeZip(filePath)
   return filePath
 }
