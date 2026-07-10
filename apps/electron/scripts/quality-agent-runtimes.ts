@@ -49,6 +49,7 @@ const steps = [
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-host-file-changes.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-server-request-bridge.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-host-interaction-coordinator.test.ts',
+      'apps/electron/src/main/lib/agent-runtimes/codex/codex-host-interaction-e2e.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-controller.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/codex-runtime-recovery.test.ts',
       'apps/electron/src/main/lib/agent-runtimes/codex/runtime-setup-service.test.ts',
