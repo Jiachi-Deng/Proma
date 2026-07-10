@@ -70,7 +70,7 @@ describe('Agent service runtime boundary', () => {
     expect(rebuild).not.toContain('throw')
 
     const history = functionBody('getAgentSessionRuntimeSDKMessages')
-    expect(countOccurrences(history, 'rebuildAgentPresentationIfEnabled(sessionId)')).toBe(4)
+    expect(countOccurrences(history, 'rebuildAgentPresentationIfEnabled(sessionId)')).toBe(0)
 
     const presentation = functionBody('getAgentSessionPresentationItems')
     expect(presentation).toContain('await rebuildAgentPresentationIfEnabled(sessionId)')

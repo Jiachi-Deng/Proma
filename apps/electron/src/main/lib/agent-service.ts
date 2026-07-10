@@ -657,20 +657,17 @@ export async function getAgentSessionRuntimeSDKMessages(
 ): Promise<SDKMessage[]> {
   const cached = getAgentSessionSDKMessages(sessionId)
   if (!runtimeFeaturePolicy.agentRuntimeRouter || !codexRuntimeHost) {
-    await rebuildAgentPresentationIfEnabled(sessionId)
     return cached
   }
 
   const binding = getAgentSessionMeta(sessionId)?.runtimeBinding
   if (binding?.kind !== 'codex-app-server') {
-    await rebuildAgentPresentationIfEnabled(sessionId)
     return cached
   }
   if (runtimeRouter.isActive(sessionId)) return cached
 
   const recovered = await codexRuntimeHost.recoverSession(sessionId)
   if (!needsProjectionRebuild(cached, recovered.messages)) {
-    await rebuildAgentPresentationIfEnabled(sessionId)
     return recovered.messages
   }
 
@@ -678,7 +675,6 @@ export async function getAgentSessionRuntimeSDKMessages(
   // the cache so a turn that started meanwhile keeps sole ownership of appends.
   if (runtimeRouter.isActive(sessionId)) return getAgentSessionSDKMessages(sessionId)
   replaceAgentSessionSDKMessages(sessionId, recovered.messages)
-  await rebuildAgentPresentationIfEnabled(sessionId)
   return recovered.messages
 }
 
