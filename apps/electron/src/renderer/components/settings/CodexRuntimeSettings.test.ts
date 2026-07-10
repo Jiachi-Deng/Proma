@@ -5,10 +5,13 @@ import type {
   AgentSessionMeta,
   CodexRuntimeInstallProgressPayload,
   CodexRuntimeLoginCompletion,
+  CodexRuntimeMcpAuthStatus,
+  CodexRuntimeMcpServerStatus,
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import {
   applyCodexRuntimeBindingToSessions,
+  canStartCodexRuntimeMcpOAuth,
   canSubmitCodexRuntimeApiKeyLogin,
   canAttemptCodexRuntimeSessionBinding,
   formatCodexRuntimeByteCount,
@@ -17,6 +20,9 @@ import {
   getCodexRuntimeInstallProgressPercent,
   getCodexRuntimeLoginCompletionError,
   getCodexRuntimeLoginWaitErrorMessage,
+  getCodexRuntimeMcpAuthStatusLabel,
+  getCodexRuntimeMcpErrorMessage,
+  getCodexRuntimeMcpSessionTarget,
   shouldRenderCodexRuntimeSettings,
 } from './CodexRuntimeSettings'
 
@@ -231,6 +237,110 @@ describe('Codex Runtime API Key source boundary', () => {
   })
 })
 
+describe('Codex Runtime MCP capability gate', () => {
+  const capableBinding: AgentRuntimeBinding = {
+    schemaVersion: 1,
+    kind: 'codex-app-server',
+    profileId: 'profile-1',
+    providerSessionId: 'thread-1',
+    adapterVersion: '2',
+    capabilitySetVersion: 'codex-capabilities-v2',
+    boundAt: 1,
+  }
+
+  test('shows MCP only for the current v2 Codex session with a provider thread', () => {
+    const sessions = [
+      { id: 'session-1', runtimeBinding: capableBinding },
+      { id: 'session-2', runtimeBinding: { ...capableBinding, providerSessionId: 'thread-2' } },
+    ] as AgentSessionMeta[]
+
+    expect(getCodexRuntimeMcpSessionTarget(sessions, 'session-1')).toEqual({
+      sessionId: 'session-1',
+      providerSessionId: 'thread-1',
+      key: JSON.stringify(['session-1', 'thread-1']),
+    })
+    expect(getCodexRuntimeMcpSessionTarget(sessions, 'session-missing')).toBeNull()
+    expect(getCodexRuntimeMcpSessionTarget(sessions, null)).toBeNull()
+  })
+
+  test('hides MCP for Claude, older capabilities, and a missing provider thread', () => {
+    const createSession = (binding: AgentRuntimeBinding): AgentSessionMeta => ({
+      id: 'session-1',
+      runtimeBinding: binding,
+    }) as AgentSessionMeta
+
+    expect(getCodexRuntimeMcpSessionTarget([
+      createSession({ ...capableBinding, kind: 'claude-sdk' }),
+    ], 'session-1')).toBeNull()
+    expect(getCodexRuntimeMcpSessionTarget([
+      createSession({ ...capableBinding, capabilitySetVersion: 'codex-workspace-write-v1' }),
+    ], 'session-1')).toBeNull()
+    expect(getCodexRuntimeMcpSessionTarget([
+      createSession({ ...capableBinding, providerSessionId: undefined }),
+    ], 'session-1')).toBeNull()
+    expect(getCodexRuntimeMcpSessionTarget([
+      createSession({ ...capableBinding, providerSessionId: '   ' }),
+    ], 'session-1')).toBeNull()
+  })
+})
+
+describe('Codex Runtime MCP login affordance', () => {
+  test('allows login only for a not-logged-in server while no operation is active', () => {
+    expect(canStartCodexRuntimeMcpOAuth(createMcpServer('notLoggedIn'), false)).toBe(true)
+    expect(canStartCodexRuntimeMcpOAuth(createMcpServer('notLoggedIn'), true)).toBe(false)
+    expect(canStartCodexRuntimeMcpOAuth(createMcpServer('oAuth'), false)).toBe(false)
+    expect(canStartCodexRuntimeMcpOAuth(createMcpServer('bearerToken'), false)).toBe(false)
+    expect(canStartCodexRuntimeMcpOAuth(createMcpServer('unsupported'), false)).toBe(false)
+    expect(canStartCodexRuntimeMcpOAuth(null, false)).toBe(false)
+  })
+
+  test('uses explicit Chinese authentication labels', () => {
+    expect(getCodexRuntimeMcpAuthStatusLabel('notLoggedIn')).toBe('未登录')
+    expect(getCodexRuntimeMcpAuthStatusLabel('oAuth')).toBe('OAuth 已登录')
+    expect(getCodexRuntimeMcpAuthStatusLabel('bearerToken')).toBe('Bearer Token 已配置')
+    expect(getCodexRuntimeMcpAuthStatusLabel('unsupported')).toBe('不支持 OAuth 认证')
+  })
+
+  test('keeps MCP failures generic', () => {
+    const providerDetails = 'https://secret.example/callback?token=secret stderr=/tmp/codex.log'
+    for (const operation of ['status', 'login', 'cancel'] as const) {
+      const message = getCodexRuntimeMcpErrorMessage(operation)
+      expect(message).not.toContain(providerDetails)
+      expect(message).not.toContain('https://')
+      expect(message).not.toContain('token=')
+      expect(message).not.toContain('stderr')
+    }
+  })
+})
+
+describe('Codex Runtime MCP source boundary', () => {
+  test('gates the section with the derived current-session target', () => {
+    expect(source).toContain('getCodexRuntimeMcpSessionTarget(agentSessions, currentSessionId)')
+    expect(source).toContain('{mcpTarget && (')
+    expect(source).toContain("binding.capabilitySetVersion !== 'codex-capabilities-v2'")
+    expect(source).toContain("binding.kind !== 'codex-app-server'")
+    expect(source).toContain('binding.providerSessionId?.trim()')
+  })
+
+  test('starts, waits, refreshes, and cancels through trusted preload methods', () => {
+    const handler = sourceSlice('const handleStartMcpOAuth', '\n  const handleCancelMcpOAuth')
+    const startIndex = handler.indexOf('await window.electronAPI.startCodexRuntimeMcpOAuth(input)')
+    const waitIndex = handler.indexOf('await window.electronAPI.waitForCodexRuntimeMcpOAuth(input)')
+
+    expect(startIndex).toBeGreaterThanOrEqual(0)
+    expect(waitIndex).toBeGreaterThan(startIndex)
+    expect(handler).toContain('await refreshMcpServers(target)')
+    expect(source).toContain('.cancelCodexRuntimeMcpOAuth(activeMcpOAuth.input)')
+    expect(source).toContain('.getCodexRuntimeMcpStatus(input)')
+  })
+
+  test('never handles an authorization URL in the renderer', () => {
+    expect(source).not.toMatch(/authorizationUrl|authUrl/)
+    expect(source).not.toMatch(/window\.open|openExternal|location\.(?:assign|replace|href)/)
+    expect(source).not.toMatch(/console\./)
+  })
+})
+
 function sourceSlice(startMarker: string, endMarker: string): string {
   const start = source.indexOf(startMarker)
   const end = source.indexOf(endMarker, start)
@@ -265,4 +375,13 @@ function createCompletion(
   status: CodexRuntimeLoginCompletion['status'],
 ): CodexRuntimeLoginCompletion {
   return { status }
+}
+
+function createMcpServer(authStatus: CodexRuntimeMcpAuthStatus): CodexRuntimeMcpServerStatus {
+  return {
+    name: 'docs',
+    connected: false,
+    authStatus,
+    toolNames: [],
+  }
 }
