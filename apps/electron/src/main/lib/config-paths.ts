@@ -5,7 +5,7 @@
  * 所有用户配置存储在 ~/.proma/ 目录下。
  */
 
-import { join, basename } from 'node:path'
+import { basename, isAbsolute, join, parse, resolve } from 'node:path'
 import { mkdirSync, existsSync, cpSync, rmSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 
@@ -20,6 +20,38 @@ import { homedir } from 'node:os'
  * 3. 兜底 '.proma'
  */
 let _configDirName: string | undefined
+let _configDir: string | undefined
+
+export const PROMA_CONFIG_DIR_ENV = 'PROMA_CONFIG_DIR'
+
+export function resolvePromaConfigDir(
+  options: {
+    env?: Readonly<NodeJS.ProcessEnv>
+    homeDir?: string
+    configDirName?: string
+  } = {},
+): string {
+  const env = options.env ?? process.env
+  const override = env[PROMA_CONFIG_DIR_ENV]
+  if (override !== undefined) {
+    if (!override || override.trim() !== override) {
+      throw new Error(`${PROMA_CONFIG_DIR_ENV} must be a non-empty path without surrounding whitespace`)
+    }
+    if (!isAbsolute(override)) {
+      throw new Error(`${PROMA_CONFIG_DIR_ENV} must be an absolute path`)
+    }
+    const resolved = resolve(override)
+    if (resolved === parse(resolved).root) {
+      throw new Error(`${PROMA_CONFIG_DIR_ENV} cannot be a filesystem root`)
+    }
+    return resolved
+  }
+
+  return join(
+    options.homeDir ?? homedir(),
+    options.configDirName ?? getConfigDirName(),
+  )
+}
 
 export function getConfigDirName(): string {
   if (_configDirName === undefined) {
@@ -46,14 +78,19 @@ export function getConfigDirName(): string {
  * 如果目录不存在则自动创建。
  */
 export function getConfigDir(): string {
-  const configDir = join(homedir(), getConfigDirName())
-
-  if (!existsSync(configDir)) {
-    mkdirSync(configDir, { recursive: true })
-    console.log(`[配置] 已创建配置目录: ${configDir}`)
+  if (_configDir === undefined) {
+    _configDir = resolvePromaConfigDir()
+    if (process.env[PROMA_CONFIG_DIR_ENV] !== undefined) {
+      console.log(`[配置] 使用覆盖目录: ${_configDir}`)
+    }
   }
 
-  return configDir
+  if (!existsSync(_configDir)) {
+    mkdirSync(_configDir, { recursive: true, mode: 0o700 })
+    console.log(`[配置] 已创建配置目录: ${_configDir}`)
+  }
+
+  return _configDir
 }
 
 /**

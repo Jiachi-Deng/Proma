@@ -13,6 +13,7 @@ const steps = [
       'test',
       'packages/shared/src/types/agent-runtime.test.ts',
       'packages/shared/src/types/codex-runtime.test.ts',
+      'apps/electron/src/main/lib/config-paths.test.ts',
       'apps/electron/src/main/lib/agent-orchestrator-env-boundary.test.ts',
       'apps/electron/src/main/lib/agent-session-manager.test.ts',
       'apps/electron/src/main/lib/agent-service-runtime-boundary.test.ts',
