@@ -59,13 +59,14 @@ import {
   resolveAgentSessionRuntimeBinding,
   updateAgentSessionMeta,
 } from './agent-session-manager'
-import { getAgentWorkspace } from './agent-workspace-manager'
+import { getAgentWorkspace, getWorkspaceMcpConfig } from './agent-workspace-manager'
 import { setAgentStopper, setHeadlessAgentRunner } from './agent-headless-runner-registry'
 import { ClaudeRuntimeController } from './agent-runtimes/claude/claude-runtime-controller'
 import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
-  CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
 } from './agent-runtimes/codex/codex-runtime-controller'
+import { adaptWorkspaceMcpConfigToCodexMcpServers } from './agent-runtimes/codex/codex-mcp-config'
 import { createCodexRuntimeHost } from './agent-runtimes/codex/codex-runtime-host'
 import { needsProjectionRebuild } from './agent-runtimes/codex/codex-runtime-recovery'
 import type { CodexRuntimeInstallProgress } from './agent-runtimes/codex/artifacts'
@@ -151,7 +152,11 @@ function persistCodexProviderSessionBinding(
   return attachAgentSessionProviderSessionId(sessionId, binding.providerSessionId)
 }
 
-function resolveCodexRunConfig(input: AgentSendInput): { cwd: string; model?: string } {
+function resolveCodexRunConfig(input: AgentSendInput): {
+  cwd: string
+  model?: string
+  mcpServers?: ReturnType<typeof adaptWorkspaceMcpConfigToCodexMcpServers>
+} {
   const session = getAgentSessionMeta(input.sessionId)
   if (!session) throw new Error(`Agent 会话不存在: ${input.sessionId}`)
   const workspaceId = session.workspaceId
@@ -191,9 +196,16 @@ function resolveCodexRunConfig(input: AgentSendInput): { cwd: string; model?: st
     'Codex canonical session workspace',
   )
 
+  const binding = resolveAgentSessionRuntimeBinding(session)
+  const mcpServers = binding.kind === 'codex-app-server'
+    && binding.capabilitySetVersion === CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
+    ? adaptWorkspaceMcpConfigToCodexMcpServers(getWorkspaceMcpConfig(workspace.slug))
+    : undefined
+
   return {
     cwd: canonicalSessionRoot,
     ...(input.modelId ? { model: input.modelId } : {}),
+    ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
   }
 }
 
@@ -438,7 +450,7 @@ export async function bindInternalCodexRuntimeSession(
     protocolVersion: CODEX_APP_SERVER_PROTOCOL.protocolVersion,
     adapterVersion: CODEX_APP_SERVER_PROTOCOL.adapterVersion,
     capabilitySetVersion: runtimeFeaturePolicy.codexWorkspaceWrite
-      ? CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION
+      ? CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
       : CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
     boundAt: Date.now(),
   })

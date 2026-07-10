@@ -129,6 +129,12 @@ describe('Agent service runtime boundary', () => {
     expect(resolver).not.toContain('process.cwd()')
     expect(resolver).not.toContain('input.channelId')
     expect(resolver).toContain('input.modelId')
+    expect(resolver).toContain('resolveAgentSessionRuntimeBinding(session)')
+    expect(resolver).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
+    expect(resolver).toContain('getWorkspaceMcpConfig(workspace.slug)')
+    expect(resolver).toContain('adaptWorkspaceMcpConfigToCodexMcpServers')
+    expect(resolver).toContain('Object.keys(mcpServers).length > 0')
+    expect(resolver).not.toContain('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION')
   })
 
   test('keeps Claude runWithCallbacks while Codex uses the hidden host controller', () => {
@@ -200,10 +206,10 @@ describe('Agent service runtime boundary', () => {
     expect(binding).toContain('isRuntimeSessionActive(sessionId)')
     expect(binding).toContain('只能绑定空会话')
     expect(binding).toContain('runtimeFeaturePolicy.codexWorkspaceWrite')
-    expect(binding).toContain('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION')
+    expect(binding).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
     expect(binding).toContain('CODEX_READ_ONLY_CAPABILITY_SET_VERSION')
     expect(binding.indexOf('meta.runtimeBinding !== undefined')).toBeLessThan(
-      binding.indexOf('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION'),
+      binding.indexOf('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION'),
     )
   })
 })
