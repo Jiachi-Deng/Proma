@@ -12,6 +12,7 @@ mock.module('../../agent-service', () => ({
   cancelCodexRuntimeInstall: () => { throw new Error('unexpected default service') },
   getCodexRuntimeSetupSnapshot: async () => { throw new Error('unexpected default service') },
   installCodexRuntime: async () => { throw new Error('unexpected default service') },
+  loginCodexWithApiKey: async () => { throw new Error('unexpected default service') },
   logoutCodexAccount: async () => { throw new Error('unexpected default service') },
   refreshCodexAccount: async () => { throw new Error('unexpected default service') },
   startCodexChatgptLogin: async () => { throw new Error('unexpected default service') },
@@ -27,6 +28,7 @@ const SETUP_CHANNELS = [
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL,
+  AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT,
   AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION,
@@ -64,6 +66,9 @@ describe('Codex Runtime trusted setup IPC', () => {
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START)
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT, 'login-1')
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL, 'login-1')
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN, {
+      apiKey: 'sk-test-only-secret',
+    })
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH)
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT)
     await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION, {
@@ -78,6 +83,7 @@ describe('Codex Runtime trusted setup IPC', () => {
       'login-start',
       'login-wait:login-1',
       'login-cancel:login-1',
+      'api-key-login',
       'account-refresh',
       'logout',
       'bind:session-1:profile-1',
@@ -91,6 +97,23 @@ describe('Codex Runtime trusted setup IPC', () => {
         totalBytes: 2,
       },
     }])
+  })
+
+  test('validates API Key input only after sender trust and never retains the secret', async () => {
+    const harness = createHarness(() => true)
+
+    await expect(harness.invoke(
+      AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN,
+      { apiKey: 'contains whitespace' },
+    )).rejects.toThrow('API Key 无效')
+    expect(harness.calls).toEqual([])
+
+    await harness.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN, {
+      apiKey: 'sk-ephemeral-secret',
+    })
+    expect(harness.calls).toEqual(['api-key-login'])
+    expect(JSON.stringify({ calls: harness.calls, sent: harness.sent }))
+      .not.toContain('ephemeral-secret')
   })
 
   test('requires an explicit trusted sender predicate', () => {
@@ -152,6 +175,10 @@ function createHarness(isTrustedSender: (event: IpcMainInvokeEvent) => boolean):
     },
     async cancelChatgptLogin(loginId) {
       calls.push(`login-cancel:${loginId}`)
+    },
+    async loginWithApiKey() {
+      calls.push('api-key-login')
+      return snapshot
     },
     async refreshAccount() {
       calls.push('account-refresh')

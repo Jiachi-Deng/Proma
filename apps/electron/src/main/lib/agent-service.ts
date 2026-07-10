@@ -382,6 +382,14 @@ export function cancelCodexChatgptLogin(loginId: string): Promise<void> {
   return requireCodexRuntimeHost().setup.cancelLogin(loginId)
 }
 
+export async function loginCodexWithApiKey(
+  apiKey: string,
+): Promise<CodexRuntimeSetupSnapshot> {
+  const host = requireCodexRuntimeHost()
+  await host.setup.loginWithApiKey(apiKey)
+  return publicCodexRuntimeSetupSnapshot(await host.setup.snapshot())
+}
+
 export async function refreshCodexAccount(): Promise<CodexRuntimeSetupSnapshot> {
   const host = requireCodexRuntimeHost()
   await host.setup.readAccount()

@@ -93,6 +93,7 @@ import type {
   AgentSessionReferenceSearchInput,
   AgentSessionReferenceSearchResult,
   AgentRuntimeBinding,
+  CodexRuntimeApiKeyLoginInput,
   CodexRuntimeBindSessionInput,
   CodexRuntimeInstallProgressPayload,
   CodexRuntimeLoginCompletion,
@@ -509,6 +510,7 @@ export interface ElectronAPI {
   startCodexChatgptLogin: () => Promise<CodexRuntimeLoginStartResult>
   waitForCodexChatgptLogin: (loginId: string) => Promise<CodexRuntimeLoginCompletion>
   cancelCodexChatgptLogin: (loginId: string) => Promise<void>
+  loginCodexWithApiKey: (apiKey: string) => Promise<CodexRuntimeSetupSnapshot>
   refreshCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
   logoutCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
   bindCodexRuntimeSession: (input: CodexRuntimeBindSessionInput) => Promise<AgentRuntimeBinding>
@@ -1613,6 +1615,11 @@ const electronAPI: ElectronAPI = {
 
   cancelCodexChatgptLogin: (loginId: string) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL, loginId)
+  },
+
+  loginCodexWithApiKey: (apiKey: string) => {
+    const input: CodexRuntimeApiKeyLoginInput = { apiKey }
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN, input)
   },
 
   refreshCodexAccount: () => {

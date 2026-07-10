@@ -8,6 +8,7 @@ import type {
   CodexRuntimeSetupSnapshot,
 } from '@proma/shared'
 import {
+  parseCodexRuntimeApiKeyLoginInput,
   parseCodexRuntimeBindSessionInput,
   parseCodexRuntimeOpaqueId,
   toRendererInstallProgress,
@@ -18,6 +19,7 @@ import {
   cancelCodexRuntimeInstall,
   getCodexRuntimeSetupSnapshot,
   installCodexRuntime,
+  loginCodexWithApiKey,
   logoutCodexAccount,
   refreshCodexAccount,
   startCodexChatgptLogin,
@@ -35,6 +37,7 @@ export interface CodexRuntimeIpcService {
   startChatgptLogin(): Promise<CodexRuntimeLoginStartResult>
   waitForChatgptLogin(loginId: string): Promise<CodexRuntimeLoginCompletion>
   cancelChatgptLogin(loginId: string): Promise<void>
+  loginWithApiKey(apiKey: string): Promise<CodexRuntimeSetupSnapshot>
   refreshAccount(): Promise<CodexRuntimeSetupSnapshot>
   logoutAccount(): Promise<CodexRuntimeSetupSnapshot>
   bindSession(sessionId: string, profileId: string): Promise<AgentRuntimeBinding>
@@ -53,6 +56,7 @@ const defaultService: CodexRuntimeIpcService = {
   startChatgptLogin: startCodexChatgptLogin,
   waitForChatgptLogin: waitForCodexChatgptLogin,
   cancelChatgptLogin: cancelCodexChatgptLogin,
+  loginWithApiKey: loginCodexWithApiKey,
   refreshAccount: refreshCodexAccount,
   logoutAccount: logoutCodexAccount,
   bindSession: bindInternalCodexRuntimeSession,
@@ -130,6 +134,15 @@ export function registerCodexRuntimeIpc(options: RegisterCodexRuntimeIpcOptions)
     async (event, loginId: unknown): Promise<void> => {
       assertTrustedSender(event, options.isTrustedSender)
       return service.cancelChatgptLogin(parseCodexRuntimeOpaqueId(loginId, 'loginId'))
+    },
+  )
+
+  runtimeIpc.handle(
+    AGENT_IPC_CHANNELS.CODEX_RUNTIME_API_KEY_LOGIN,
+    async (event, input: unknown): Promise<CodexRuntimeSetupSnapshot> => {
+      assertTrustedSender(event, options.isTrustedSender)
+      const parsed = parseCodexRuntimeApiKeyLoginInput(input)
+      return service.loginWithApiKey(parsed.apiKey)
     },
   )
 
