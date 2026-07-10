@@ -2,10 +2,13 @@ import type {
   CodexRuntimeApiKeyLoginInput,
   CodexRuntimeBindSessionInput,
   CodexRuntimeInstallProgressPayload,
+  CodexRuntimeMcpOAuthInput,
+  CodexRuntimeMcpStatusInput,
 } from '@proma/shared'
 import type { CodexRuntimeInstallProgress } from './artifacts'
 
 const MAX_CODEX_API_KEY_LENGTH = 8 * 1024
+const CODEX_MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u
 
 export function toRendererInstallProgress(
   progress: CodexRuntimeInstallProgress,
@@ -53,6 +56,37 @@ export function parseCodexRuntimeApiKeyLoginInput(
     throw new TypeError('Codex Runtime API Key 无效')
   }
   return { apiKey: value.apiKey }
+}
+
+export function parseCodexRuntimeMcpStatusInput(
+  value: unknown,
+): CodexRuntimeMcpStatusInput {
+  if (!isRecord(value)) throw new TypeError('Codex Runtime MCP status input 必须是对象')
+  const keys = Object.keys(value)
+  if (keys.length !== 1 || keys[0] !== 'sessionId') {
+    throw new TypeError('Codex Runtime MCP status input 字段无效')
+  }
+  return {
+    sessionId: parseCodexRuntimeOpaqueId(value.sessionId, 'sessionId'),
+  }
+}
+
+export function parseCodexRuntimeMcpOAuthInput(
+  value: unknown,
+): CodexRuntimeMcpOAuthInput {
+  if (!isRecord(value)) throw new TypeError('Codex Runtime MCP OAuth input 必须是对象')
+  const keys = Object.keys(value)
+  if (keys.length !== 2 || !keys.includes('sessionId') || !keys.includes('serverName')) {
+    throw new TypeError('Codex Runtime MCP OAuth input 字段无效')
+  }
+  const serverName = value.serverName
+  if (typeof serverName !== 'string' || !CODEX_MCP_SERVER_NAME_PATTERN.test(serverName)) {
+    throw new TypeError('Codex Runtime MCP serverName 无效')
+  }
+  return {
+    sessionId: parseCodexRuntimeOpaqueId(value.sessionId, 'sessionId'),
+    serverName,
+  }
 }
 
 export function parseCodexRuntimeOpaqueId(value: unknown, label: string): string {

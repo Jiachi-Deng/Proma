@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import {
   parseCodexRuntimeApiKeyLoginInput,
   parseCodexRuntimeBindSessionInput,
+  parseCodexRuntimeMcpOAuthInput,
+  parseCodexRuntimeMcpStatusInput,
   parseCodexRuntimeOpaqueId,
   toRendererInstallProgress,
 } from './codex-runtime-ipc-contract'
@@ -72,6 +74,32 @@ describe('Codex runtime IPC contract', () => {
         expect((error as Error).message).not.toContain(apiKey)
         expect((error as Error).message).not.toContain('profile-secret')
       }
+    }
+  })
+
+  test('accepts exact MCP status and OAuth inputs with a closed server-name grammar', () => {
+    expect(parseCodexRuntimeMcpStatusInput({ sessionId: 'session-1' })).toEqual({
+      sessionId: 'session-1',
+    })
+    expect(parseCodexRuntimeMcpOAuthInput({
+      sessionId: 'session-1',
+      serverName: 'github_tools-1',
+    })).toEqual({
+      sessionId: 'session-1',
+      serverName: 'github_tools-1',
+    })
+
+    for (const value of [
+      null,
+      {},
+      { sessionId: 'session-1', extra: true },
+      { sessionId: 'session-1', serverName: '' },
+      { sessionId: 'session-1', serverName: 'has space' },
+      { sessionId: 'session-1', serverName: '-leading' },
+      { sessionId: 'session-1', serverName: `a${'b'.repeat(64)}` },
+      { sessionId: 'session-1', serverName: 'safe', token: 'must-not-parse' },
+    ]) {
+      expect(() => parseCodexRuntimeMcpOAuthInput(value)).toThrow()
     }
   })
 })
