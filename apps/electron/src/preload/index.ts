@@ -115,6 +115,8 @@ import type {
   WeChatBridgeState,
   AgentQueueMessageInput,
   PendingRequestsSnapshot,
+  AgentHostInteractionRequest,
+  AgentHostInteractionResponse,
   Automation,
   CreateAutomationInput,
   UpdateAutomationInput,
@@ -685,6 +687,14 @@ export interface ElectronAPI {
 
   /** 获取所有待处理的交互请求快照（渲染进程重载后恢复状态） */
   getPendingRequests: () => Promise<PendingRequestsSnapshot>
+
+  /** 获取 Host Runtime 待处理交互快照；主进程会再次校验可信主窗口。 */
+  getPendingHostInteractions: (sessionId?: string) => Promise<AgentHostInteractionRequest[]>
+
+  /** 响应 Host Runtime 交互；仅返回是否成功 claim。 */
+  respondHostInteraction: (
+    response: AgentHostInteractionResponse,
+  ) => Promise<{ accepted: boolean }>
 
   // ===== Agent 附件 =====
 
@@ -1873,6 +1883,20 @@ const electronAPI: ElectronAPI = {
   // 待处理请求恢复
   getPendingRequests: () => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_PENDING_REQUESTS)
+  },
+
+  getPendingHostInteractions: (sessionId?: string) => {
+    return ipcRenderer.invoke(
+      AGENT_IPC_CHANNELS.HOST_INTERACTION_PENDING_SNAPSHOT,
+      sessionId,
+    ) as Promise<AgentHostInteractionRequest[]>
+  },
+
+  respondHostInteraction: (response: AgentHostInteractionResponse) => {
+    return ipcRenderer.invoke(
+      AGENT_IPC_CHANNELS.HOST_INTERACTION_RESPOND,
+      response,
+    ) as Promise<{ accepted: boolean }>
   },
 
   // 工作区文件变化通知

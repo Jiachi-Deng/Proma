@@ -42,6 +42,7 @@ import {
   agentSessionPathMapAtom,
   agentDiffRefreshVersionAtom,
   askUserDraftsAtom,
+  allPendingHostInteractionRequestsAtom,
 } from '@/atoms/agent-atoms'
 import {
   notificationsEnabledAtom,
@@ -63,6 +64,11 @@ import { upsertAgentSession, mergeFetchedAgentSessions } from '@/lib/agent-sessi
 import { getAgentCompletionMarkers } from '@/lib/agent-completion-presence'
 import { getPlanModeChangeFromToolName, updatePlanModeSessionSet } from '@/lib/agent-plan-mode'
 import { isCodexTransientSDKMessage } from '@/lib/agent-runtime-message-policy'
+import {
+  removeResolvedHostInteraction,
+  replaceHostInteractionSnapshot,
+  upsertHostInteractionRequest,
+} from '@/lib/host-interaction-state'
 
 /** 触发右侧文件浏览器自动定位的写入类工具集合 */
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Update'])
@@ -365,6 +371,8 @@ export function useGlobalAgentListeners(): void {
     const pendingWriteTools = new Map<string, { path: string; sessionId: string }>()
     /** 正在执行的 git 突变 Bash 命令：toolUseId → sessionId（完成后触发 diff 刷新） */
     const pendingGitMutateTools = new Map<string, string>()
+    let hostInteractionEventVersion = 0
+    let disposed = false
 
     /** 构建导航到指定会话的回调 */
     const makeNavigateToSession = (sessionId: string, sessionTitle: string) => () => {
@@ -605,6 +613,30 @@ export function useGlobalAgentListeners(): void {
           window.electronAPI.listAgentSessions()
             .then((sessions) => store.set(agentSessionsAtom, (prev) => mergeFetchedAgentSessions(prev, sessions)))
             .catch(console.error)
+        }
+
+        if (payload.kind === 'proma_event'
+          && payload.event.type === 'host_interaction_requested') {
+          const hostRequestEvent = payload.event
+          hostInteractionEventVersion += 1
+          store.set(allPendingHostInteractionRequestsAtom, (prev) => (
+            upsertHostInteractionRequest(prev, hostRequestEvent.request)
+          ))
+          sendBlockingNotification(
+            sessionId,
+            hostRequestEvent.request.interaction.kind === 'user_input'
+              ? 'Agent 需要你的输入'
+              : 'Agent 需要你的确认',
+            'Agent 正在等待你处理一项请求',
+            'permissionRequest',
+          )
+        } else if (payload.kind === 'proma_event'
+          && payload.event.type === 'host_interaction_resolved') {
+          const hostResolvedEvent = payload.event
+          hostInteractionEventVersion += 1
+          store.set(allPendingHostInteractionRequestsAtom, (prev) => (
+            removeResolvedHostInteraction(prev, hostResolvedEvent)
+          ))
         }
 
         // 如果收到未知会话的事件（跨工作区场景），立即刷新会话列表
@@ -921,6 +953,23 @@ export function useGlobalAgentListeners(): void {
       }
     )
 
+    const recoverHostInteractionSnapshot = async (): Promise<void> => {
+      // 事件可能与 invoke response 交错；只有一次无事件穿插的快照才可覆盖本地状态。
+      for (let attempt = 0; attempt < 3 && !disposed; attempt += 1) {
+        const versionBeforeRequest = hostInteractionEventVersion
+        const snapshot = await window.electronAPI.getPendingHostInteractions()
+        if (disposed) return
+        if (versionBeforeRequest !== hostInteractionEventVersion) continue
+        store.set(allPendingHostInteractionRequestsAtom, (prev) => (
+          replaceHostInteractionSnapshot(prev, snapshot)
+        ))
+        return
+      }
+    }
+    void recoverHostInteractionSnapshot().catch(() => {
+      // IPC 尚未可用时保持事件驱动状态；不暴露主进程错误细节。
+    })
+
     // ===== 2. 流式完成 =====
     const cleanupComplete = window.electronAPI.onAgentStreamComplete(
       (data: AgentStreamCompletePayload) => {
@@ -1223,6 +1272,7 @@ export function useGlobalAgentListeners(): void {
     window.addEventListener('focus', onWindowFocus)
 
     return () => {
+      disposed = true
       cleanupEvent()
       cleanupComplete()
       cleanupError()

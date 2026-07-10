@@ -8,6 +8,7 @@ describe('Dock 角标计数', () => {
       pendingPermissionCount: 0,
       pendingAskUserCount: 0,
       pendingExitPlanCount: 0,
+      pendingHostInteractionCount: 0,
     })
 
     expect(count).toBe(0)
@@ -19,9 +20,10 @@ describe('Dock 角标计数', () => {
       pendingPermissionCount: 3,
       pendingAskUserCount: 1,
       pendingExitPlanCount: 1,
+      pendingHostInteractionCount: 2,
     })
 
-    expect(count).toBe(7)
+    expect(count).toBe(9)
   })
 
   test('given requests grouped by session when counting pending requests then sums all queues', () => {

@@ -13,6 +13,8 @@ export interface DockBadgeCountInput {
   pendingAskUserCount: number
   /** 待审批计划请求数量 */
   pendingExitPlanCount: number
+  /** 待处理 Host Runtime 交互数量 */
+  pendingHostInteractionCount: number
 }
 
 /** 统计按会话分组的待处理请求数量 */
@@ -31,6 +33,7 @@ export function calculateDockBadgeCount(input: DockBadgeCountInput): number {
     input.unviewedCompletedCount
       + input.pendingPermissionCount
       + input.pendingAskUserCount
-      + input.pendingExitPlanCount,
+      + input.pendingExitPlanCount
+      + input.pendingHostInteractionCount,
   )
 }

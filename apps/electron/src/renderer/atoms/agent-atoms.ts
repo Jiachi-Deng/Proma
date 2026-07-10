@@ -11,6 +11,7 @@ import type { AgentSessionMeta, AgentEvent, AgentWorkspace, AgentPendingFile, Re
 import { PROMA_DEFAULT_PERMISSION_MODE } from '@proma/shared'
 import { calculateDockBadgeCount, countPendingRequests } from '@/lib/dock-badge-count'
 import type { AgentQueuedMessage } from '@/lib/agent-message-queue'
+import type { HostInteractionPendingState } from '@/lib/host-interaction-state'
 
 /** 活动状态 */
 export type ActivityStatus = 'pending' | 'running' | 'completed' | 'error' | 'backgrounded'
@@ -501,6 +502,9 @@ export const pendingAskUserRequestsAtom = atom(
 /** 待处理的 ExitPlanMode 请求 Map — 以 sessionId 为 key */
 export const allPendingExitPlanRequestsAtom = atom<Map<string, readonly ExitPlanModeRequest[]>>(new Map())
 
+/** Host Runtime 待处理交互 Map；只保存 renderer-safe request，不保存任何回答。 */
+export const allPendingHostInteractionRequestsAtom = atom<HostInteractionPendingState>(new Map())
+
 /** 当前处于 Plan 模式的会话 ID 集合 */
 export const agentPlanModeSessionsAtom = atom<Set<string>>(new Set<string>())
 
@@ -581,6 +585,7 @@ export const dockBadgeCountAtom = atom<number>((get) => {
     pendingPermissionCount: countPendingRequests(get(allPendingPermissionRequestsAtom)),
     pendingAskUserCount: countPendingRequests(get(allPendingAskUserRequestsAtom)),
     pendingExitPlanCount: countPendingRequests(get(allPendingExitPlanRequestsAtom)),
+    pendingHostInteractionCount: countPendingRequests(get(allPendingHostInteractionRequestsAtom)),
   })
 })
 
@@ -593,6 +598,7 @@ export const agentSessionIndicatorMapAtom = atom<Map<string, SessionIndicatorSta
   const pendingPerms = get(allPendingPermissionRequestsAtom)
   const pendingAskUser = get(allPendingAskUserRequestsAtom)
   const pendingExitPlan = get(allPendingExitPlanRequestsAtom)
+  const pendingHostInteractions = get(allPendingHostInteractionRequestsAtom)
   const unviewedCompleted = get(unviewedCompletedSessionIdsAtom)
 
   const map = new Map<string, SessionIndicatorStatus>()
@@ -602,7 +608,13 @@ export const agentSessionIndicatorMapAtom = atom<Map<string, SessionIndicatorSta
     const hasBlock = (pendingPerms.get(id)?.length ?? 0) > 0
       || (pendingAskUser.get(id)?.length ?? 0) > 0
       || (pendingExitPlan.get(id)?.length ?? 0) > 0
+      || (pendingHostInteractions.get(id)?.length ?? 0) > 0
     map.set(id, hasBlock ? 'blocked' : 'running')
+  }
+
+  // Renderer reload 后可能先恢复 pending snapshot，再恢复流状态；审批仍必须显示为 blocked。
+  for (const id of pendingHostInteractions.keys()) {
+    map.set(id, 'blocked')
   }
 
   for (const id of unviewedCompleted) {
