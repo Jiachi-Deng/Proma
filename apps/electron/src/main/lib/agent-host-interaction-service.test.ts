@@ -293,16 +293,27 @@ describe('AgentHostInteractionService request lifecycle', () => {
   test('stores pending before publish and accepts an immediate reentrant response', async () => {
     let pendingSeenDuringPublish: AgentHostInteractionRequest[] = []
     let reentrantResult: { accepted: boolean } | undefined
+    let createdArgs: unknown[] = []
+    const lifecycleOrder: string[] = []
     const { service, timer, events } = createHarness({
       onPublish(sessionId, event, currentService) {
         if (event.type !== 'host_interaction_requested') return
+        lifecycleOrder.push('publish')
         pendingSeenDuringPublish = currentService.listPending(sessionId)
         reentrantResult = currentService.respond(responseFor(event.request))
       },
     })
 
-    const responsePromise = service.request(context())
+    const responsePromise = service.request(context(), {
+      onCreated(...args: [string]) {
+        lifecycleOrder.push('created')
+        createdArgs = args
+        expect(service.listPending().map(({ requestId }) => requestId)).toEqual([args[0]])
+      },
+    })
 
+    expect(createdArgs).toEqual([requestedEvents(events)[0]!.requestId])
+    expect(lifecycleOrder).toEqual(['created', 'publish'])
     expect(pendingSeenDuringPublish).toHaveLength(1)
     expect(pendingSeenDuringPublish[0]!.requestId).toBe(requestedEvents(events)[0]!.requestId)
     expect(reentrantResult).toEqual({ accepted: true })
@@ -313,6 +324,31 @@ describe('AgentHostInteractionService request lifecycle', () => {
       'host_interaction_requested',
       'host_interaction_resolved',
     ])
+  })
+
+  test('atomically removes pending and suppresses publish when onCreated throws', async () => {
+    const privateFailure = 'private provider mapping payload'
+    const { service, timer, events } = createHarness({ ids: ['hook-failure-request'] })
+
+    const responsePromise = service.request(context(), {
+      onCreated(requestId) {
+        expect(requestId).toBe('hook-failure-request')
+        expect(service.listPending().map(request => request.requestId)).toEqual([requestId])
+        throw new Error(privateFailure)
+      },
+    })
+
+    try {
+      await responsePromise
+      throw new Error('Expected creation hook failure')
+    } catch (error) {
+      expect(error).toBeInstanceOf(AgentHostInteractionServiceError)
+      expect(error).toMatchObject({ code: 'creation_hook_failed' })
+      expect(String(error)).not.toContain(privateFailure)
+    }
+    expect(service.listPending()).toEqual([])
+    expect(events).toEqual([])
+    expect(timer.pendingCount()).toBe(0)
   })
 
   test('removes pending and rejects the returned Promise when requested publish throws', async () => {

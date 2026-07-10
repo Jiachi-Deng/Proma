@@ -16,6 +16,8 @@ import type {
 } from './app-server-transport'
 import {
   CodexServerRequestBridge,
+  type CodexProviderRequestMapping,
+  type CodexProviderRequestMappingLifecycle,
   type CodexServerRequestResolution,
   type CodexServerRequestResolutionInput,
   type CodexServerRequestResolver,
@@ -146,6 +148,8 @@ interface BrokerHarnessOptions {
   readonly publishThrows?: boolean
   readonly autoRespond?: boolean
   readonly resolve?: CodexServerRequestResolver
+  readonly mappingLifecycle?: CodexProviderRequestMappingLifecycle
+  readonly onPublish?: (event: AgentHostInteractionEvent) => void
 }
 
 interface CapturingResponderOptions {
@@ -167,6 +171,7 @@ function createBrokerHarness(options: BrokerHarnessOptions = {}) {
     timeoutMs: options.timeoutMs,
     publish(sessionId, event) {
       events.push({ sessionId, event: structuredClone(event) })
+      options.onPublish?.(event)
       if (options.publishThrows && event.type === 'host_interaction_requested') {
         throw new Error('publisher payload is private')
       }
@@ -189,6 +194,7 @@ function createBrokerHarness(options: BrokerHarnessOptions = {}) {
     profileId: 'profile-1',
     interactionService: service,
     resolve,
+    mappingLifecycle: options.mappingLifecycle,
   })
 
   return { bridge, events, resolverInputs, service }
@@ -273,6 +279,27 @@ function requested(events: PublishedEvent[]): AgentHostInteractionRequest[] {
     event.type === 'host_interaction_requested' ? [event.request] : [])
 }
 
+function createMappingRecorder(): {
+  readonly mapped: CodexProviderRequestMapping[]
+  readonly settled: CodexProviderRequestMapping[]
+  readonly lifecycle: CodexProviderRequestMappingLifecycle
+} {
+  const mapped: CodexProviderRequestMapping[] = []
+  const settled: CodexProviderRequestMapping[] = []
+  return {
+    mapped,
+    settled,
+    lifecycle: {
+      mapped(mapping) {
+        mapped.push(structuredClone(mapping))
+      },
+      settled(mapping) {
+        settled.push(structuredClone(mapping))
+      },
+    },
+  }
+}
+
 async function invoke(
   bridge: CodexServerRequestBridge,
   id: AppServerRequestId,
@@ -318,7 +345,11 @@ class FakeTimer implements AgentHostInteractionTimer {
 describe('CodexServerRequestBridge protocol mapping', () => {
   test('maps all four methods to renderer-safe requests and exact provider responses', async () => {
     const secret = 'only-provider-sees-this-secret'
-    const harness = createBrokerHarness({ secret })
+    const mappings = createMappingRecorder()
+    const harness = createBrokerHarness({
+      secret,
+      mappingLifecycle: mappings.lifecycle,
+    })
 
     const command = await invoke(
       harness.bridge,
@@ -426,9 +457,19 @@ describe('CodexServerRequestBridge protocol mapping', () => {
     ])
     for (const request of requested(harness.events)) {
       expect(request).not.toHaveProperty('providerRequestId')
+      expect(request).not.toHaveProperty('hostRequestId')
+      expect(request).not.toHaveProperty('profileId')
       expect(request).not.toHaveProperty('id')
     }
     expect(JSON.stringify(harness.events)).not.toContain(secret)
+    expect(JSON.stringify(mappings)).not.toContain(secret)
+    expect(mappings.mapped.map(({ providerRequestId }) => providerRequestId)).toEqual([
+      'provider-command-id',
+      42,
+      'provider-permissions-id',
+      73,
+    ])
+    expect(mappings.settled).toEqual(mappings.mapped)
   })
 
   test('maps every command and file approval action exactly', async () => {
@@ -444,7 +485,11 @@ describe('CodexServerRequestBridge protocol mapping', () => {
       'item/fileChange/requestApproval',
     ] as const) {
       for (const action of Object.keys(expected) as AgentHostApprovalAction[]) {
-        const harness = createBrokerHarness({ action })
+        const mappings = createMappingRecorder()
+        const harness = createBrokerHarness({
+          action,
+          mappingLifecycle: mappings.lifecycle,
+        })
         const envelopes = await invoke(
           harness.bridge,
           `${method}:${action}`,
@@ -455,6 +500,8 @@ describe('CodexServerRequestBridge protocol mapping', () => {
           id: `${method}:${action}`,
           result: { decision: expected[action] },
         }])
+        expect(mappings.mapped).toHaveLength(1)
+        expect(mappings.settled).toEqual(mappings.mapped)
       }
     }
   })
@@ -473,6 +520,211 @@ describe('CodexServerRequestBridge protocol mapping', () => {
     }
     expect(harness.resolverInputs).toEqual([])
     expect(harness.events).toEqual([])
+  })
+})
+
+describe('CodexServerRequestBridge private provider mapping lifecycle', () => {
+  test('maps after pending storage but before synchronous reentrant publish', async () => {
+    const order: string[] = []
+    const mapped: CodexProviderRequestMapping[] = []
+    const settled: CodexProviderRequestMapping[] = []
+    const harness = createBrokerHarness({
+      mappingLifecycle: {
+        mapped(mapping) {
+          order.push('mapped')
+          expect(Object.isFrozen(mapping)).toBe(true)
+          mapped.push(structuredClone(mapping))
+          expect(harness.service.listPending().map(request => request.requestId)).toEqual([
+            mapping.hostRequestId,
+          ])
+        },
+        settled(mapping) {
+          order.push('settled')
+          settled.push(structuredClone(mapping))
+        },
+      },
+      onPublish(event) {
+        if (event.type === 'host_interaction_requested') order.push('publish')
+      },
+    })
+
+    expect(await invoke(
+      harness.bridge,
+      'provider-string-id',
+      'item/commandExecution/requestApproval',
+      COMMAND_PARAMS,
+    )).toEqual([{
+      id: 'provider-string-id',
+      result: { decision: 'accept' },
+    }])
+
+    expect(order).toEqual(['mapped', 'publish', 'settled'])
+    expect(mapped).toEqual([{
+      profileId: 'profile-1',
+      providerRequestId: 'provider-string-id',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'command-1',
+      hostRequestId: 'host-request-1',
+    }])
+    expect(settled).toEqual(mapped)
+    expect(Object.keys(mapped[0]!).sort()).toEqual([
+      'hostRequestId',
+      'itemId',
+      'profileId',
+      'providerRequestId',
+      'threadId',
+      'turnId',
+    ])
+  })
+
+  test('keeps concurrent string and number provider request IDs isolated', async () => {
+    const mappings = createMappingRecorder()
+    const harness = createBrokerHarness({
+      autoRespond: false,
+      mappingLifecycle: mappings.lifecycle,
+    })
+    const firstResponder = capturingResponder('provider-string')
+    const secondResponder = capturingResponder(2048)
+    const firstHandle = harness.bridge.handle(
+      serverRequest(
+        'provider-string',
+        'item/commandExecution/requestApproval',
+        COMMAND_PARAMS,
+      ),
+      firstResponder.responder,
+    )
+    const secondHandle = harness.bridge.handle(
+      serverRequest(
+        2048,
+        'item/commandExecution/requestApproval',
+        {
+          ...COMMAND_PARAMS,
+          turnId: 'turn-2',
+          itemId: 'command-2',
+          startedAtMs: COMMAND_PARAMS.startedAtMs + 1,
+        },
+      ),
+      secondResponder.responder,
+    )
+
+    await waitUntil(() => harness.service.listPending().length === 2)
+    const pendingByItem = new Map(
+      harness.service.listPending().map(request => [request.itemId, request]),
+    )
+    const firstRequest = pendingByItem.get('command-1')!
+    const secondRequest = pendingByItem.get('command-2')!
+
+    expect(harness.service.respond(rendererResponse(
+      secondRequest,
+      'deny',
+      'unused-secret',
+      false,
+    ))).toEqual({ accepted: true })
+    expect(harness.service.respond(rendererResponse(
+      firstRequest,
+      'allow_once',
+      'unused-secret',
+      false,
+    ))).toEqual({ accepted: true })
+    await Promise.all([firstHandle, secondHandle])
+
+    expect(firstResponder.envelopes).toEqual([{
+      id: 'provider-string',
+      result: { decision: 'accept' },
+    }])
+    expect(secondResponder.envelopes).toEqual([{
+      id: 2048,
+      result: { decision: 'decline' },
+    }])
+    expect(mappings.mapped).toHaveLength(2)
+    expect(mappings.settled).toHaveLength(2)
+
+    const mappedByProvider = new Map(
+      mappings.mapped.map(mapping => [mapping.providerRequestId, mapping]),
+    )
+    expect(mappedByProvider.get('provider-string')).toMatchObject({
+      hostRequestId: firstRequest.requestId,
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'command-1',
+    })
+    expect(mappedByProvider.get(2048)).toMatchObject({
+      hostRequestId: secondRequest.requestId,
+      threadId: 'thread-1',
+      turnId: 'turn-2',
+      itemId: 'command-2',
+    })
+    for (const request of requested(harness.events)) {
+      expect(request).not.toHaveProperty('profileId')
+      expect(request).not.toHaveProperty('providerRequestId')
+      expect(request).not.toHaveProperty('hostRequestId')
+    }
+    for (const mapping of mappings.mapped) {
+      expect(mappings.settled.filter(settledMapping =>
+        settledMapping.providerRequestId === mapping.providerRequestId)).toEqual([mapping])
+    }
+  })
+
+  test('fails closed when mapped or settled callbacks throw without leaking callback data', async () => {
+    const privateCallbackPayload = 'private-mapping-secret'
+    const mappedSettlements: CodexProviderRequestMapping[] = []
+    const mappedFailure = createBrokerHarness({
+      mappingLifecycle: {
+        mapped() {
+          throw new Error(privateCallbackPayload)
+        },
+        settled(mapping) {
+          mappedSettlements.push(structuredClone(mapping))
+        },
+      },
+    })
+    const mappedFailureResponse = await invoke(
+      mappedFailure.bridge,
+      'mapped-failure',
+      'item/commandExecution/requestApproval',
+      COMMAND_PARAMS,
+    )
+    expect(mappedFailureResponse).toEqual([{
+      id: 'mapped-failure',
+      result: { decision: 'decline' },
+    }])
+    expect(mappedFailure.events).toEqual([])
+    expect(mappedSettlements).toHaveLength(1)
+
+    const mappedRecords: CodexProviderRequestMapping[] = []
+    let settledCalls = 0
+    const settledFailure = createBrokerHarness({
+      secret: privateCallbackPayload,
+      mappingLifecycle: {
+        mapped(mapping) {
+          mappedRecords.push(structuredClone(mapping))
+        },
+        settled() {
+          settledCalls += 1
+          throw new Error(privateCallbackPayload)
+        },
+      },
+    })
+    const settledFailureResponse = await invoke(
+      settledFailure.bridge,
+      77,
+      'item/tool/requestUserInput',
+      USER_INPUT_PARAMS,
+    )
+    expect(settledFailureResponse).toEqual([{
+      id: 77,
+      result: { answers: {} },
+    }])
+    expect(settledCalls).toBe(1)
+    expect(JSON.stringify({
+      mappedFailureResponse,
+      mappedEvents: mappedFailure.events,
+      mappedSettlements,
+      settledFailureResponse,
+      settledEvents: settledFailure.events,
+      mappedRecords,
+    })).not.toContain(privateCallbackPayload)
   })
 })
 
@@ -723,10 +975,12 @@ describe('CodexServerRequestBridge broker failures', () => {
 
   test('converts timeout and cancellation into protocol cancel responses', async () => {
     const timer = new FakeTimer()
+    const timeoutMappings = createMappingRecorder()
     const timedOut = createBrokerHarness({
       autoRespond: false,
       timer,
       timeoutMs: 10,
+      mappingLifecycle: timeoutMappings.lifecycle,
     })
     const timeoutResponder = capturingResponder('timeout')
     const timeoutHandle = timedOut.bridge.handle(
@@ -740,8 +994,14 @@ describe('CodexServerRequestBridge broker failures', () => {
       id: 'timeout',
       result: { decision: 'cancel' },
     }])
+    expect(timeoutMappings.mapped).toHaveLength(1)
+    expect(timeoutMappings.settled).toEqual(timeoutMappings.mapped)
 
-    const cancelled = createBrokerHarness({ autoRespond: false })
+    const cancelMappings = createMappingRecorder()
+    const cancelled = createBrokerHarness({
+      autoRespond: false,
+      mappingLifecycle: cancelMappings.lifecycle,
+    })
     const cancelResponder = capturingResponder('interrupted')
     const cancelHandle = cancelled.bridge.handle(
       serverRequest('interrupted', 'item/commandExecution/requestApproval', COMMAND_PARAMS),
@@ -754,6 +1014,8 @@ describe('CodexServerRequestBridge broker failures', () => {
       id: 'interrupted',
       result: { decision: 'cancel' },
     }])
+    expect(cancelMappings.mapped).toHaveLength(1)
+    expect(cancelMappings.settled).toEqual(cancelMappings.mapped)
   })
 
   test('converts disposed, publish-failed, and duplicate broker states safely', async () => {
@@ -769,7 +1031,11 @@ describe('CodexServerRequestBridge broker failures', () => {
       result: { decision: 'cancel' },
     }])
 
-    const publishFailed = createBrokerHarness({ publishThrows: true })
+    const publishFailureMappings = createMappingRecorder()
+    const publishFailed = createBrokerHarness({
+      publishThrows: true,
+      mappingLifecycle: publishFailureMappings.lifecycle,
+    })
     expect(await invoke(
       publishFailed.bridge,
       'publish-failed',
@@ -779,6 +1045,8 @@ describe('CodexServerRequestBridge broker failures', () => {
       id: 'publish-failed',
       result: { decision: 'decline' },
     }])
+    expect(publishFailureMappings.mapped).toHaveLength(1)
+    expect(publishFailureMappings.settled).toEqual(publishFailureMappings.mapped)
 
     const duplicate = createBrokerHarness({
       autoRespond: false,
@@ -834,11 +1102,16 @@ describe('CodexServerRequestBridge broker failures', () => {
   })
 
   test('never rejects when responder writes fail or were already claimed', async () => {
-    const resultFailure = createBrokerHarness()
+    const resultFailureMappings = createMappingRecorder()
+    const resultFailure = createBrokerHarness({
+      mappingLifecycle: resultFailureMappings.lifecycle,
+    })
     await expect(resultFailure.bridge.handle(
       serverRequest('result-failure', 'item/commandExecution/requestApproval', COMMAND_PARAMS),
       capturingResponder('result-failure', { rejectResult: true }).responder,
     )).resolves.toBeUndefined()
+    expect(resultFailureMappings.mapped).toHaveLength(1)
+    expect(resultFailureMappings.settled).toEqual(resultFailureMappings.mapped)
 
     const errorFailure = createBrokerHarness()
     await expect(errorFailure.bridge.handle(

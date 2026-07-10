@@ -54,6 +54,8 @@ export interface AgentHostInteractionServiceOptions {
 
 export interface AgentHostInteractionRequestOptions {
   readonly timeoutMs?: number
+  /** Main-process-only hook. It runs synchronously after pending is stored and before publish. */
+  readonly onCreated?: (requestId: string) => void
 }
 
 export interface AgentHostInteractionRespondResult {
@@ -63,11 +65,13 @@ export interface AgentHostInteractionRespondResult {
 export type AgentHostInteractionServiceErrorCode =
   | 'duplicate_request_id'
   | 'invalid_request'
+  | 'creation_hook_failed'
   | 'publish_failed'
 
 const SERVICE_ERROR_MESSAGES: Record<AgentHostInteractionServiceErrorCode, string> = {
   duplicate_request_id: 'Agent Host interaction request ID is already pending',
   invalid_request: 'Agent Host interaction request is invalid',
+  creation_hook_failed: 'Agent Host interaction request could not be initialized',
   publish_failed: 'Agent Host interaction request could not be published',
 }
 
@@ -212,7 +216,9 @@ export class AgentHostInteractionService {
     }
 
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs
-    if (!isBoundedTimeout(timeoutMs)) {
+    const onCreated = options?.onCreated
+    if (!isBoundedTimeout(timeoutMs)
+      || (onCreated !== undefined && typeof onCreated !== 'function')) {
       return Promise.reject(new AgentHostInteractionServiceError('invalid_request'))
     }
 
@@ -237,8 +243,21 @@ export class AgentHostInteractionService {
       timerScheduled: false,
     }
 
-    // 先登记再发布，确保同步 publisher 可以立即回调 respond()。
+    // 先登记、建立主进程私有映射，再发布，确保同步 publisher 可以立即回调 respond()。
     this.pendingRequests.set(request.requestId, pending)
+    if (onCreated) {
+      try {
+        onCreated(request.requestId)
+      } catch {
+        if (this.claim(pending)) {
+          pending.reject(new AgentHostInteractionServiceError('creation_hook_failed'))
+        }
+        return responsePromise
+      }
+    }
+
+    if (this.pendingRequests.get(request.requestId) !== pending) return responsePromise
+
     try {
       this.publish(request.sessionId, {
         type: 'host_interaction_requested',

@@ -3,6 +3,7 @@ import {
   parseAgentHostInteractionRequest,
   type AgentHostFileChange,
   type AgentHostInteraction,
+  type AgentHostInteractionResponse,
   type AgentHostRequestedPermissionProfile,
 } from '@proma/shared'
 import {
@@ -13,6 +14,7 @@ import {
 import type {
   AppServerRequest,
   AppServerRequestHandler,
+  AppServerRequestId,
   AppServerRequestResponder,
 } from './app-server-transport'
 import type { ServerRequest } from './protocol/0.139.0'
@@ -60,10 +62,27 @@ export type CodexServerRequestResolver = (
   CodexServerRequestResolution | null | undefined
 >
 
+export interface CodexProviderRequestMapping {
+  readonly profileId: string
+  readonly providerRequestId: AppServerRequestId
+  readonly threadId: string
+  readonly turnId: string
+  readonly itemId: string
+  readonly hostRequestId: string
+}
+
+export interface CodexProviderRequestMappingLifecycle {
+  /** Runs synchronously before the Host request is published to renderer code. */
+  readonly mapped?: (mapping: CodexProviderRequestMapping) => void
+  /** Runs exactly once before the provider response is written. */
+  readonly settled?: (mapping: CodexProviderRequestMapping) => void
+}
+
 export interface CodexServerRequestBridgeOptions {
   readonly profileId: string
   readonly interactionService: AgentHostInteractionService
   readonly resolve: CodexServerRequestResolver
+  readonly mappingLifecycle?: CodexProviderRequestMappingLifecycle
 }
 
 type SupportedMethod = Extract<
@@ -160,19 +179,27 @@ export class CodexServerRequestBridge {
   private readonly profileId: string
   private readonly interactionService: AgentHostInteractionService
   private readonly resolve: CodexServerRequestResolver
+  private readonly onProviderRequestMapped?: CodexProviderRequestMappingLifecycle['mapped']
+  private readonly onProviderRequestSettled?: CodexProviderRequestMappingLifecycle['settled']
 
   constructor(options: CodexServerRequestBridgeOptions) {
+    const mappingLifecycle = isPlainRecord(options)
+      ? options.mappingLifecycle
+      : undefined
     if (!isPlainRecord(options)
       || !isIdentifier(options.profileId)
       || !(options.interactionService instanceof Object)
       || typeof options.interactionService.request !== 'function'
-      || typeof options.resolve !== 'function') {
+      || typeof options.resolve !== 'function'
+      || !isMappingLifecycle(mappingLifecycle)) {
       throw new TypeError('Codex server request bridge options are invalid')
     }
 
     this.profileId = options.profileId
     this.interactionService = options.interactionService
     this.resolve = options.resolve
+    this.onProviderRequestMapped = mappingLifecycle?.mapped
+    this.onProviderRequestSettled = mappingLifecycle?.settled
   }
 
   readonly handle: AppServerRequestHandler = async (
@@ -183,6 +210,12 @@ export class CodexServerRequestBridge {
       const method = ownDataValue(request, 'method')
       if (typeof method !== 'string' || !SUPPORTED_METHODS.has(method)) {
         await safelyError(responder, METHOD_NOT_FOUND)
+        return
+      }
+
+      const providerRequestId = ownDataValue(request, 'id')
+      if (!isProviderRequestId(providerRequestId)) {
+        await safelyError(responder, INVALID_PARAMS)
         return
       }
 
@@ -198,7 +231,12 @@ export class CodexServerRequestBridge {
         return
       }
 
-      await this.requestInteraction(method as SupportedMethod, prepared, responder)
+      await this.requestInteraction(
+        method as SupportedMethod,
+        prepared,
+        providerRequestId,
+        responder,
+      )
     } catch {
       await safelyError(responder, INVALID_PARAMS)
     }
@@ -329,79 +367,125 @@ export class CodexServerRequestBridge {
   private async requestInteraction(
     method: SupportedMethod,
     prepared: PreparedInteraction,
+    providerRequestId: AppServerRequestId,
     responder: AppServerRequestResponder,
   ): Promise<void> {
+    let mapping: CodexProviderRequestMapping | undefined
+    let providerResult: unknown
+
     try {
-      const response = await this.interactionService.request(prepared.context)
-
-      if (method === 'item/tool/requestUserInput') {
-        if (response.type !== 'user_input' || response.action !== 'submit') {
-          await safelyResult(responder, EMPTY_USER_INPUT_RESPONSE)
-          return
-        }
-
-        const answers: ToolRequestUserInputResponse['answers'] = {}
-        for (const [questionId, values] of Object.entries(response.answers)) {
-          answers[questionId] = { answers: [...values] }
-        }
-        await safelyResult(responder, { answers } satisfies ToolRequestUserInputResponse)
-        return
-      }
-
-      if (response.type !== 'approval') {
-        await this.respondToBrokerFailure(method, responder, false)
-        return
-      }
-
-      if (method === 'item/permissions/requestApproval') {
-        if ((response.action === 'allow_once' || response.action === 'allow_session')
-          && prepared.permissionGrant) {
-          await safelyResult(responder, {
-            permissions: prepared.permissionGrant,
-            scope: response.action === 'allow_once' ? 'turn' : 'session',
-          } satisfies PermissionsRequestApprovalResponse)
-        } else {
-          await safelyResult(responder, EMPTY_PERMISSION_RESPONSE)
-        }
-        return
-      }
-
-      const decision = APPROVAL_DECISIONS[response.action]
-      if (method === 'item/commandExecution/requestApproval') {
-        await safelyResult(responder, {
-          decision: decision satisfies CommandExecutionApprovalDecision,
-        } satisfies CommandExecutionRequestApprovalResponse)
-      } else {
-        await safelyResult(responder, {
-          decision: decision satisfies FileChangeApprovalDecision,
-        } satisfies FileChangeRequestApprovalResponse)
-      }
+      const needsMapping = this.onProviderRequestMapped !== undefined
+        || this.onProviderRequestSettled !== undefined
+      const response = await this.interactionService.request(
+        prepared.context,
+        needsMapping
+          ? {
+              onCreated: (hostRequestId) => {
+                mapping = Object.freeze({
+                  profileId: this.profileId,
+                  providerRequestId,
+                  threadId: prepared.context.providerSessionId,
+                  turnId: prepared.context.turnId,
+                  itemId: prepared.context.itemId,
+                  hostRequestId,
+                })
+                const mapped = this.onProviderRequestMapped
+                if (mapped) mapped(mapping)
+              },
+            }
+          : undefined,
+      )
+      providerResult = this.projectProviderResult(method, prepared, response)
     } catch (error) {
-      await this.respondToBrokerFailure(
+      providerResult = brokerFailureResult(
         method,
-        responder,
         error instanceof AgentHostInteractionClosedError,
       )
     }
+
+    if (mapping && !this.notifyProviderRequestSettled(mapping)) {
+      providerResult = brokerFailureResult(method, false)
+    }
+    await safelyResult(responder, providerResult)
   }
 
-  private async respondToBrokerFailure(
+  private projectProviderResult(
     method: SupportedMethod,
-    responder: AppServerRequestResponder,
-    closed: boolean,
-  ): Promise<void> {
+    prepared: PreparedInteraction,
+    response: AgentHostInteractionResponse,
+  ): unknown {
     if (method === 'item/tool/requestUserInput') {
-      await safelyResult(responder, EMPTY_USER_INPUT_RESPONSE)
-      return
-    }
-    if (method === 'item/permissions/requestApproval') {
-      await safelyResult(responder, EMPTY_PERMISSION_RESPONSE)
-      return
+      if (response.type !== 'user_input' || response.action !== 'submit') {
+        return EMPTY_USER_INPUT_RESPONSE
+      }
+
+      const answers: ToolRequestUserInputResponse['answers'] = {}
+      for (const [questionId, values] of Object.entries(response.answers)) {
+        answers[questionId] = { answers: [...values] }
+      }
+      return { answers } satisfies ToolRequestUserInputResponse
     }
 
-    const decision = closed ? 'cancel' : 'decline'
-    await safelyResult(responder, { decision })
+    if (response.type !== 'approval') return brokerFailureResult(method, false)
+
+    if (method === 'item/permissions/requestApproval') {
+      if ((response.action === 'allow_once' || response.action === 'allow_session')
+        && prepared.permissionGrant) {
+        return {
+          permissions: prepared.permissionGrant,
+          scope: response.action === 'allow_once' ? 'turn' : 'session',
+        } satisfies PermissionsRequestApprovalResponse
+      }
+      return EMPTY_PERMISSION_RESPONSE
+    }
+
+    const decision = APPROVAL_DECISIONS[response.action]
+    if (method === 'item/commandExecution/requestApproval') {
+      return {
+        decision: decision satisfies CommandExecutionApprovalDecision,
+      } satisfies CommandExecutionRequestApprovalResponse
+    }
+    return {
+      decision: decision satisfies FileChangeApprovalDecision,
+    } satisfies FileChangeRequestApprovalResponse
   }
+
+  private notifyProviderRequestSettled(mapping: CodexProviderRequestMapping): boolean {
+    const settled = this.onProviderRequestSettled
+    if (!settled) return true
+    try {
+      settled(mapping)
+      return true
+    } catch {
+      // A stale private mapping must never turn into an approval or terminate transport.
+      return false
+    }
+  }
+}
+
+function brokerFailureResult(method: SupportedMethod, closed: boolean): unknown {
+  if (method === 'item/tool/requestUserInput') return EMPTY_USER_INPUT_RESPONSE
+  if (method === 'item/permissions/requestApproval') return EMPTY_PERMISSION_RESPONSE
+  return { decision: closed ? 'cancel' : 'decline' }
+}
+
+function isMappingLifecycle(
+  value: unknown,
+): value is CodexProviderRequestMappingLifecycle | undefined {
+  if (value === undefined) return true
+  return isPlainRecord(value)
+    && hasExactKeys(value, [], ['mapped', 'settled'])
+    && (!hasOwn(value, 'mapped')
+      || value.mapped === undefined
+      || typeof value.mapped === 'function')
+    && (!hasOwn(value, 'settled')
+      || value.settled === undefined
+      || typeof value.settled === 'function')
+}
+
+function isProviderRequestId(value: unknown): value is AppServerRequestId {
+  return typeof value === 'string'
+    || (typeof value === 'number' && Number.isSafeInteger(value))
 }
 
 function paramsMatchMethod(method: SupportedMethod, params: UnknownRecord): boolean {
