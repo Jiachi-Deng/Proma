@@ -4,6 +4,8 @@ import {
   CODEX_READ_ONLY_CAPABILITY_SET_VERSION,
   CODEX_WORKSPACE_WRITE_CAPABILITIES,
   CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITIES,
+  CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
   resolveCodexExecutionPolicy,
 } from './codex-execution-policy'
 
@@ -37,14 +39,23 @@ const WORKSPACE_WRITE_CAPABILITIES = {
   requestUserInput: true,
 }
 
+const WORKSPACE_WRITE_V2_CAPABILITIES = {
+  ...WORKSPACE_WRITE_CAPABILITIES,
+  queue: true,
+  mcp: true,
+}
+
 describe('Codex execution policy', () => {
   test('exports exact frozen read-only and workspace-write capability sets', () => {
     expect(CODEX_READ_ONLY_CAPABILITY_SET_VERSION).toBe('codex-read-only-v1')
     expect(CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION).toBe('codex-workspace-write-v1')
+    expect(CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION).toBe('codex-workspace-write-v2')
     expect(CODEX_READ_ONLY_CAPABILITIES).toEqual(READ_ONLY_CAPABILITIES)
     expect(CODEX_WORKSPACE_WRITE_CAPABILITIES).toEqual(WORKSPACE_WRITE_CAPABILITIES)
+    expect(CODEX_WORKSPACE_WRITE_V2_CAPABILITIES).toEqual(WORKSPACE_WRITE_V2_CAPABILITIES)
     expect(Object.isFrozen(CODEX_READ_ONLY_CAPABILITIES)).toBe(true)
     expect(Object.isFrozen(CODEX_WORKSPACE_WRITE_CAPABILITIES)).toBe(true)
+    expect(Object.isFrozen(CODEX_WORKSPACE_WRITE_V2_CAPABILITIES)).toBe(true)
   })
 
   test('always resolves legacy read-only policy even when workspace write is enabled', () => {
@@ -86,6 +97,37 @@ describe('Codex execution policy', () => {
 
     expect(() => resolveCodexExecutionPolicy(
       CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+      { workspaceWriteEnabled: false },
+    )).toThrow('Codex workspace-write execution policy is disabled')
+  })
+
+  test('adds queue and MCP only for the versioned Phase 4B capability set', () => {
+    const resolved = resolveCodexExecutionPolicy(
+      CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
+      { workspaceWriteEnabled: true },
+    )
+
+    expect(resolved).toEqual({
+      capabilitySetVersion: 'codex-workspace-write-v2',
+      capabilities: WORKSPACE_WRITE_V2_CAPABILITIES,
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxMode: 'workspace-write',
+      turnSandbox: {
+        type: 'workspaceWrite',
+        writableRoots: [],
+        networkAccess: false,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      },
+      hostInteractions: true,
+    })
+    expect(resolveCodexExecutionPolicy(
+      CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+      { workspaceWriteEnabled: true },
+    ).capabilities).toEqual(WORKSPACE_WRITE_CAPABILITIES)
+    expect(() => resolveCodexExecutionPolicy(
+      CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
       { workspaceWriteEnabled: false },
     )).toThrow('Codex workspace-write execution policy is disabled')
   })

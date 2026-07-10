@@ -6,10 +6,12 @@ import type { SandboxPolicy } from './protocol/0.139.0/v2/SandboxPolicy'
 
 export const CODEX_READ_ONLY_CAPABILITY_SET_VERSION = 'codex-read-only-v1' as const
 export const CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION = 'codex-workspace-write-v1' as const
+export const CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION = 'codex-workspace-write-v2' as const
 
 export type CodexCapabilitySetVersion =
   | typeof CODEX_READ_ONLY_CAPABILITY_SET_VERSION
   | typeof CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION
+  | typeof CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION
 
 export const CODEX_READ_ONLY_CAPABILITIES: Readonly<AgentRuntimeCapabilities> = Object.freeze({
   textStreaming: true,
@@ -39,6 +41,12 @@ export const CODEX_WORKSPACE_WRITE_CAPABILITIES: Readonly<AgentRuntimeCapabiliti
   webSearch: true,
   approvals: true,
   requestUserInput: true,
+})
+
+export const CODEX_WORKSPACE_WRITE_V2_CAPABILITIES: Readonly<AgentRuntimeCapabilities> = Object.freeze({
+  ...CODEX_WORKSPACE_WRITE_CAPABILITIES,
+  queue: true,
+  mcp: true,
 })
 
 export interface CodexExecutionPolicy {
@@ -90,10 +98,14 @@ function createReadOnlyPolicy(): Readonly<CodexExecutionPolicy> {
   })
 }
 
-function createWorkspaceWritePolicy(): Readonly<CodexExecutionPolicy> {
+function createWorkspaceWritePolicy(
+  capabilitySetVersion: typeof CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION
+    | typeof CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
+  capabilities: Readonly<AgentRuntimeCapabilities>,
+): Readonly<CodexExecutionPolicy> {
   return Object.freeze({
-    capabilitySetVersion: CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
-    capabilities: CODEX_WORKSPACE_WRITE_CAPABILITIES,
+    capabilitySetVersion,
+    capabilities,
     approvalPolicy: 'on-request',
     approvalsReviewer: 'user',
     sandboxMode: 'workspace-write',
@@ -121,7 +133,20 @@ export function resolveCodexExecutionPolicy(
     if (!options.workspaceWriteEnabled) {
       throw new Error(WORKSPACE_WRITE_DISABLED_ERROR)
     }
-    return createWorkspaceWritePolicy()
+    return createWorkspaceWritePolicy(
+      CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION,
+      CODEX_WORKSPACE_WRITE_CAPABILITIES,
+    )
+  }
+
+  if (capabilitySetVersion === CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION) {
+    if (!options.workspaceWriteEnabled) {
+      throw new Error(WORKSPACE_WRITE_DISABLED_ERROR)
+    }
+    return createWorkspaceWritePolicy(
+      CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION,
+      CODEX_WORKSPACE_WRITE_V2_CAPABILITIES,
+    )
   }
 
   throw new Error(UNKNOWN_CAPABILITY_SET_ERROR)
