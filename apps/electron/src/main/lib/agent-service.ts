@@ -223,7 +223,8 @@ function resolveCodexRunConfig(input: AgentSendInput): {
   return {
     cwd: canonicalSessionRoot,
     ...(input.modelId ? { model: input.modelId } : {}),
-    ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+    // v2 会话必须连空 map 也注入，避免 thread/resume 继续沿用已删除的旧 MCP 配置。
+    ...(mcpServers ? { mcpServers } : {}),
   }
 }
 

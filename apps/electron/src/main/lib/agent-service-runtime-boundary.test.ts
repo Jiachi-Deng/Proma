@@ -133,7 +133,8 @@ describe('Agent service runtime boundary', () => {
     expect(resolver).toContain('CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION')
     expect(resolver).toContain('getWorkspaceMcpConfig(workspace.slug)')
     expect(resolver).toContain('adaptWorkspaceMcpConfigToCodexMcpServers')
-    expect(resolver).toContain('Object.keys(mcpServers).length > 0')
+    expect(resolver).toContain('...(mcpServers ? { mcpServers } : {})')
+    expect(resolver).not.toContain('Object.keys(mcpServers).length > 0')
     expect(resolver).not.toContain('CODEX_WORKSPACE_WRITE_CAPABILITY_SET_VERSION')
   })
 
