@@ -33,6 +33,9 @@ export * from './agent-presentation'
 // Agent Host interaction broker 的 renderer-safe 公共契约
 export * from './agent-host-interaction'
 
+// Workspace module 使用的 Host Agent HTTP/SSE wire contract
+export * from './agent-host-runtime'
+
 // Codex runtime hidden setup 的 renderer-safe 公共契约
 export * from './codex-runtime'
 
