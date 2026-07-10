@@ -197,9 +197,14 @@ export class ClaudeRuntimeController implements AgentRuntimeController {
     for (const states of this.activeRuns.values()) {
       for (const state of states) state.stopped = true
     }
-    this.disposePromise = Promise.resolve().then(() => {
+    try {
+      // before-quit callers depend on Claude process cleanup starting before
+      // the synchronous stopAllAgents() wrapper returns.
       this.orchestrator.stopAll()
-    })
+      this.disposePromise = Promise.resolve()
+    } catch (error) {
+      this.disposePromise = Promise.reject(error)
+    }
     return this.disposePromise
   }
 

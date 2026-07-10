@@ -14,7 +14,11 @@ import { join, dirname } from 'node:path'
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { BrowserWindow } from 'electron'
 import type { WebContents } from 'electron'
-import { AGENT_IPC_CHANNELS, MAX_ATTACHMENT_SIZE } from '@proma/shared'
+import {
+  AGENT_IPC_CHANNELS,
+  MAX_ATTACHMENT_SIZE,
+  createDefaultClaudeRuntimeBinding,
+} from '@proma/shared'
 import type {
   AgentSendInput,
   AgentGenerateTitleInput,
@@ -27,19 +31,103 @@ import type {
   PromaPermissionMode,
   AgentExternalRunSource,
   AgentMessage,
+  AgentRuntimeBinding,
+  AgentRuntimeController,
 } from '@proma/shared'
 import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
 import { AgentEventBus } from './agent-event-bus'
-import { AgentOrchestrator } from './agent-orchestrator'
+import { AgentOrchestrator, type SessionCallbacks } from './agent-orchestrator'
 import { getAgentSessionWorkspacePath, getWorkspaceFilesDir } from './config-paths'
-import { getAgentSessionMeta, updateAgentSessionMeta } from './agent-session-manager'
+import {
+  bindAgentSessionRuntimeBinding,
+  getAgentSessionMeta,
+  resolveAgentSessionRuntimeBinding,
+  updateAgentSessionMeta,
+} from './agent-session-manager'
 import { setAgentStopper, setHeadlessAgentRunner } from './agent-headless-runner-registry'
+import { ClaudeRuntimeController } from './agent-runtimes/claude/claude-runtime-controller'
+import { resolveAgentRuntimeFeaturePolicy } from './agent-runtimes/feature-policy'
+import { RuntimeRouter } from './agent-runtimes/runtime-router'
 
 // ===== 实例创建 =====
 
 const eventBus = new AgentEventBus()
 const adapter = new ClaudeAgentAdapter()
 const orchestrator = new AgentOrchestrator(adapter, eventBus)
+const runtimeFeaturePolicy = resolveAgentRuntimeFeaturePolicy()
+const claudeRuntimeController = new ClaudeRuntimeController(orchestrator, {
+  bindingForSession: resolveRuntimeBindingForController,
+})
+const runtimeRouter = new RuntimeRouter({
+  controllers: [claudeRuntimeController],
+  resolveBinding: (sessionId) => getAgentSessionMeta(sessionId)?.runtimeBinding,
+  bindBinding: bindAgentSessionRuntimeBinding,
+  createDefaultBinding: resolveDefaultRuntimeBinding,
+  enabled: {
+    'claude-sdk': true,
+    'codex-app-server': runtimeFeaturePolicy.codexRuntime,
+  },
+})
+
+function resolveDefaultRuntimeBinding(sessionId: string): AgentRuntimeBinding {
+  const meta = getAgentSessionMeta(sessionId)
+  return meta
+    ? resolveAgentSessionRuntimeBinding(meta)
+    : createDefaultClaudeRuntimeBinding()
+}
+
+function resolveRuntimeBindingForController(sessionId: string): AgentRuntimeBinding {
+  return resolveDefaultRuntimeBinding(sessionId)
+}
+
+function assertLegacyClaudePathAllowed(sessionId: string): void {
+  const binding = getAgentSessionMeta(sessionId)?.runtimeBinding
+  if (!binding || binding.kind === 'claude-sdk') return
+  throw new Error(
+    `Agent RuntimeRouter 已关闭，不能执行已绑定的 ${binding.kind} 会话: ${sessionId}`,
+  )
+}
+
+function requireClaudeController(
+  controller: AgentRuntimeController,
+  binding: AgentRuntimeBinding,
+): ClaudeRuntimeController {
+  if (binding.kind === 'claude-sdk' && controller === claudeRuntimeController) {
+    return claudeRuntimeController
+  }
+  throw new Error(`当前 Proma 版本尚未启用 ${binding.kind} Runtime controller`)
+}
+
+async function runAgentWithCallbacks(
+  input: AgentSendInput,
+  callbacks: SessionCallbacks,
+): Promise<void> {
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(input.sessionId)
+    await orchestrator.sendMessage(input, callbacks)
+    return
+  }
+
+  await runtimeRouter.runWithController(input, (controller, binding) => (
+    requireClaudeController(controller, binding).runWithCallbacks(input, callbacks)
+  ))
+}
+
+function isRuntimeSessionActive(sessionId: string): boolean {
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(sessionId)
+    return orchestrator.isActive(sessionId)
+  }
+  return runtimeRouter.isActive(sessionId)
+}
+
+function isRuntimeSessionActiveForCleanup(sessionId: string): boolean {
+  try {
+    return isRuntimeSessionActive(sessionId)
+  } catch {
+    return false
+  }
+}
 
 /** 导出 EventBus 供飞书 Bridge 等外部服务订阅事件 */
 export { eventBus as agentEventBus }
@@ -147,7 +235,7 @@ export async function runAgent(
     } catch { /* 新会话可能尚未写入索引 */ }
   }
   try {
-    await orchestrator.sendMessage(input, {
+    await runAgentWithCallbacks(input, {
       onError: (error) => {
         if (!webContents.isDestroyed()) {
           webContents.send(AGENT_IPC_CHANNELS.STREAM_ERROR, {
@@ -199,7 +287,7 @@ export async function runAgent(
   } finally {
     // 仅在 orchestrator 已完成此会话时清理映射
     // 避免被拒绝的请求误删仍在运行的会话映射
-    if (!orchestrator.isActive(input.sessionId)) {
+    if (!isRuntimeSessionActiveForCleanup(input.sessionId)) {
       sessionWebContents.delete(input.sessionId)
     }
   }
@@ -229,7 +317,7 @@ export async function runAgentHeadless(
   }
 
   try {
-    await orchestrator.sendMessage(runInput, {
+    await runAgentWithCallbacks(runInput, {
       onError: (error) => {
         callbacks.onError(error)
         // 同步到渲染进程
@@ -295,7 +383,7 @@ export async function runAgentHeadless(
       wc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, { sessionId: runInput.sessionId, messages: [], stoppedByUser: false, startedAt })
     }
   } finally {
-    if (!orchestrator.isActive(runInput.sessionId)) {
+    if (!isRuntimeSessionActiveForCleanup(runInput.sessionId)) {
       sessionWebContents.delete(runInput.sessionId)
     }
   }
@@ -312,7 +400,14 @@ export async function generateAgentTitle(input: AgentGenerateTitleInput): Promis
  * 中止指定会话的 Agent 执行
  */
 export function stopAgent(sessionId: string): void {
-  orchestrator.stop(sessionId)
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(sessionId)
+    orchestrator.stop(sessionId)
+    return
+  }
+  void runtimeRouter.stop(sessionId).catch((error) => {
+    console.error(`[Agent 服务] Runtime stop 失败: sessionId=${sessionId}`, error)
+  })
 }
 
 setHeadlessAgentRunner(runAgentHeadless)
@@ -325,19 +420,37 @@ export async function rewindAgentSession(
   sessionId: string,
   assistantMessageUuid: string,
 ): Promise<import('@proma/shared').RewindSessionResult> {
-  return orchestrator.rewindSession(sessionId, assistantMessageUuid)
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(sessionId)
+    return orchestrator.rewindSession(sessionId, assistantMessageUuid)
+  }
+  return runtimeRouter.withController(sessionId, (controller, binding) => {
+    if (!controller.capabilities(binding).fileRewind) {
+      throw new Error(`${binding.kind} Runtime 不支持文件回退`)
+    }
+    return requireClaudeController(controller, binding).rewindSession(
+      sessionId,
+      assistantMessageUuid,
+    )
+  })
 }
 
 /**
  * 检查指定会话是否正在运行
  */
 export function isAgentSessionActive(sessionId: string): boolean {
-  return orchestrator.isActive(sessionId)
+  return isRuntimeSessionActive(sessionId)
 }
 
 /** 中止所有活跃的 Agent 会话（应用退出时调用） */
 export function stopAllAgents(): void {
-  orchestrator.stopAll()
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    orchestrator.stopAll()
+    return
+  }
+  void runtimeRouter.dispose().catch((error) => {
+    console.error('[Agent 服务] Runtime dispose 失败', error)
+  })
 }
 
 /**
@@ -356,7 +469,14 @@ export function killOrphanedClaudeSubprocesses(): void {
  * 同时更新 Proma 侧（canUseTool 动态读取）和 SDK 侧（query.setPermissionMode）。
  */
 export async function updateAgentPermissionMode(sessionId: string, mode: PromaPermissionMode): Promise<void> {
-  await orchestrator.updateSessionPermissionMode(sessionId, mode)
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(sessionId)
+    await orchestrator.updateSessionPermissionMode(sessionId, mode)
+    return
+  }
+  await runtimeRouter.withController(sessionId, (controller, binding) => (
+    requireClaudeController(controller, binding).updateSessionPermissionMode(sessionId, mode)
+  ))
 }
 
 // ===== 流式追加消息 =====
@@ -370,17 +490,23 @@ export async function queueAgentMessage(
   input: AgentQueueMessageInput,
   _webContents: WebContents,
 ): Promise<string> {
-  return orchestrator.queueMessage(
-    input.sessionId,
-    input.userMessage,
-    input.rawUserMessage,
-    undefined,
-    input.uuid,
-    { interrupt: input.interrupt },
-    input.mentionedSkills,
-    input.mentionedMcpServers,
-    input.mentionedSessionIds,
-  )
+  if (!runtimeFeaturePolicy.agentRuntimeRouter) {
+    assertLegacyClaudePathAllowed(input.sessionId)
+    return orchestrator.queueMessage(
+      input.sessionId,
+      input.userMessage,
+      input.rawUserMessage,
+      undefined,
+      input.uuid,
+      { interrupt: input.interrupt },
+      input.mentionedSkills,
+      input.mentionedMcpServers,
+      input.mentionedSessionIds,
+    )
+  }
+  return runtimeRouter.queueWithController(input, (controller, binding) => (
+    requireClaudeController(controller, binding).queueMessage(input)
+  ))
 }
 
 // ===== 文件操作 =====

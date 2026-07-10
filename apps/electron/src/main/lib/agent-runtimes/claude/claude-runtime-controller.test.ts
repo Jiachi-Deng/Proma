@@ -139,7 +139,9 @@ describe('ClaudeRuntimeController', () => {
     expect(await controller.rewindSession(input.sessionId, 'assistant-1')).toEqual({
       remainingMessages: 2,
     })
-    await Promise.all([controller.dispose(), controller.dispose()])
+    const firstDispose = controller.dispose()
+    expect(calls.at(-1)).toEqual(['stopAll'])
+    await Promise.all([firstDispose, controller.dispose()])
 
     expect(calls).toEqual([
       ['stop', input.sessionId],
