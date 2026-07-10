@@ -92,6 +92,12 @@ import type {
   AgentMessageSearchResult,
   AgentSessionReferenceSearchInput,
   AgentSessionReferenceSearchResult,
+  AgentRuntimeBinding,
+  CodexRuntimeBindSessionInput,
+  CodexRuntimeInstallProgressPayload,
+  CodexRuntimeLoginCompletion,
+  CodexRuntimeLoginStartResult,
+  CodexRuntimeSetupSnapshot,
   DetachedPreviewWindowData,
   DetachedPreviewWindowInput,
   FeishuConfig,
@@ -492,6 +498,21 @@ export interface ElectronAPI {
 
   /** 中止 Agent 执行 */
   stopAgent: (sessionId: string) => Promise<void>
+
+  // ===== Codex Runtime hidden setup =====
+
+  getCodexRuntimeSetupSnapshot: () => Promise<CodexRuntimeSetupSnapshot>
+  installCodexRuntime: () => Promise<CodexRuntimeSetupSnapshot>
+  cancelCodexRuntimeInstall: () => Promise<void>
+  startCodexChatgptLogin: () => Promise<CodexRuntimeLoginStartResult>
+  waitForCodexChatgptLogin: (loginId: string) => Promise<CodexRuntimeLoginCompletion>
+  cancelCodexChatgptLogin: (loginId: string) => Promise<void>
+  refreshCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
+  logoutCodexAccount: () => Promise<CodexRuntimeSetupSnapshot>
+  bindCodexRuntimeSession: (input: CodexRuntimeBindSessionInput) => Promise<AgentRuntimeBinding>
+  onCodexRuntimeInstallProgress: (
+    callback: (progress: CodexRuntimeInstallProgressPayload) => void,
+  ) => () => void
 
   // ===== Agent 队列消息 =====
 
@@ -1557,6 +1578,55 @@ const electronAPI: ElectronAPI = {
 
   stopAgent: (sessionId: string) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.STOP_AGENT, sessionId)
+  },
+
+  // Codex Runtime hidden setup
+  getCodexRuntimeSetupSnapshot: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_SNAPSHOT)
+  },
+
+  installCodexRuntime: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL)
+  },
+
+  cancelCodexRuntimeInstall: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_CANCEL)
+  },
+
+  startCodexChatgptLogin: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_START)
+  },
+
+  waitForCodexChatgptLogin: (loginId: string) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_WAIT, loginId)
+  },
+
+  cancelCodexChatgptLogin: (loginId: string) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGIN_CANCEL, loginId)
+  },
+
+  refreshCodexAccount: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_ACCOUNT_REFRESH)
+  },
+
+  logoutCodexAccount: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_LOGOUT)
+  },
+
+  bindCodexRuntimeSession: (input: CodexRuntimeBindSessionInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CODEX_RUNTIME_BIND_SESSION, input)
+  },
+
+  onCodexRuntimeInstallProgress: (
+    callback: (progress: CodexRuntimeInstallProgressPayload) => void,
+  ) => {
+    const listener = (_: unknown, progress: CodexRuntimeInstallProgressPayload): void => {
+      callback(progress)
+    }
+    ipcRenderer.on(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS, listener)
+    return () => {
+      ipcRenderer.removeListener(AGENT_IPC_CHANNELS.CODEX_RUNTIME_INSTALL_PROGRESS, listener)
+    }
   },
 
   // Agent 队列消息
