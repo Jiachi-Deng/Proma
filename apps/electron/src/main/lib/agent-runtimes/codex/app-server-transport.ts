@@ -136,6 +136,7 @@ export class AppServerTransport {
   private readonly stderrDecoder = new StringDecoder('utf8')
 
   private notificationHandler?: AppServerNotificationHandler
+  private readonly notificationSubscribers = new Set<AppServerNotificationHandler>()
   private serverRequestHandler?: AppServerRequestHandler
   private stderrHandler?: AppServerStderrHandler
   private stdoutBuffer = Buffer.alloc(0)
@@ -177,6 +178,18 @@ export class AppServerTransport {
 
   setNotificationHandler(handler?: AppServerNotificationHandler): void {
     this.notificationHandler = handler
+  }
+
+  subscribeNotifications(handler: AppServerNotificationHandler): () => void {
+    if (typeof handler !== 'function') throw new TypeError('Notification subscriber must be a function')
+    if (this.terminalError) return () => undefined
+    this.notificationSubscribers.add(handler)
+    let subscribed = true
+    return () => {
+      if (!subscribed) return
+      subscribed = false
+      this.notificationSubscribers.delete(handler)
+    }
   }
 
   setServerRequestHandler(handler?: AppServerRequestHandler): void {
@@ -436,10 +449,7 @@ export class AppServerTransport {
       }
 
       if (!hasId) {
-        this.dispatchHandler(
-          this.notificationHandler,
-          value as AppServerNotification,
-        )
+        this.dispatchNotification(value as AppServerNotification)
         return
       }
       if (!isRequestId(value.id)) {
@@ -558,6 +568,13 @@ export class AppServerTransport {
         'handler_error',
         'App-server transport handler failed',
       ), true)
+    }
+  }
+
+  private dispatchNotification(notification: AppServerNotification): void {
+    this.dispatchHandler(this.notificationHandler, notification)
+    for (const subscriber of [...this.notificationSubscribers]) {
+      this.dispatchHandler(subscriber, notification)
     }
   }
 
@@ -721,6 +738,7 @@ export class AppServerTransport {
     if (this.terminalError) return
     this.terminalError = error
     this.detachProcessListeners()
+    this.notificationSubscribers.clear()
 
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timeout)

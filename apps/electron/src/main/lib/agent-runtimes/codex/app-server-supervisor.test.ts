@@ -490,6 +490,10 @@ class FakeTransport {
     this.notificationLog.push({ method, params })
   }
 
+  subscribeNotifications(): () => void {
+    return () => undefined
+  }
+
   dispose(): void {
     if (this.closed) return
     this.closed = true

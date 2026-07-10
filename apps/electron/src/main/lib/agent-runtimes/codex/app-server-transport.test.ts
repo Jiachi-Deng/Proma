@@ -116,6 +116,34 @@ describe('AppServerTransport', () => {
     expect(stderr.join('')).toBe('warning: part one and part two')
   })
 
+  test('fans notifications out to independent subscribers without replacing the primary handler', async () => {
+    const primary: string[] = []
+    const first: string[] = []
+    const second: string[] = []
+    const { child, transport } = createHarness({
+      onNotification: (notification) => {
+        primary.push(notification.method)
+      },
+    })
+    const unsubscribeFirst = transport.subscribeNotifications((notification) => {
+      first.push(notification.method)
+    })
+    transport.subscribeNotifications((notification) => {
+      second.push(notification.method)
+    })
+
+    child.stdout.write('{"method":"thread/started","params":{}}\n')
+    await nextTurn()
+    unsubscribeFirst()
+    unsubscribeFirst()
+    child.stdout.write('{"method":"turn/started","params":{}}\n')
+    await nextTurn()
+
+    expect(primary).toEqual(['thread/started', 'turn/started'])
+    expect(first).toEqual(['thread/started'])
+    expect(second).toEqual(['thread/started', 'turn/started'])
+  })
+
   test('handles server requests and responds with each exact server id', async () => {
     const requests: AppServerRequest[] = []
     const writes: Promise<void>[] = []

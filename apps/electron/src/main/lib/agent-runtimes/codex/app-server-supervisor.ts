@@ -88,7 +88,7 @@ export type CodexAppServerProcessFactory = (
 
 export type CodexAppServerTransport = Pick<
   AppServerTransport,
-  'request' | 'notify' | 'dispose'
+  'request' | 'notify' | 'subscribeNotifications' | 'dispose'
 >
 
 export type CodexAppServerTransportFactory = (io: Readonly<{
