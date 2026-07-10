@@ -60,6 +60,8 @@ const USER_INPUT_INTERACTION = {
       id: 'detail-level',
       header: 'Detail',
       question: 'How much detail should be included?',
+      required: true,
+      multiple: true,
       allowsOther: false,
       isSecret: false,
       options: [
@@ -71,6 +73,8 @@ const USER_INPUT_INTERACTION = {
       id: 'access-token',
       header: 'Token',
       question: 'Provide the temporary token',
+      required: true,
+      multiple: false,
       allowsOther: true,
       isSecret: true,
       options: null,

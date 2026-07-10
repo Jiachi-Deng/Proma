@@ -249,6 +249,8 @@ describe('workspace-write smoke Host approval policy', () => {
         id: 'question-1',
         header: 'Question',
         question: 'Continue?',
+        required: true,
+        multiple: false,
         allowsOther: false,
         isSecret: false,
         options: null,

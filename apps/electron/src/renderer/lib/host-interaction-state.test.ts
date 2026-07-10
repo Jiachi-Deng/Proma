@@ -144,6 +144,8 @@ describe('replaceHostInteractionSnapshot', () => {
           id: 'question-a',
           header: 'Header',
           question: 'Question?',
+          required: true,
+          multiple: true,
           allowsOther: false,
           isSecret: true,
           options: [{ label: 'Original', description: 'Original description' }],
