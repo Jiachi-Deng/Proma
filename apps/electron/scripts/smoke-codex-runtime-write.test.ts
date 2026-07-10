@@ -20,6 +20,7 @@ import {
   CodexRuntimeWriteSmokeError,
   decideCodexRuntimeWriteSmokeInteraction,
   parseCodexRuntimeWriteSmokeArgs,
+  resolveCodexRuntimeWriteSmokeRoots,
   snapshotCodexRuntimeWriteSmokeFile,
   snapshotCodexRuntimeWriteSmokeWorkspace,
   validateCodexRuntimeWriteSmokeArtifacts,
@@ -93,6 +94,28 @@ describe('workspace-write smoke CLI parsing', () => {
         new CodexRuntimeWriteSmokeError('invalid_arguments'),
       )
     }
+  })
+
+  test('validates ancestor aliases without rewriting the configured lexical roots', () => {
+    const fixtureRoot = realpathSync(mkdtempSync(
+      path.join(realpathSync(tmpdir()), 'codex-write-smoke-roots-'),
+    ))
+    temporaryRoots.push(fixtureRoot)
+    const managedRoot = path.join(fixtureRoot, 'managed')
+    const aliasRoot = path.join(fixtureRoot, 'alias')
+    mkdirSync(path.join(managedRoot, 'runtime'), { recursive: true })
+    mkdirSync(path.join(managedRoot, 'profiles'))
+    mkdirSync(path.join(managedRoot, 'logs'))
+    symlinkSync(managedRoot, aliasRoot)
+
+    const options = {
+      runtimeRoot: path.join(aliasRoot, 'runtime'),
+      profileRoot: path.join(aliasRoot, 'profiles'),
+      logRoot: path.join(aliasRoot, 'logs'),
+    }
+
+    expect(resolveCodexRuntimeWriteSmokeRoots(options)).toEqual(options)
+    expect(realpathSync(options.runtimeRoot)).not.toBe(options.runtimeRoot)
   })
 })
 

@@ -433,9 +433,7 @@ export function validateCodexRuntimeWriteSmokeEvents(
 export async function runCodexRuntimeWriteSmoke(
   options: CodexRuntimeWriteSmokeCliOptions,
 ): Promise<CodexRuntimeWriteSmokeResult> {
-  const runtimeRoot = canonicalRealDirectory(options.runtimeRoot, 'runtime_unavailable')
-  const profileRoot = canonicalRealDirectory(options.profileRoot, 'authentication_required')
-  const logRoot = ensureCanonicalDirectory(options.logRoot)
+  const { runtimeRoot, profileRoot, logRoot } = resolveCodexRuntimeWriteSmokeRoots(options)
   const filesystem = createSmokeFilesystemFixture()
   const {
     scratchRoot,
@@ -665,6 +663,25 @@ export async function runCodexRuntimeWriteSmoke(
     throw new CodexRuntimeWriteSmokeError('internal_error')
   }
   return Object.freeze({ ...resultWithoutProcesses, processes: cleanupResult })
+}
+
+export function resolveCodexRuntimeWriteSmokeRoots(
+  options: CodexRuntimeWriteSmokeCliOptions,
+): CodexRuntimeWriteSmokeCliOptions {
+  const runtimeRoot = validateManagedDirectoryPath(
+    options.runtimeRoot,
+    'runtime_unavailable',
+  )
+  const profileRoot = validateManagedDirectoryPath(
+    options.profileRoot,
+    'authentication_required',
+  )
+  const logRoot = ensureManagedDirectoryPath(options.logRoot)
+  const canonicalRoots = [runtimeRoot, profileRoot, logRoot].map(root => realpathSync(root))
+  if (new Set(canonicalRoots).size !== canonicalRoots.length) {
+    throw new CodexRuntimeWriteSmokeError('invalid_arguments')
+  }
+  return Object.freeze({ runtimeRoot, profileRoot, logRoot })
 }
 
 function handleInteractionEvent(
@@ -937,6 +954,17 @@ function canonicalRealDirectory(
   }
 }
 
+function validateManagedDirectoryPath(
+  directoryPath: string,
+  errorCode: CodexRuntimeWriteSmokeErrorCode,
+): string {
+  const resolved = requireSafeCliPath(directoryPath)
+  canonicalRealDirectory(resolved, errorCode)
+  // Installer state intentionally records the configured lexical root. On macOS,
+  // canonicalizing /tmp to /private/tmp would invalidate an otherwise trusted state.
+  return resolved
+}
+
 function safeCanonicalDirectory(directoryPath: string): string | null {
   try {
     return canonicalRealDirectory(directoryPath, 'interaction_policy_violation')
@@ -945,14 +973,15 @@ function safeCanonicalDirectory(directoryPath: string): string | null {
   }
 }
 
-function ensureCanonicalDirectory(directoryPath: string): string {
+function ensureManagedDirectoryPath(directoryPath: string): string {
   const resolved = requireSafeCliPath(directoryPath)
   try {
     mkdirSync(resolved, { recursive: true, mode: 0o700 })
   } catch (error) {
     throw new CodexRuntimeWriteSmokeError('runtime_unavailable', { cause: error })
   }
-  return canonicalRealDirectory(resolved, 'runtime_unavailable')
+  canonicalRealDirectory(resolved, 'runtime_unavailable')
+  return resolved
 }
 
 function isSafeDirectChildName(value: string): boolean {
