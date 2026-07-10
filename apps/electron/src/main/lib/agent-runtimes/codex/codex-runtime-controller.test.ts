@@ -15,6 +15,11 @@ import type {
   CodexAppServerProfileLease,
   CodexAppServerTurnLease,
 } from './app-server-supervisor'
+import type {
+  CodexHostInteractionRunInput,
+  CodexHostInteractionRunLifecycle,
+} from './codex-host-interaction-coordinator'
+import { CodexCompatProjector } from './codex-compat-projector'
 import {
   CODEX_RUNTIME_CAPABILITIES,
   CodexRuntimeController,
@@ -154,6 +159,118 @@ describe('CodexRuntimeController', () => {
     expect(transport.subscriberCount).toBe(0)
   })
 
+  test('orders Host lifecycle bindings before notification delivery and preserves raw provider facts', async () => {
+    const operationTrace: string[] = []
+    const lifecycle = new FakeHostInteractionLifecycle(operationTrace)
+    const transport = new FakeTransport()
+    transport.beforeThreadResponse = () => {
+      operationTrace.push('provider:thread-response-chunk')
+      transport.emit('account/updated', { account: { plan: 'plus' } })
+      transport.emit('thread/started', { thread: { id: 'thread-new' } })
+      transport.emit('future/threadEvent', { threadId: 'other-thread', value: 'drop' })
+    }
+    transport.beforeTurnResponse = () => {
+      operationTrace.push('provider:turn-response-chunk')
+      transport.emit('turn/started', {
+        threadId: 'thread-new',
+        turn: { id: 'turn-1', status: 'inProgress' },
+      })
+      transport.emit('item/agentMessage/delta', {
+        threadId: 'thread-new',
+        turnId: 'old-turn',
+        itemId: 'old-item',
+        delta: 'drop',
+      })
+      transport.emit('item/agentMessage/delta', {
+        threadId: 'thread-new',
+        turnId: 'turn-1',
+        itemId: 'message-1',
+        delta: 'early',
+      })
+    }
+    const harness = createHarness({
+      transport,
+      operationTrace,
+      hostInteractionLifecycle: lifecycle,
+    })
+
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await waitForTrace(operationTrace, 'host:bind-turn:turn-1')
+
+    transport.emit('serverRequest/resolved', {
+      threadId: 'thread-new',
+      requestId: 'private-provider-request-1',
+    })
+    transport.emit('item/reasoning/textDelta', {
+      threadId: 'thread-new',
+      turnId: 'turn-1',
+      itemId: 'reasoning-1',
+      contentIndex: 0,
+      delta: 'because',
+    })
+    transport.complete('completed')
+    const result = await runPromise
+
+    expect(result.status).toBe('completed')
+    expect(lifecycle.beginInputs).toEqual([{
+      profileId: 'profile-default',
+      sessionId: input.sessionId,
+      runId: 'run-1',
+      workspaceRoot: '/workspace/project',
+    }])
+    expect(operationTrace.indexOf('resolve-run-config')).toBeLessThan(
+      operationTrace.indexOf('resolve-profile'),
+    )
+    expect(operationTrace.indexOf('resolve-profile')).toBeLessThan(
+      operationTrace.indexOf('host:begin'),
+    )
+    expect(operationTrace.indexOf('persist-provider-thread')).toBeLessThan(
+      operationTrace.indexOf('host:bind-thread:thread-new'),
+    )
+    expect(operationTrace.indexOf('provider:turn-response-chunk')).toBeLessThan(
+      operationTrace.indexOf('host:bind-turn:turn-1'),
+    )
+    expect(operationTrace.indexOf('host:bind-turn:turn-1')).toBeLessThan(
+      operationTrace.indexOf('host:observe:turn/started'),
+    )
+    expect(operationTrace.indexOf('host:bind-turn:turn-1')).toBeLessThan(
+      operationTrace.indexOf('host:observe:item/agentMessage/delta'),
+    )
+
+    expect(lifecycle.notifications.map(notification => notification.method)).toEqual([
+      'thread/started',
+      'turn/started',
+      'item/agentMessage/delta',
+      'serverRequest/resolved',
+      'item/reasoning/textDelta',
+      'turn/completed',
+    ])
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'turn_completed',
+    }])
+    expect(lifecycle.activeRuns.size).toBe(0)
+
+    const providerEvent = harness.store.events.find(event => (
+      event.type === 'provider.unknown'
+      && (event.payload as { method?: unknown }).method === 'serverRequest/resolved'
+    ))
+    expect(providerEvent).toBeDefined()
+    expect(providerEvent?.payload).toEqual({
+      method: 'serverRequest/resolved',
+      params: {
+        threadId: 'thread-new',
+        requestId: 'private-provider-request-1',
+      },
+    })
+    expect(providerEvent).not.toHaveProperty('providerRequestId')
+    expect(providerEvent).not.toHaveProperty('requestId')
+    expect(new CodexCompatProjector().project(providerEvent!)).toEqual([])
+    expect(JSON.stringify(harness.store.events)).not.toContain('old-item')
+  })
+
   test('resumes an existing thread without changing its binding', async () => {
     const binding = { ...newThreadBinding, providerSessionId: 'thread-existing' }
     const harness = createHarness({ binding })
@@ -204,7 +321,8 @@ describe('CodexRuntimeController', () => {
   })
 
   test('maps idempotent stop to one turn/interrupt and waits for interrupted completion', async () => {
-    const harness = createHarness()
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
     const runPromise = harness.controller.run(input, (event) => {
       harness.delivered.push(event)
     })
@@ -228,12 +346,81 @@ describe('CodexRuntimeController', () => {
     expect(result.status).toBe('stopped')
     expect(harness.store.events.at(-1)?.type).toBe('run.stopped')
     expect(harness.store.events.filter(({ type }) => type === 'run.stopped')).toHaveLength(1)
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'interrupted',
+    }])
+    expect(lifecycle.activeRuns.size).toBe(0)
     expect(harness.controller.isActive(input.sessionId)).toBe(false)
 
     await harness.controller.stop(input.sessionId)
     expect(harness.transport.requests.filter(({ method }) => (
       method === 'turn/interrupt'
     ))).toHaveLength(1)
+  })
+
+  test('closes an early-stopped run exactly once after a later lifecycle begin', async () => {
+    const configStarted = createDeferred<void>()
+    const configResult = createDeferred<{ cwd: string; model: string }>()
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({
+      hostInteractionLifecycle: lifecycle,
+      resolveRunConfig: () => {
+        configStarted.resolve(undefined)
+        return configResult.promise
+      },
+    })
+
+    const runPromise = harness.controller.run(input, event => {
+      harness.delivered.push(event)
+    })
+    await configStarted.promise
+    const stopPromise = harness.controller.stop(input.sessionId)
+    expect(lifecycle.beginInputs).toEqual([])
+
+    configResult.resolve({
+      cwd: '/workspace/project',
+      model: 'gpt-5-codex',
+    })
+    await waitForRequest(harness.transport, 'turn/start')
+    await stopPromise
+    harness.transport.complete('interrupted')
+    const result = await runPromise
+
+    expect(result.status).toBe('stopped')
+    expect(lifecycle.beginInputs).toHaveLength(1)
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'interrupted',
+    }])
+    expect(lifecycle.activeRuns.size).toBe(0)
+    expect(harness.controller.isActive(input.sessionId)).toBe(false)
+  })
+
+  test('maps provider terminal statuses to Host lifecycle close reasons', async () => {
+    const cases = [
+      { status: 'completed', expected: 'turn_completed' },
+      { status: 'interrupted', expected: 'interrupted' },
+      { status: 'failed', expected: 'runtime_exited' },
+    ] as const
+
+    for (const testCase of cases) {
+      const lifecycle = new FakeHostInteractionLifecycle()
+      const harness = createHarness({ hostInteractionLifecycle: lifecycle })
+      const runPromise = harness.controller.run(input, event => {
+        harness.delivered.push(event)
+      })
+      await waitForRequest(harness.transport, 'turn/start')
+
+      harness.transport.complete(testCase.status)
+      await runPromise
+
+      expect(lifecycle.closeCalls).toEqual([{
+        runId: 'run-1',
+        reason: testCase.expected,
+      }])
+      expect(lifecycle.activeRuns.size).toBe(0)
+    }
   })
 
   test('keeps turn/completed authoritative while terminal delivery is backpressured', async () => {
@@ -262,7 +449,12 @@ describe('CodexRuntimeController', () => {
   test('times out a pending turn lease and releases a late lease without starting it', async () => {
     const supervisor = new FakeSupervisor(new FakeTransport())
     supervisor.deferTurnAcquisition()
-    const harness = createHarness({ supervisor, turnTimeout: 10 })
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({
+      supervisor,
+      turnTimeout: 10,
+      hostInteractionLifecycle: lifecycle,
+    })
 
     const result = await harness.controller.run(input, (event) => {
       harness.delivered.push(event)
@@ -280,13 +472,18 @@ describe('CodexRuntimeController', () => {
     await Bun.sleep(0)
     expect(supervisor.turnReleaseCount).toBe(1)
     expect(harness.store.events.at(-1)?.type).toBe('run.failed')
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'runtime_exited',
+    }])
     expect(harness.controller.isActive(input.sessionId)).toBe(false)
   })
 
   test('reports a transport crash once and does not replay the turn', async () => {
     const transport = new FakeTransport()
     transport.turnStartError = new Error('transport crashed')
-    const harness = createHarness({ transport })
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({ transport, hostInteractionLifecycle: lifecycle })
 
     const result = await harness.controller.run(input, (event) => {
       harness.delivered.push(event)
@@ -308,10 +505,15 @@ describe('CodexRuntimeController', () => {
     expect(harness.supervisor.turnReleaseCount).toBe(1)
     expect(harness.supervisor.profileReleaseCount).toBe(1)
     expect(transport.subscriberCount).toBe(0)
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'runtime_exited',
+    }])
   })
 
   test('exposes only the read-only capabilities and disposes active work once', async () => {
-    const harness = createHarness()
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
     const contract: AgentRuntimeController = harness.controller
 
     expect(harness.controller.capabilities(newThreadBinding)).toEqual(CODEX_RUNTIME_CAPABILITIES)
@@ -337,6 +539,11 @@ describe('CodexRuntimeController', () => {
     expect(harness.supervisor.disposeCalls).toBe(1)
     expect(harness.supervisor.turnReleaseCount).toBe(1)
     expect(harness.supervisor.profileReleaseCount).toBe(1)
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'app_shutdown',
+    }])
+    expect(lifecycle.activeRuns.size).toBe(0)
     expect(harness.controller.isActive(input.sessionId)).toBe(false)
     await expect(harness.controller.run(input, () => undefined)).rejects.toThrow(/disposed/)
   })
@@ -404,7 +611,8 @@ describe('CodexRuntimeController', () => {
   })
 
   test('interrupts an active provider turn before surfacing delivery failure', async () => {
-    const harness = createHarness()
+    const lifecycle = new FakeHostInteractionLifecycle()
+    const harness = createHarness({ hostInteractionLifecycle: lifecycle })
     const runPromise = harness.controller.run(input, (event) => {
       if (event.type === 'message.delta') throw new Error('projection delivery failed')
     })
@@ -420,6 +628,10 @@ describe('CodexRuntimeController', () => {
     expect(harness.transport.requests.filter(({ method }) => (
       method === 'turn/interrupt'
     ))).toHaveLength(1)
+    expect(lifecycle.closeCalls).toEqual([{
+      runId: 'run-1',
+      reason: 'runtime_exited',
+    }])
     expect(harness.supervisor.turnReleaseCount).toBe(1)
     expect(harness.supervisor.profileReleaseCount).toBe(1)
   })
@@ -430,8 +642,11 @@ interface HarnessOptions {
   transport?: FakeTransport
   supervisor?: FakeSupervisor
   trace?: string[]
+  operationTrace?: string[]
   turnTimeout?: number
   persistProviderSessionBinding?: CodexRuntimeControllerOptions['persistProviderSessionBinding']
+  resolveRunConfig?: CodexRuntimeControllerOptions['resolveRunConfig']
+  hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   maxBufferedNotifications?: number
 }
 
@@ -450,21 +665,32 @@ function createHarness(options: HarnessOptions = {}) {
 
   const controllerOptions: CodexRuntimeControllerOptions = {
     bindingForSession: () => options.binding ?? newThreadBinding,
-    persistProviderSessionBinding: options.persistProviderSessionBinding ?? ((sessionId, binding) => {
+    persistProviderSessionBinding: (sessionId, binding) => {
+      options.operationTrace?.push('persist-provider-thread')
+      if (options.persistProviderSessionBinding) {
+        return options.persistProviderSessionBinding(sessionId, binding)
+      }
       persistedBindings.push({ sessionId, binding: { ...binding } })
       return binding
-    }),
+    },
     profileStore: {
       async getRuntimeProfile(id) {
+        options.operationTrace?.push('resolve-profile')
         return { id, codexHome: `/tmp/codex/${id}` }
       },
     },
     supervisor,
     eventStore: store,
-    resolveRunConfig: async () => ({
-      cwd: '/workspace/project',
-      model: 'gpt-5-codex',
-    }),
+    resolveRunConfig: async (runInput) => {
+      options.operationTrace?.push('resolve-run-config')
+      return options.resolveRunConfig
+        ? options.resolveRunConfig(runInput)
+        : {
+            cwd: '/workspace/project',
+            model: 'gpt-5-codex',
+          }
+    },
+    hostInteractionLifecycle: options.hostInteractionLifecycle,
     afterPersist(event) {
       trace.push(`after:${event.sequence}:${event.type}`)
     },
@@ -483,6 +709,45 @@ function createHarness(options: HarnessOptions = {}) {
     supervisor,
     transport,
     trace,
+  }
+}
+
+type HostCloseReason = Parameters<CodexHostInteractionRunLifecycle['closeRun']>[1]
+
+class FakeHostInteractionLifecycle implements CodexHostInteractionRunLifecycle {
+  readonly beginInputs: CodexHostInteractionRunInput[] = []
+  readonly notifications: AppServerNotification[] = []
+  readonly closeCalls: Array<{ runId: string; reason: HostCloseReason }> = []
+  readonly activeRuns = new Set<string>()
+
+  constructor(private readonly trace: string[] = []) {}
+
+  beginRun(input: CodexHostInteractionRunInput): void {
+    this.trace.push('host:begin')
+    this.beginInputs.push({ ...input })
+    this.activeRuns.add(input.runId)
+  }
+
+  bindThread(runId: string, threadId: string): void {
+    this.trace.push(`host:bind-thread:${threadId}`)
+    expect(this.activeRuns.has(runId)).toBe(true)
+  }
+
+  bindTurn(runId: string, turnId: string): void {
+    this.trace.push(`host:bind-turn:${turnId}`)
+    expect(this.activeRuns.has(runId)).toBe(true)
+  }
+
+  observeNotification(runId: string, notification: AppServerNotification): void {
+    this.trace.push(`host:observe:${notification.method}`)
+    expect(this.activeRuns.has(runId)).toBe(true)
+    this.notifications.push(structuredClone(notification))
+  }
+
+  closeRun(runId: string, reason: HostCloseReason): void {
+    this.trace.push(`host:close:${reason}`)
+    this.closeCalls.push({ runId, reason })
+    this.activeRuns.delete(runId)
   }
 }
 
@@ -657,4 +922,12 @@ async function waitForRequest(transport: FakeTransport, method: string): Promise
     await Bun.sleep(1)
   }
   throw new Error(`Timed out waiting for fake request: ${method}`)
+}
+
+async function waitForTrace(trace: readonly string[], entry: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (trace.includes(entry)) return
+    await Bun.sleep(1)
+  }
+  throw new Error(`Timed out waiting for trace entry: ${entry}`)
 }

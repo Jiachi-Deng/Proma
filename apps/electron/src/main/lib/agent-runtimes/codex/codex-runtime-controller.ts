@@ -14,6 +14,9 @@ import type {
   AppServerNotification,
 } from './app-server-transport'
 import type {
+  CodexHostInteractionRunLifecycle,
+} from './codex-host-interaction-coordinator'
+import type {
   CodexAppServerProfile,
   CodexAppServerProfileLease,
   CodexAppServerSupervisor,
@@ -82,6 +85,7 @@ export interface CodexRuntimeControllerOptions {
   resolveRunConfig: (
     input: AgentSendInput,
   ) => CodexRuntimeRunConfig | Promise<CodexRuntimeRunConfig>
+  hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   afterPersist?: (event: AgentRuntimeEvent) => void | Promise<void>
   createRunId?: () => string
   createEventId?: () => string
@@ -137,7 +141,14 @@ interface ActiveCodexRun {
   stopPromise?: Promise<void>
   interruptPromise?: Promise<void>
   turnTimeoutSignal?: TurnTimeoutSignal
+  hostLifecycleBeginAttempted: boolean
+  hostLifecycleClosed: boolean
+  hostLifecycleCloseReason?: CodexHostInteractionCloseReason
 }
+
+type CodexHostInteractionCloseReason = Parameters<
+  CodexHostInteractionRunLifecycle['closeRun']
+>[1]
 
 class CodexTurnTimeoutError extends Error {
   constructor(timeoutMs: number) {
@@ -164,6 +175,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
   private readonly supervisor: CodexRuntimeSupervisor
   private readonly eventStore: CodexRuntimeEventStore
   private readonly resolveRunConfig: CodexRuntimeControllerOptions['resolveRunConfig']
+  private readonly hostInteractionLifecycle?: CodexHostInteractionRunLifecycle
   private readonly afterPersist?: CodexRuntimeControllerOptions['afterPersist']
   private readonly createRunId: () => string
   private readonly createEventId: () => string
@@ -180,6 +192,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
     this.supervisor = options.supervisor
     this.eventStore = options.eventStore
     this.resolveRunConfig = options.resolveRunConfig
+    this.hostInteractionLifecycle = options.hostInteractionLifecycle
     this.afterPersist = options.afterPersist
     this.createRunId = options.createRunId ?? randomUUID
     this.createEventId = options.createEventId ?? randomUUID
@@ -231,6 +244,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
           Promise.resolve().then(() => this.profileStore.getRuntimeProfile(binding.profileId)),
         ),
       )
+      this.beginHostInteractionLifecycle(state, profile.id, runConfig.cwd)
 
       state.profileLease = await this.guarded(
         state,
@@ -261,6 +275,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
           `Codex resumed a different thread: expected ${binding.providerSessionId}, received ${threadId}`,
         )
       }
+      this.bindHostInteractionThread(state, threadId)
       state.threadBindingReady = true
       this.flushThreadNotifications(state)
       await this.emitUserMessage(state, input.userMessage)
@@ -288,6 +303,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
         )
 
         state.turnId = requireResponseId(turnResponse?.turn?.id, 'Codex turn/start turn id')
+        this.bindHostInteractionTurn(state, state.turnId)
         state.turnReady.resolve(true)
         this.openNotificationGate(state)
 
@@ -303,6 +319,10 @@ export class CodexRuntimeController implements AgentRuntimeController {
       state.notificationBuffer.length = 0
 
       const normalized = state.deliveryError ?? toError(error)
+      this.closeHostInteractionLifecycle(
+        state,
+        normalized instanceof CodexControllerDisposedError ? 'app_shutdown' : 'runtime_exited',
+      )
       if (state.turnId && !state.terminalSeen) {
         await this.interrupt(state, false).catch(() => undefined)
       }
@@ -323,6 +343,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
     const state = this.activeRuns.get(sessionId)
     if (!state) return Promise.resolve()
     state.stopRequested = true
+    this.closeHostInteractionLifecycle(state, 'interrupted')
     if (state.stopPromise) return state.stopPromise
 
     state.stopPromise = state.turnReady.promise.then((ready) => {
@@ -342,6 +363,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
     this.disposed = true
     const active = [...this.activeRuns.values()]
     for (const state of active) {
+      this.closeHostInteractionLifecycle(state, 'app_shutdown')
       this.signalOperationFailure(state, new CodexControllerDisposedError())
     }
 
@@ -386,6 +408,8 @@ export class CodexRuntimeController implements AgentRuntimeController {
       closing: false,
       closed: false,
       stopRequested: false,
+      hostLifecycleBeginAttempted: false,
+      hostLifecycleClosed: false,
     }
   }
 
@@ -502,11 +526,17 @@ export class CodexRuntimeController implements AgentRuntimeController {
     const translated = translateCodexNotification(notification)
     if (translated.turnId !== undefined && translated.turnId !== state.turnId) return
 
+    this.observeHostInteractionNotification(state, notification)
+
     const isTerminal = notification.method === 'turn/completed'
       && translated.turnId === state.turnId
     if (isTerminal) {
       state.terminalSeen = true
       state.turnTimeoutSignal?.clear()
+      this.closeHostInteractionLifecycle(
+        state,
+        hostInteractionCloseReasonForTerminal(notification),
+      )
     }
 
     const delivery = this.enqueueEvent(state, () => ({
@@ -676,6 +706,7 @@ export class CodexRuntimeController implements AgentRuntimeController {
   }
 
   private cleanupRun(state: ActiveCodexRun): void {
+    this.closeHostInteractionLifecycle(state, 'runtime_exited')
     state.closing = true
     state.closed = true
     state.notificationsReady = false
@@ -696,6 +727,72 @@ export class CodexRuntimeController implements AgentRuntimeController {
       this.activeRuns.delete(state.sessionId)
     }
     state.finished.resolve(undefined)
+  }
+
+  private beginHostInteractionLifecycle(
+    state: ActiveCodexRun,
+    profileId: string,
+    workspaceRoot: string,
+  ): void {
+    const lifecycle = this.hostInteractionLifecycle
+    if (!lifecycle || state.hostLifecycleBeginAttempted) return
+
+    state.hostLifecycleBeginAttempted = true
+    try {
+      lifecycle.beginRun({
+        profileId,
+        sessionId: state.sessionId,
+        runId: state.runId,
+        workspaceRoot,
+      })
+    } catch (error) {
+      this.closeHostInteractionLifecycle(state, 'runtime_exited')
+      throw error
+    }
+
+    if (state.hostLifecycleCloseReason) {
+      this.closeHostInteractionLifecycle(state, state.hostLifecycleCloseReason)
+    }
+  }
+
+  private bindHostInteractionThread(state: ActiveCodexRun, threadId: string): void {
+    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    this.hostInteractionLifecycle.bindThread(state.runId, threadId)
+  }
+
+  private bindHostInteractionTurn(state: ActiveCodexRun, turnId: string): void {
+    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    this.hostInteractionLifecycle.bindTurn(state.runId, turnId)
+  }
+
+  private observeHostInteractionNotification(
+    state: ActiveCodexRun,
+    notification: AppServerNotification,
+  ): void {
+    if (!this.hostInteractionLifecycle || state.hostLifecycleClosed) return
+    try {
+      this.hostInteractionLifecycle.observeNotification(state.runId, notification)
+    } catch (error) {
+      this.signalOperationFailure(state, toError(error))
+    }
+  }
+
+  private closeHostInteractionLifecycle(
+    state: ActiveCodexRun,
+    reason: CodexHostInteractionCloseReason,
+  ): void {
+    const lifecycle = this.hostInteractionLifecycle
+    if (!lifecycle || state.hostLifecycleClosed) return
+
+    state.hostLifecycleCloseReason ??= reason
+    if (!state.hostLifecycleBeginAttempted) return
+
+    state.hostLifecycleClosed = true
+    try {
+      lifecycle.closeRun(state.runId, state.hostLifecycleCloseReason)
+    } catch (error) {
+      this.signalOperationFailure(state, toError(error))
+    }
   }
 
   private requireRunConfig(value: CodexRuntimeRunConfig): CodexRuntimeRunConfig {
@@ -805,6 +902,16 @@ function terminalOutcome(notification: AppServerNotification): TerminalOutcome {
     return { status: 'failed', error }
   }
   return { status: 'failed', error: 'Codex turn/completed had an invalid status' }
+}
+
+function hostInteractionCloseReasonForTerminal(
+  notification: AppServerNotification,
+): CodexHostInteractionCloseReason {
+  const params = isRecord(notification.params) ? notification.params : undefined
+  const turn = params && isRecord(params.turn) ? params.turn : undefined
+  if (turn?.status === 'completed') return 'turn_completed'
+  if (turn?.status === 'interrupted') return 'interrupted'
+  return 'runtime_exited'
 }
 
 function createDeferred<T>(): Deferred<T> {
