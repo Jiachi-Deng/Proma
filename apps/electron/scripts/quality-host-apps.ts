@@ -69,6 +69,12 @@ const steps: GateStep[] = [
     args: ['run', "--filter=@proma/electron", 'typecheck'],
   },
   {
+    label: 'open-design host runtime broker/client/shim interop smoke',
+    command: 'bun',
+    args: ['run', "--filter=@proma/electron", 'smoke:open-design:host-runtime:interop'],
+    requireNode24: true,
+  },
+  {
     label: 'openscience compiled runtime install/start smoke',
     command: 'bun',
     args: ['run', "--filter=@proma/electron", 'smoke:host-apps-package-start:openscience:compiled-runtime'],
