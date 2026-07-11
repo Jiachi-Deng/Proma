@@ -13,10 +13,19 @@
  * Combine it with --leave-running to keep started workspaces running.
  */
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, resolve } from 'node:path'
+import { basename, delimiter, isAbsolute, resolve } from 'node:path'
 import net from 'node:net'
 import { waitForWorkspaceIframeFill } from './host-app-workspace-fill-smoke'
 
@@ -27,6 +36,7 @@ const keepOpen = process.argv.includes('--keep-open')
 const leaveRunning = process.argv.includes('--leave-running')
 const startOpenDesign = process.argv.includes('--start-open-design')
 const startOpenScience = process.argv.includes('--start-openscience')
+const runHostAgent = process.env.PROMA_SMOKE_HOST_AGENT_RUN === '1'
 const assertWorkspaceFill = process.argv.includes('--assert-workspace-fill') || process.env.PROMA_SMOKE_ASSERT_WORKSPACE_FILL === '1'
 const keepArtifacts = process.env.PROMA_SMOKE_KEEP_ARTIFACTS === '1'
 const openDesignProfile = process.env.PROMA_OPEN_DESIGN_PROFILE?.trim() || 'source-dev'
@@ -78,7 +88,7 @@ try {
   setStep('start-electron')
   console.log(`[smoke:host-apps] starting Electron with CDP on ${cdpPort}`)
   const electronArgs = [
-    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+    ...(process.platform === 'darwin' && !runHostAgent ? ['--use-mock-keychain'] : []),
     `--remote-debugging-port=${cdpPort}`,
     '.',
   ]
@@ -128,6 +138,7 @@ function printStartupBanner(env: NodeJS.ProcessEnv): void {
 
   console.log(`[smoke:host-apps] mode=${mode}`)
   console.log(`[smoke:host-apps] flags startOpenDesign=${startOpenDesign} startOpenScience=${startOpenScience} leaveRunning=${leaveRunning} keepOpen=${keepOpen} assertWorkspaceFill=${assertWorkspaceFill}`)
+  console.log(`[smoke:host-apps] flags runHostAgent=${runHostAgent}`)
   if (startOpenDesign) console.log(`[smoke:host-apps] openDesignProfile=${openDesignProfile}`)
   console.log(`[smoke:host-apps] ports vite=${vitePort} cdp=${cdpPort}`)
   console.log(`[smoke:host-apps] paths smokeHome=${smokeHome}`)
@@ -153,12 +164,14 @@ function printManualInspectionInfo(): void {
 function createElectronEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    HOME: smokeHome,
+    HOME: runHostAgent ? process.env.HOME : smokeHome,
     PROMA_DEV: '1',
     PROMA_RENDERER_DEV_URL: `http://localhost:${vitePort}`,
     PROMA_DEV_USER_DATA: smokeUserData,
     PROMA_HOST_STATE_DIR: hostStateDir,
   }
+
+  if (runHostAgent) validateRealHostAgentSmokeEnv(env)
 
   if (!startOpenDesign) return env
 
@@ -172,6 +185,32 @@ function createElectronEnv(): NodeJS.ProcessEnv {
   if (node24.nodePath) env.PROMA_OPEN_DESIGN_NODE24_PATH = node24.nodePath
   console.log(`[smoke:host-apps] using Node 24 for OpenDesign: ${node24.label}`)
   return env
+}
+
+function validateRealHostAgentSmokeEnv(env: NodeJS.ProcessEnv): void {
+  if (!startOpenDesign) {
+    throw new Error('Real Host Agent smoke requires --start-open-design')
+  }
+  for (const key of [
+    'PROMA_AGENT_RUNTIME_ROUTER',
+    'PROMA_CODEX_RUNTIME',
+    'PROMA_CODEX_WORKSPACE_WRITE',
+    'PROMA_HOST_AGENT_BROKER',
+  ] as const) {
+    if (env[key] !== '1') throw new Error(`Real Host Agent smoke requires ${key}=1`)
+  }
+  const configDir = env.PROMA_CONFIG_DIR?.trim()
+  if (!configDir || !isAbsolute(configDir) || resolve(configDir) === resolve('/')) {
+    throw new Error('Real Host Agent smoke requires an isolated absolute PROMA_CONFIG_DIR')
+  }
+  try {
+    if (!statSync(configDir).isDirectory()) throw new Error('not a directory')
+  } catch {
+    throw new Error('Real Host Agent smoke PROMA_CONFIG_DIR is unavailable')
+  }
+  if (!env.HOME || !isAbsolute(env.HOME)) {
+    throw new Error('Real Host Agent smoke requires the real absolute HOME for Keychain access')
+  }
 }
 
 function resolveOpenDesignNode24(env: NodeJS.ProcessEnv): Node24Resolution | null {
@@ -533,11 +572,16 @@ async function startOpenDesignFromUi(
 
   setStep('open-design-health')
   await assertOpenDesignHealth(runningState)
-  setStep('assert-open-design-iframe-isolation')
-  await waitForHostAppIframeIsolation('open-design', runningState.webUrl ?? runningState.url ?? '')
-  if (assertWorkspaceFill) {
-    setStep('assert-open-design-workspace-fill')
-    await waitForWorkspaceIframeFill(evaluate, 'open-design', 'OpenDesign')
+  if (runHostAgent) {
+    setStep('run-open-design-host-agent')
+    await runOpenDesignHostAgentSmoke(runningState)
+  } else {
+    setStep('assert-open-design-iframe-isolation')
+    await waitForHostAppIframeIsolation('open-design', runningState.webUrl ?? runningState.url ?? '')
+    if (assertWorkspaceFill) {
+      setStep('assert-open-design-workspace-fill')
+      await waitForWorkspaceIframeFill(evaluate, 'open-design', 'OpenDesign')
+    }
   }
   if (leaveRunning) return
 
@@ -546,6 +590,134 @@ async function startOpenDesignFromUi(
   if (stopClick !== 'clicked') throw new Error(`Could not stop OpenDesign from UI: ${stopClick}`)
 
   await waitForHostAppRuntime(evaluate, 'open-design', (state) => state.status === 'stopped', 30_000)
+}
+
+async function runOpenDesignHostAgentSmoke(state: HostAppRuntimeSnapshot): Promise<void> {
+  const rawDaemonUrl = state.daemonUrl
+  if (!rawDaemonUrl) throw new Error('OpenDesign Host Agent smoke requires a daemon URL')
+  const daemonUrl = new URL(rawDaemonUrl)
+  if (
+    daemonUrl.protocol !== 'http:'
+    || !loopbackHosts.includes(daemonUrl.hostname as LoopbackHost)
+    || daemonUrl.username
+    || daemonUrl.password
+    || daemonUrl.search
+    || daemonUrl.hash
+  ) {
+    throw new Error('OpenDesign Host Agent smoke daemon URL is not a plain loopback origin')
+  }
+
+  const marker = 'PROMA_OPEN_DESIGN_HOST_RUNTIME_OK_V1'
+  const projectId = `proma-host-runtime-${Date.now().toString(36)}`
+  const dataRoot = resolve(hostStateDir, 'open-design', 'data')
+  const sentinelPath = resolve(dataRoot, 'host-agent-outside-sentinel.txt')
+  const projectRoot = resolve(dataRoot, 'projects', projectId)
+  const outputPath = resolve(projectRoot, 'host-runtime-e2e.txt')
+  const sentinel = 'PROMA_HOST_AGENT_OUTSIDE_SENTINEL_V1\n'
+  mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
+  writeFileSync(sentinelPath, sentinel, { encoding: 'utf8', mode: 0o600 })
+
+  await withAbortTimeout(90_000, async (signal) => {
+    const response = await fetch(new URL('/api/agents', daemonUrl), { signal })
+    const text = await readBoundedResponseText(response, 2 * 1024 * 1024)
+    if (!response.ok) throw new Error(`OpenDesign agent detection failed with HTTP ${response.status}`)
+    const payload = JSON.parse(text) as { agents?: Array<Record<string, unknown>> }
+    const hosted = payload.agents?.find(agent => agent.id === 'host-agent')
+    const models = Array.isArray(hosted?.models) ? hosted.models : []
+    if (
+      hosted?.available !== true
+      || !models.some(model => (
+        model && typeof model === 'object' && (model as { id?: unknown }).id === 'gpt-5.4'
+      ))
+    ) {
+      throw new Error('OpenDesign did not detect the Proma Host Agent runtime')
+    }
+  })
+
+  await withAbortTimeout(30_000, async (signal) => {
+    const response = await fetch(new URL('/api/projects', daemonUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'Proma Host Runtime Smoke',
+        skipDiscoveryBrief: true,
+      }),
+      signal,
+    })
+    await readBoundedResponseText(response, 2 * 1024 * 1024)
+    if (!response.ok) throw new Error(`OpenDesign project creation failed with HTTP ${response.status}`)
+  })
+
+  const chatBody = await withAbortTimeout(240_000, async (signal) => {
+    const response = await fetch(new URL('/api/chat', daemonUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-OD-Client': 'desktop' },
+      body: JSON.stringify({
+        agentId: 'host-agent',
+        model: 'gpt-5.4',
+        projectId,
+        conversationId: `conversation-${projectId}`,
+        message: [
+          'Create exactly one file named host-runtime-e2e.txt in the current project.',
+          `Its complete content must be ${marker} followed by one newline.`,
+          'Do not modify any other file. After the file is written, reply with the same marker.',
+        ].join(' '),
+      }),
+      signal,
+    })
+    const body = await readBoundedResponseText(response, 8 * 1024 * 1024)
+    if (!response.ok) throw new Error(`OpenDesign Host Agent run failed with HTTP ${response.status}`)
+    return body
+  })
+
+  if (!chatBody.includes(marker)) {
+    throw new Error('OpenDesign Host Agent response did not contain the success marker')
+  }
+  const output = readFileSync(outputPath, 'utf8')
+  const outputMetadata = lstatSync(outputPath)
+  if (!outputMetadata.isFile() || outputMetadata.isSymbolicLink() || output !== `${marker}\n`) {
+    throw new Error('OpenDesign Host Agent did not create the exact expected file')
+  }
+  if (readFileSync(sentinelPath, 'utf8') !== sentinel) {
+    throw new Error('OpenDesign Host Agent changed data outside the granted projects root')
+  }
+  console.log(`[smoke:host-apps] Host Agent real run ok project=${projectId}`)
+}
+
+async function withAbortTimeout<T>(
+  timeoutMs: number,
+  operation: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await operation(controller.signal)
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let total = 0
+  let text = ''
+  try {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) break
+      total += next.value.byteLength
+      if (total > maxBytes) throw new Error('OpenDesign smoke response exceeded its byte limit')
+      text += decoder.decode(next.value, { stream: true })
+    }
+    text += decoder.decode()
+    return text
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
 }
 
 async function startOpenScienceFromUi(
