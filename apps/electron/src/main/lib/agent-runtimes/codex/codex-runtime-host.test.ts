@@ -54,7 +54,7 @@ describe('Codex runtime host composition', () => {
   test('composes private runtime services without spawning or exposing a transport', async () => {
     const { binding, host } = createHost()
 
-    expect(host.distribution).toBeNull()
+    expect(host.distribution).not.toBeNull()
     expect(host.controller.capabilities(binding)).toMatchObject({
       textStreaming: true,
       interrupt: true,
@@ -66,7 +66,7 @@ describe('Codex runtime host composition', () => {
     const snapshot = await host.setup.snapshot()
     expect(snapshot).toMatchObject({
       installed: false,
-      installAvailable: false,
+      installAvailable: true,
       loginStatus: 'unknown',
     })
     expect(snapshot).not.toHaveProperty('entrypointPath')
@@ -261,11 +261,12 @@ describe('Codex runtime host composition', () => {
     expect(serviceDisposeCount).toBe(1)
   })
 
-  test('creates distribution only when a release catalog is configured', async () => {
+  test('applies an explicit release catalog override to the distribution', async () => {
     const { host } = createHost({
       PROMA_CODEX_RUNTIME_CATALOG_URL: 'https://example.test/catalog.json',
     })
     expect(host.distribution).not.toBeNull()
+    expect(host.config.distribution?.catalogUrl).toBe('https://example.test/catalog.json')
     expect((await host.setup.snapshot()).installAvailable).toBe(true)
     await host.dispose()
   })

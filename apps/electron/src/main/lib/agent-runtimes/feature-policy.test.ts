@@ -5,10 +5,10 @@ import {
 } from './feature-policy'
 
 describe('Agent runtime feature policy', () => {
-  test('keeps the Claude-only router on and every risky feature off by default', () => {
+  test('enables the installable read-only runtimes while risky capabilities stay off by default', () => {
     expect(resolveAgentRuntimeFeaturePolicy({})).toEqual({
       agentRuntimeRouter: true,
-      codexRuntime: false,
+      codexRuntime: true,
       codexWorkspaceWrite: false,
       agentPresentationV2: false,
       hostAgentBroker: false,
@@ -58,7 +58,7 @@ describe('Agent runtime feature policy', () => {
       [AGENT_RUNTIME_FEATURE_ENV.codexRuntime]: 'maybe',
     })).toMatchObject({
       agentRuntimeRouter: true,
-      codexRuntime: false,
+      codexRuntime: true,
     })
   })
 })

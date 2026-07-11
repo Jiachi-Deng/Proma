@@ -15,8 +15,8 @@ export const AGENT_RUNTIME_FEATURE_ENV = {
 } as const
 
 /**
- * Resolves main-process kill switches. High-risk capabilities remain disabled
- * unless explicitly enabled, while the Claude-only router can be rolled back.
+ * Resolves main-process kill switches. The runtime router and read-only Codex
+ * runtime are enabled by default, while higher-risk capabilities stay opt-in.
  */
 export function resolveAgentRuntimeFeaturePolicy(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -27,7 +27,7 @@ export function resolveAgentRuntimeFeaturePolicy(
   )
   const codexRuntimeRequested = readBooleanFlag(
     env[AGENT_RUNTIME_FEATURE_ENV.codexRuntime],
-    false,
+    true,
   )
   const codexRuntime = agentRuntimeRouter && codexRuntimeRequested
 

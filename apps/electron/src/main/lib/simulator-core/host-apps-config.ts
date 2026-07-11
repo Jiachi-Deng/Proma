@@ -18,6 +18,9 @@ import { resolveResourcePackDependencies } from '../host-apps/resource-packs'
 import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 import { HOST_APP_RELEASE_PUBLIC_KEY_PEM } from '../host-apps/release-trust'
 
+export const DEFAULT_HOST_APP_CATALOG_URL =
+  'https://github.com/Jiachi-Deng/Proma/releases/download/host-apps-v0.1.0-rc.1/host-app-catalog.json'
+
 export interface HostAppRuntimeDependencyOptions {
   runtimePathPrefixes: Partial<Record<HostAppId, string[]>>
   runtimeDependencyErrors: Partial<Record<HostAppId, HostAppErrorInfo>>
@@ -60,8 +63,7 @@ export function createSimulatorHostAppRuntimeOptions(): HostAppRuntimeManagerOpt
 }
 
 export function createSimulatorHostAppCatalogRefreshOptions(): HostAppModuleCatalogRefreshOptions | null {
-  const catalogUrl = process.env.PROMA_HOST_APP_CATALOG_URL
-  if (!catalogUrl) return null
+  const catalogUrl = process.env.PROMA_HOST_APP_CATALOG_URL ?? DEFAULT_HOST_APP_CATALOG_URL
 
   const hostStateDir = resolveSimulatorHostStateDir()
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import {
   CODEX_RUNTIME_CONFIG_ENV,
   createCodexRuntimeHostConfig,
+  DEFAULT_CODEX_RUNTIME_CATALOG_URL,
   resolveCodexRuntimeHostPaths,
 } from './runtime-config'
 
@@ -25,12 +26,18 @@ describe('Codex runtime host config', () => {
     })
   })
 
-  test('keeps distribution disabled until a release catalog is configured', () => {
+  test('uses the production release catalog by default', () => {
     const config = createCodexRuntimeHostConfig({
       configDir: path.join(tmpdir(), 'proma-codex-disabled'),
       env: {},
     })
-    expect(config.distribution).toBeNull()
+    expect(config.distribution).toEqual({
+      catalogUrl: DEFAULT_CODEX_RUNTIME_CATALOG_URL,
+      cachePath: config.paths.catalogCachePath,
+      runtimeRoot: config.paths.rootDir,
+      allowInsecureLocalhost: false,
+      allowFile: false,
+    })
   })
 
   test('never enables local catalog protocols in a production process', () => {

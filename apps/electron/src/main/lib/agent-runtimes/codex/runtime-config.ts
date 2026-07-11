@@ -8,6 +8,9 @@ export const CODEX_RUNTIME_CONFIG_ENV = Object.freeze({
   development: 'PROMA_DEV',
 } as const)
 
+export const DEFAULT_CODEX_RUNTIME_CATALOG_URL =
+  'https://github.com/Jiachi-Deng/Proma/releases/download/codex-runtime-v0.139.0-rc.1/runtime-artifact-catalog-v1.json'
+
 export interface CodexRuntimeHostPaths {
   rootDir: string
   profileRoot: string
@@ -50,7 +53,7 @@ export function createCodexRuntimeHostConfig(
   const env = options.env ?? process.env
   const paths = resolveCodexRuntimeHostPaths(options.configDir)
   const catalogUrl = optionalNonEmpty(env[CODEX_RUNTIME_CONFIG_ENV.catalogUrl])
-  if (!catalogUrl) return { paths, distribution: null }
+    ?? DEFAULT_CODEX_RUNTIME_CATALOG_URL
 
   const allowLocalCatalog = readBooleanFlag(
     env[CODEX_RUNTIME_CONFIG_ENV.allowLocalCatalog],

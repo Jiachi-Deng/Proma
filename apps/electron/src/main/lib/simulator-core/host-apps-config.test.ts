@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
   createSimulatorHostAppCatalogRefreshOptions,
   createSimulatorHostAppRuntimeOptions,
+  DEFAULT_HOST_APP_CATALOG_URL,
   resolveBundledOpenDesignNode24PathPrefixes,
   resolveSimulatorHostAppResourcePackResourcesDirs,
   resolveHostAppResourceDependencyErrors,
@@ -327,10 +328,20 @@ describe('resolveBundledOpenDesignNode24PathPrefixes', () => {
 })
 
 describe('createSimulatorHostAppCatalogRefreshOptions', () => {
-  test('Given no catalog URL When creating refresh options Then returns null', () => {
-    process.env.PROMA_HOST_STATE_DIR = path.join('/tmp', 'proma-host-state')
+  test('Given no catalog URL override When creating refresh options Then uses the production catalog', () => {
+    const hostStateDir = path.join('/tmp', 'proma-host-state')
+    process.env.PROMA_HOST_STATE_DIR = hostStateDir
 
-    expect(createSimulatorHostAppCatalogRefreshOptions()).toBeNull()
+    expect(createSimulatorHostAppCatalogRefreshOptions()).toEqual({
+      catalogUrl: DEFAULT_HOST_APP_CATALOG_URL,
+      cachePath: path.join(hostStateDir, 'catalog', 'host-app-catalog.json'),
+      signatureUrl: `${DEFAULT_HOST_APP_CATALOG_URL}.sig`,
+      signatureCachePath: path.join(hostStateDir, 'catalog', 'host-app-catalog.json.sig'),
+      publicKeyPath: undefined,
+      publicKeyPem: HOST_APP_RELEASE_PUBLIC_KEY_PEM,
+      expectedSha256: undefined,
+      timeoutMs: undefined,
+    })
   })
 
   test('Given catalog URL When cache path is not configured Then uses host state catalog cache path', () => {
