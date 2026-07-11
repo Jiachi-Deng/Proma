@@ -1,0 +1,165 @@
+name: Codex Runtime Release
+
+on:
+  push:
+    tags:
+      - 'codex-runtime-v0.139.0'
+      - 'codex-runtime-v0.139.0-rc.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing exact codex-runtime-v0.139.0[-rc.N] tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: codex-runtime-release-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      CODEX_VERSION: 0.139.0
+      CODEX_UPSTREAM_URL: https://registry.npmjs.org/@openai/codex/-/codex-0.139.0-darwin-arm64.tgz
+      CODEX_UPSTREAM_SHA256: ef8fc3766c3930b52ca95e54ee5486569e24327d71bc10e796fad3ace4920fab
+      CODEX_LICENSE_URL: https://raw.githubusercontent.com/openai/codex/rust-v0.139.0/LICENSE
+      CODEX_LICENSE_SHA256: d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
+      RELEASE_DIR: ${{ github.workspace }}/codex-runtime-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+
+      - name: Validate exact tag and refuse an existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_TAG" =~ ^codex-runtime-v0\.139\.0(-rc\.[1-9][0-9]*)?$ ]] || {
+            echo "tag must be codex-runtime-v0.139.0 or codex-runtime-v0.139.0-rc.N: $REQUESTED_TAG" >&2
+            exit 1
+          }
+          tag_commit=$(git rev-parse --verify "refs/tags/$REQUESTED_TAG^{commit}")
+          test "$(git rev-parse HEAD)" = "$tag_commit" || {
+            echo "checked out commit does not match tag $REQUESTED_TAG" >&2
+            exit 1
+          }
+          if gh release view "$REQUESTED_TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            echo "release already exists; refusing to overwrite: $REQUESTED_TAG" >&2
+            exit 1
+          fi
+          echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+          echo "base_url=https://github.com/$REPOSITORY/releases/download/$REQUESTED_TAG/" >> "$GITHUB_OUTPUT"
+          echo "source_revision=$tag_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies and run targeted release tests
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun test \
+            apps/electron/scripts/package-codex-runtime.test.ts \
+            apps/electron/scripts/assemble-codex-runtime-release.test.ts \
+            apps/electron/scripts/sign-codex-runtime.test.ts \
+            apps/electron/src/main/lib/agent-runtimes/codex/artifacts/catalog.test.ts \
+            apps/electron/src/main/lib/agent-runtimes/codex/artifacts/signature.test.ts
+
+      - name: Download and verify pinned upstream inputs
+        run: |
+          set -euo pipefail
+          input_dir="$RUNNER_TEMP/codex-runtime-inputs"
+          mkdir -p "$input_dir"
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            "$CODEX_UPSTREAM_URL" --output "$input_dir/codex-upstream.tgz"
+          printf '%s  %s\n' "$CODEX_UPSTREAM_SHA256" "$input_dir/codex-upstream.tgz" | shasum -a 256 --check
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            "$CODEX_LICENSE_URL" --output "$input_dir/LICENSE"
+          printf '%s  %s\n' "$CODEX_LICENSE_SHA256" "$input_dir/LICENSE" | shasum -a 256 --check
+          mkdir -p "$input_dir/extracted"
+          tar -xzf "$input_dir/codex-upstream.tgz" -C "$input_dir/extracted"
+          test -x "$input_dir/extracted/package/vendor/aarch64-apple-darwin/bin/codex"
+
+      - name: Package and assemble public release assets
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_BASE_URL: ${{ steps.release.outputs.base_url }}
+          SOURCE_REVISION: ${{ steps.release.outputs.source_revision }}
+        run: |
+          set -euo pipefail
+          input_dir="$RUNNER_TEMP/codex-runtime-inputs"
+          pack_dir="$RUNNER_TEMP/codex-runtime-pack"
+          pack_result="$RUNNER_TEMP/codex-runtime-pack-result.json"
+          bun run apps/electron/scripts/package-codex-runtime.ts \
+            --vendor-root "$input_dir/extracted/package/vendor/aarch64-apple-darwin" \
+            --license "$input_dir/LICENSE" \
+            --source-artifact "$input_dir/codex-upstream.tgz" \
+            --source-artifact-sha256 "$CODEX_UPSTREAM_SHA256" \
+            --source-url "$CODEX_UPSTREAM_URL" \
+            --out-dir "$pack_dir" \
+            --archive-name codex-0.139.0-darwin-arm64.zip > "$pack_result"
+          bun run apps/electron/scripts/assemble-codex-runtime-release.ts \
+            --pack-result "$pack_result" \
+            --out-dir "$RELEASE_DIR" \
+            --base-url "$RELEASE_BASE_URL" \
+            --source-repository "https://github.com/$REPOSITORY" \
+            --source-revision "$SOURCE_REVISION" > "$RUNNER_TEMP/codex-runtime-release-assembly.json"
+
+      - name: Sign runtime artifact with the compiled release trust anchor
+        env:
+          CODEX_RUNTIME_RELEASE_PRIVATE_KEY_B64: ${{ secrets.CODEX_RUNTIME_RELEASE_PRIVATE_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$CODEX_RUNTIME_RELEASE_PRIVATE_KEY_B64"
+          key_file="$RUNNER_TEMP/codex-runtime-release-private-key.pem"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s' "$CODEX_RUNTIME_RELEASE_PRIVATE_KEY_B64" | base64 --decode > "$key_file"
+          chmod 600 "$key_file"
+          bun -e '
+            import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+            import { readFileSync } from "node:fs";
+            import { CODEX_RUNTIME_RELEASE_PUBLIC_KEY_FINGERPRINT_SHA256 as expected } from "./apps/electron/src/main/lib/agent-runtimes/codex/artifacts/release-trust";
+            const publicDer = createPublicKey(createPrivateKey(readFileSync(process.argv[1]))).export({ type: "spki", format: "der" });
+            const actual = createHash("sha256").update(publicDer).digest("hex");
+            if (actual !== expected) throw new Error(`release private key does not match compiled trust anchor: ${actual}`);
+          ' "$key_file"
+          bun run apps/electron/scripts/sign-codex-runtime.ts \
+            --catalog "$RELEASE_DIR/codex-runtime-catalog.json" \
+            --archive "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip" \
+            --private-key "$key_file" \
+            --out "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip.sig"
+
+      - name: Recheck absence and publish public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            echo "release appeared during the build; refusing to overwrite: $TAG" >&2
+            exit 1
+          fi
+          assets=(
+            "$RELEASE_DIR/codex-runtime-catalog.json"
+            "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip"
+            "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip.sig"
+          )
+          for asset in "${assets[@]}"; do test -f "$asset"; done
+          prerelease_args=()
+          [[ "$TAG" == *-rc.* ]] && prerelease_args+=(--prerelease)
+          gh release create "$TAG" "${assets[@]}" "${prerelease_args[@]}" \
+            --repo "$REPOSITORY" \
+            --verify-tag \
+            --title "Codex Runtime ${TAG#codex-runtime-v}" \
+            --notes "Proma managed Codex ${CODEX_VERSION} runtime for macOS arm64."

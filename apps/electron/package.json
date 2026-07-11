@@ -46,6 +46,7 @@
     "quality:agent-runtimes": "bun run scripts/quality-agent-runtimes.ts",
     "quality:host-apps": "bun run scripts/quality-host-apps.ts",
     "package:codex-runtime": "bun run scripts/package-codex-runtime.ts",
+    "assemble:codex-runtime:release": "bun run scripts/assemble-codex-runtime-release.ts",
     "sign:codex-runtime": "bun run scripts/sign-codex-runtime.ts",
     "smoke:codex-runtime": "bun run scripts/smoke-codex-runtime.ts",
     "smoke:codex-runtime:install": "bun run scripts/smoke-codex-runtime-install.ts",
