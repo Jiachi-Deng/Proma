@@ -134,7 +134,7 @@ jobs:
             if (actual !== expected) throw new Error(`release private key does not match compiled trust anchor: ${actual}`);
           ' "$key_file"
           bun run apps/electron/scripts/sign-codex-runtime.ts \
-            --catalog "$RELEASE_DIR/codex-runtime-catalog.json" \
+            --catalog "$RELEASE_DIR/runtime-artifact-catalog-v1.json" \
             --archive "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip" \
             --private-key "$key_file" \
             --out "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip.sig"
@@ -151,7 +151,7 @@ jobs:
             exit 1
           fi
           assets=(
-            "$RELEASE_DIR/codex-runtime-catalog.json"
+            "$RELEASE_DIR/runtime-artifact-catalog-v1.json"
             "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip"
             "$RELEASE_DIR/codex-0.139.0-darwin-arm64.zip.sig"
           )

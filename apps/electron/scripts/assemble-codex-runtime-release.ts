@@ -21,7 +21,7 @@ import {
   type RuntimeArtifactCatalog,
 } from '../src/main/lib/agent-runtimes/codex/artifacts'
 
-const CATALOG_FILE_NAME = 'codex-runtime-catalog.json'
+const CATALOG_FILE_NAME = 'runtime-artifact-catalog-v1.json'
 const ARCHIVE_FILE_NAME = 'codex-0.139.0-darwin-arm64.zip'
 const SIGNATURE_FILE_NAME = `${ARCHIVE_FILE_NAME}.sig`
 

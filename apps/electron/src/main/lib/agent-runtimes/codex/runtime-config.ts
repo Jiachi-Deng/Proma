@@ -9,7 +9,7 @@ export const CODEX_RUNTIME_CONFIG_ENV = Object.freeze({
 } as const)
 
 export const DEFAULT_CODEX_RUNTIME_CATALOG_URL =
-  'https://github.com/Jiachi-Deng/Proma/releases/download/codex-runtime-v0.139.0-rc.1/runtime-artifact-catalog-v1.json'
+  'https://github.com/Jiachi-Deng/Proma/releases/download/codex-runtime-v0.139.0-rc.2/runtime-artifact-catalog-v1.json'
 
 export interface CodexRuntimeHostPaths {
   rootDir: string
