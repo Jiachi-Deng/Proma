@@ -25,7 +25,7 @@ jobs:
       PLATFORM_ARCH: darwin-arm64
       RELEASE_DIR: ${{ github.workspace }}/host-app-release
       RELEASE_REPOSITORY: ${{ github.repository }}
-      OPEN_DESIGN_SOURCE_SHA: 665c7b1a5d4eacc3689a4cd768c136cb96f2b4b8
+      OPEN_DESIGN_SOURCE_SHA: f7bf345e1f4c37b4fb21231a8d7a2456c35b773a
       OPENSCIENCE_SOURCE_SHA: 075199a9355c3b3e151a775bbd645bbb121f9d37
     steps:
       - uses: actions/checkout@v4
