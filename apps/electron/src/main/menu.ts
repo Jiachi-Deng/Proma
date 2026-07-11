@@ -16,9 +16,9 @@ export function createApplicationMenu(): Menu {
     ...(isMac
       ? [
           {
-            label: 'Proma',
+            label: 'Simulator',
             submenu: [
-              { role: 'about' as const, label: '关于 Proma' },
+              { role: 'about' as const, label: '关于 Simulator' },
               { type: 'separator' as const },
               { role: 'services' as const, label: '服务' },
               { type: 'separator' as const },
@@ -26,7 +26,7 @@ export function createApplicationMenu(): Menu {
               { role: 'hideOthers' as const, label: '隐藏其他' },
               { role: 'unhide' as const, label: '显示全部' },
               { type: 'separator' as const },
-              { role: 'quit' as const, label: '退出 Proma' },
+              { role: 'quit' as const, label: '退出 Simulator' },
             ],
           },
         ]

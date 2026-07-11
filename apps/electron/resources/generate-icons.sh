@@ -1,62 +1,54 @@
 #!/bin/bash
 
-# Proma Icon Generation Script
-# Generates all required icon formats from icon.svg
-# Requires: rsvg-convert (librsvg), iconutil (macOS), magick (ImageMagick)
+# Simulator Icon Generation Script
+# Generates all required icon formats from simulator-icon-source.png.
+# Requires: sips and iconutil on macOS. ImageMagick is optional for Windows ICO.
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "🎨 Generating Proma icons..."
+echo "Generating Simulator icons..."
 
 # Check required tools
-if ! command -v rsvg-convert &> /dev/null; then
-    echo "❌ rsvg-convert not found. Install with: brew install librsvg"
-    exit 1
-fi
-
-if ! command -v magick &> /dev/null; then
-    echo "❌ ImageMagick (magick) not found. Install with: brew install imagemagick"
+if ! command -v sips &> /dev/null; then
+    echo "sips not found. This script currently requires macOS."
     exit 1
 fi
 
 if ! command -v iconutil &> /dev/null; then
-    echo "⚠️  iconutil not found (macOS only). Skipping .icns generation"
+    echo "iconutil not found (macOS only). Skipping .icns generation"
 fi
 
-# 1. Generate icon.png (1024x1024) from SVG
-echo "📦 Generating icon.png (1024x1024)..."
-rsvg-convert -w 1024 -h 1024 icon.svg -o icon.png
+# 1. Generate icon.png (1024x1024) from the supplied source image.
+SOURCE_ICON="simulator-icon-source.png"
+if [ ! -f "$SOURCE_ICON" ]; then
+  echo "Simulator source icon not found: $SOURCE_ICON"
+  exit 1
+fi
+echo "Generating icon.png (1024x1024)..."
+sips -z 1024 1024 "$SOURCE_ICON" --out icon.png > /dev/null
 
 # 2. Generate menubar/tray icons (multi-resolution for Retina displays)
-echo "📦 Generating tray icons..."
+echo "Generating tray icons..."
 
 # macOS 托盘图标规范：
 # - 标准尺寸: 22x22pt（点）
 # - @2x Retina: 44x44px
 # - @3x 高分辨率: 66x66px
 # 使用 "Template" 命名让 macOS 自动适配深色/浅色菜单栏
-TRAY_SVG="proma-logos/icon.svg"
-
-if [ ! -f "$TRAY_SVG" ]; then
-  echo "⚠️  Tray icon SVG not found at $TRAY_SVG, skipping tray icon generation"
-else
-  # 生成多分辨率 Template 图标（macOS 会自动选择合适的版本）
-  rsvg-convert -w 22 -h 22 "$TRAY_SVG" -o proma-logos/iconTemplate.png
-  rsvg-convert -w 44 -h 44 "$TRAY_SVG" -o "proma-logos/iconTemplate@2x.png"
-  rsvg-convert -w 66 -h 66 "$TRAY_SVG" -o "proma-logos/iconTemplate@3x.png"
-
-  echo "✅ Tray icons generated:"
-  echo "   - proma-logos/iconTemplate.png (22x22 @1x)"
-  echo "   - proma-logos/iconTemplate@2x.png (44x44 @2x Retina)"
-  echo "   - proma-logos/iconTemplate@3x.png (66x66 @3x)"
-fi
+# Use the supplied icon directly in the menu bar; tray.ts keeps it non-template.
+for size in 22 44 66; do
+  output="proma-logos/iconTemplate.png"
+  [ "$size" = 44 ] && output="proma-logos/iconTemplate@2x.png"
+  [ "$size" = 66 ] && output="proma-logos/iconTemplate@3x.png"
+  sips -z "$size" "$size" "$SOURCE_ICON" --out "$output" > /dev/null
+done
 
 # 3. Generate .icns (macOS app icon)
 if command -v iconutil &> /dev/null; then
-    echo "📦 Generating icon.icns..."
+    echo "Generating icon.icns..."
 
     # Create iconset directory
     mkdir -p icon.iconset
@@ -80,18 +72,22 @@ if command -v iconutil &> /dev/null; then
     # Clean up
     rm -rf icon.iconset
 
-    echo "✅ icon.icns generated"
+    echo "icon.icns generated"
 else
-    echo "⚠️  Skipping .icns generation (iconutil not available)"
+    echo "Skipping .icns generation (iconutil not available)"
 fi
 
 # 4. Generate .ico (Windows app icon)
-echo "📦 Generating icon.ico..."
-magick icon.png -define icon:auto-resize=256,128,96,64,48,32,16 icon.ico
-echo "✅ icon.ico generated"
+if command -v magick &> /dev/null; then
+  echo "Generating icon.ico..."
+  magick icon.png -define icon:auto-resize=256,128,96,64,48,32,16 icon.ico
+  echo "icon.ico generated"
+else
+  echo "Skipping icon.ico generation (ImageMagick not available)"
+fi
 
 echo ""
-echo "✅ All icons generated successfully!"
+echo "All icons generated successfully!"
 echo ""
 echo "Generated files:"
 echo "  - icon.png (1024x1024) - Linux & macOS Dock"

@@ -1,7 +1,7 @@
 {
   "name": "@proma/electron",
   "version": "0.14.13",
-  "description": "Proma next gen ai software with general agents - Electron App",
+  "description": "Simulator desktop host for agent-powered workspaces",
   "main": "dist/main.cjs",
   "author": {
     "name": "ErlichLiu",

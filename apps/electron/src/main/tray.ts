@@ -101,12 +101,12 @@ function buildTrayMenu(actions: TrayActions): Menu {
     },
     { type: 'separator' },
     {
-      label: '打开 Proma',
+      label: '打开 Simulator',
       click: () => actions.showMainWindow(),
     },
     { type: 'separator' },
     {
-      label: '退出 Proma',
+      label: '退出 Simulator',
       click: () => {
         app.quit()
       },
@@ -138,17 +138,13 @@ export function createTray(actionsInput?: Partial<TrayActions>): Tray | null {
   try {
     const image = nativeImage.createFromPath(iconPath)
 
-    // macOS: 标记为 Template 图像
-    // Template 图像必须是单色的，使用 alpha 通道定义形状
-    // 系统会自动根据菜单栏主题填充颜色
-    if (process.platform === 'darwin') {
-      image.setTemplateImage(true)
-    }
+    // Simulator uses the supplied full-color icon rather than a monochrome template.
+    image.setTemplateImage(false)
 
     tray = new Tray(image)
 
     // 设置 tooltip
-    tray.setToolTip('Proma')
+    tray.setToolTip('Simulator')
 
     updateTrayMenu(actions)
 
