@@ -19,7 +19,7 @@ import type { HostAppRuntimeManagerOptions } from '../host-apps/runtime-manager'
 import { HOST_APP_RELEASE_PUBLIC_KEY_PEM } from '../host-apps/release-trust'
 
 export const DEFAULT_HOST_APP_CATALOG_URL =
-  'https://github.com/Jiachi-Deng/Proma/releases/download/host-apps-v0.1.0-rc.2/host-app-catalog.json'
+  'https://github.com/Jiachi-Deng/Proma/releases/download/host-apps-v0.1.0-rc.3/host-app-catalog.json'
 
 export interface HostAppRuntimeDependencyOptions {
   runtimePathPrefixes: Partial<Record<HostAppId, string[]>>

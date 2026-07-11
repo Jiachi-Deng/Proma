@@ -108,6 +108,9 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.33.2 --activate
           pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" install --frozen-lockfile
+          pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" --filter @open-design/web build
+          pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" --filter @open-design/web build:sidecar
+          pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" --filter @open-design/packaged build
           (cd "$OPENSCIENCE_SOURCE_ROOT" && bun install --frozen-lockfile)
           MODELS_DEV_API_JSON="$OPENSCIENCE_SOURCE_ROOT/backend/cli/test/tool/fixtures/models-api.json" \
             bun run --cwd "$OPENSCIENCE_SOURCE_ROOT/backend/cli" build --single
