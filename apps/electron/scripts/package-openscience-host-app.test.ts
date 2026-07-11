@@ -208,6 +208,20 @@ describe('OpenScience host app package builder', () => {
     expect(existsSync(path.join(outDir, 'host-app-catalog.openscience.json'))).toBe(false)
   })
 
+  test('Given OpenScience root NOTICE is missing When package CLI runs Then it refuses to build a module archive', async () => {
+    const root = makeTempDir('proma-openscience-missing-notice-')
+    const openScienceRoot = path.join(root, 'openscience')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenScienceRoot(openScienceRoot)
+    rmSync(path.join(openScienceRoot, 'NOTICE'))
+
+    const result = await runPackageCli(openScienceRoot, outDir)
+
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain('Missing: NOTICE')
+    expect(existsSync(path.join(outDir, 'openscience-source-layout.zip'))).toBe(false)
+  })
+
   test('Given minimal fake OpenScience root with required artifacts When package CLI runs Then it writes catalog, runtime manifest, and source-layout zip', async () => {
     const root = makeTempDir('proma-openscience-package-')
     const openScienceRoot = path.join(root, 'openscience')
@@ -463,6 +477,10 @@ describe('OpenScience host app package builder', () => {
       expect(entry.startsWith('openscience/')).toBe(true)
     }
     expect(entries).toContain('openscience/package.json')
+    expect(entries).toContain('openscience/LICENSE')
+    expect(entries).toContain('openscience/NOTICE')
+    expect(new AdmZip(archivePath).readAsText('openscience/LICENSE')).toBe('OpenScience license fixture\n')
+    expect(new AdmZip(archivePath).readAsText('openscience/NOTICE')).toBe('OpenScience notice fixture\n')
     expect(entries).toContain('openscience/backend/cli/package.json')
     expect(entries).toContain('openscience/backend/cli/bin/openscience')
     expect(entries).toContain('openscience/backend/cli/src/index.ts')
@@ -688,6 +706,10 @@ describe('OpenScience host app package builder', () => {
     const zip = new AdmZip(archivePath)
     const entries = zip.getEntries().map((entry) => entry.entryName).sort()
     expect(entries).toContain('openscience/package.json')
+    expect(entries).toContain('openscience/LICENSE')
+    expect(entries).toContain('openscience/NOTICE')
+    expect(zip.readAsText('openscience/LICENSE')).toBe('OpenScience license fixture\n')
+    expect(zip.readAsText('openscience/NOTICE')).toBe('OpenScience notice fixture\n')
     expect(entries).toContain('openscience/backend/cli/bin/openscience')
     expect(entries).toContain('openscience/backend/cli/skills/research/example/SKILL.md')
     expect(entries).toContain('openscience/SIMULATOR_RUNTIME_MANIFEST.json')
@@ -1315,6 +1337,8 @@ function makeTempDir(prefix: string): string {
 }
 
 function createMinimalOpenScienceRoot(openScienceRoot: string): void {
+  writeText(path.join(openScienceRoot, 'LICENSE'), 'OpenScience license fixture\n')
+  writeText(path.join(openScienceRoot, 'NOTICE'), 'OpenScience notice fixture\n')
   writeJson(path.join(openScienceRoot, 'package.json'), {
     name: '@synsci/monorepo',
     version: '0.2.0',

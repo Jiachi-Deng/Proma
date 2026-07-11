@@ -436,6 +436,7 @@ const OPEN_DESIGN_PACKAGE_DIRS = [
 ] as const
 
 const OPEN_DESIGN_PACKAGE_FILES = [
+  'LICENSE',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
@@ -2095,9 +2096,12 @@ function assertOpenDesignRoot(openDesignRoot: string): void {
 }
 
 function assertRequiredArtifacts(openDesignRoot: string): void {
-  const missing = OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS.filter((artifact) => (
-    !existsSync(path.join(openDesignRoot, artifact))
-  ))
+  const requiredArtifacts = ['LICENSE', ...OPEN_DESIGN_PACKAGED_HEADLESS_REQUIRED_ARTIFACTS]
+  const missing = requiredArtifacts.filter((artifact) => {
+    const artifactPath = path.join(openDesignRoot, artifact)
+    if (!existsSync(artifactPath)) return true
+    return artifact === 'LICENSE' && !lstatSync(artifactPath).isFile()
+  })
   if (missing.length > 0) {
     throw new Error([
       'OpenDesign packaged-headless build artifacts are missing.',

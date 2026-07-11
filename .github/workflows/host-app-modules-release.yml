@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing exact host-apps-v* tag to publish
+        description: Existing host-apps-vX.Y.Z or host-apps-vX.Y.Z-rc.N tag to publish
         required: true
         type: string
 
@@ -24,6 +24,9 @@ jobs:
     env:
       PLATFORM_ARCH: darwin-arm64
       RELEASE_DIR: ${{ github.workspace }}/host-app-release
+      RELEASE_REPOSITORY: ${{ github.repository }}
+      OPEN_DESIGN_SOURCE_SHA: 1d83115fd4b497d45edc2850b6fcecff788a0d4f
+      OPENSCIENCE_SOURCE_SHA: 075199a9355c3b3e151a775bbd645bbb121f9d37
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,13 +35,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: nexu-io/open-design
-          ref: 1d83115fd4b497d45edc2850b6fcecff788a0d4f
+          ref: ${{ env.OPEN_DESIGN_SOURCE_SHA }}
           path: external/open-design
 
       - uses: actions/checkout@v4
         with:
           repository: synthetic-sciences/openscience
-          ref: 075199a9355c3b3e151a775bbd645bbb121f9d37
+          ref: ${{ env.OPENSCIENCE_SOURCE_SHA }}
           path: external/openscience
 
       - uses: oven-sh/setup-bun@v2
@@ -56,17 +59,43 @@ jobs:
           REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$REQUESTED_TAG" == host-apps-v* ]] || { echo "tag must match host-apps-v*: $REQUESTED_TAG" >&2; exit 1; }
+          [[ "$REQUESTED_TAG" =~ ^host-apps-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]] || {
+            echo "tag must match host-apps-vX.Y.Z or host-apps-vX.Y.Z-rc.N without leading zeroes: $REQUESTED_TAG" >&2
+            exit 1
+          }
           git rev-parse --verify "refs/tags/$REQUESTED_TAG^{commit}" >/dev/null
-          if gh release view "$REQUESTED_TAG" --repo proma-ai/Proma >/dev/null 2>&1; then
+          if gh release view "$REQUESTED_TAG" --repo "$RELEASE_REPOSITORY" >/dev/null 2>&1; then
             echo "release already exists; refusing to overwrite: $REQUESTED_TAG" >&2
             exit 1
           fi
           echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
-          echo "base_url=https://github.com/proma-ai/Proma/releases/download/$REQUESTED_TAG/" >> "$GITHUB_OUTPUT"
+          echo "base_url=https://github.com/$RELEASE_REPOSITORY/releases/download/$REQUESTED_TAG/" >> "$GITHUB_OUTPUT"
+
+      - name: Verify pinned upstream source commits
+        run: |
+          set -euo pipefail
+          open_design_actual=$(git -C external/open-design rev-parse HEAD)
+          openscience_actual=$(git -C external/openscience rev-parse HEAD)
+          test "$open_design_actual" = "$OPEN_DESIGN_SOURCE_SHA" || {
+            echo "OpenDesign source SHA mismatch: expected $OPEN_DESIGN_SOURCE_SHA, got $open_design_actual" >&2
+            exit 1
+          }
+          test "$openscience_actual" = "$OPENSCIENCE_SOURCE_SHA" || {
+            echo "OpenScience source SHA mismatch: expected $OPENSCIENCE_SOURCE_SHA, got $openscience_actual" >&2
+            exit 1
+          }
 
       - name: Install Proma dependencies
         run: bun install --frozen-lockfile
+
+      - name: Run Host App module release tests
+        run: |
+          bun test \
+            apps/electron/scripts/package-open-design-host-app.test.ts \
+            apps/electron/scripts/package-openscience-host-app.test.ts \
+            apps/electron/scripts/assemble-host-app-release.test.ts \
+            apps/electron/scripts/inspect-host-app-release-readiness.test.ts \
+            apps/electron/scripts/sign-host-app-catalog.test.ts
 
       - name: Build Host App release inputs
         env:
@@ -142,6 +171,20 @@ jobs:
             --signature-out "$RELEASE_DIR/host-app-catalog.json.sig" \
             --json
 
+      - name: Re-enforce release readiness after signing
+        run: |
+          bun run apps/electron/scripts/inspect-host-app-release-readiness.ts \
+            --manifest "$RELEASE_DIR/host-app-release-manifest.json" \
+            --require-module open-design --require-module openscience \
+            --max-module-download-mib open-design=180 \
+            --max-module-uncompressed-mib open-design=550 \
+            --max-module-download-mib openscience=90 \
+            --max-module-uncompressed-mib openscience=200 \
+            --max-total-artifact-mib 300 \
+            --expected-platform-arch "$PLATFORM_ARCH" \
+            --expected-release-base-url "${{ steps.release.outputs.base_url }}" \
+            --fail-if-not-ready --json
+
       - name: Refuse duplicate assets and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -158,7 +201,7 @@ jobs:
           prerelease_args=()
           [[ "$TAG" == *-rc.* ]] && prerelease_args+=(--prerelease)
           gh release create "$TAG" "$upload_dir"/* "${prerelease_args[@]}" \
-            --repo proma-ai/Proma \
+            --repo "$RELEASE_REPOSITORY" \
             --verify-tag \
             --title "Host Apps ${TAG#host-apps-v}" \
             --notes-file "$RELEASE_DIR/host-app-package-size-summary.md"

@@ -466,6 +466,11 @@ const OPENSCIENCE_INSTALL_SUPPORT_DIRS = [
   'tooling/patches',
 ] as const
 
+const OPENSCIENCE_COMPLIANCE_FILES = [
+  'LICENSE',
+  'NOTICE',
+] as const
+
 const OPENSCIENCE_PACKAGE_FILES = [
   'bun.lock',
   'bunfig.toml',
@@ -809,6 +814,10 @@ function createOpenSciencePackage(options: CliOptions): PackageResult {
 
   zip.addFile('openscience/package.json', installRootPackageJsonBuffer)
   fileCount += 1
+
+  for (const file of OPENSCIENCE_COMPLIANCE_FILES) {
+    if (addFileIfExists(zip, options.openScienceRoot, file)) fileCount += 1
+  }
 
   if (runtimeMode === 'source-ts-bun') {
     for (const file of OPENSCIENCE_PACKAGE_FILES) {
@@ -1770,6 +1779,19 @@ function collectPackageInputStats(
   const inputs: PackageSizeInput[] = []
   const runtimeMode = options.runtimeMode ?? 'source-ts-bun'
 
+  for (const file of OPENSCIENCE_COMPLIANCE_FILES) {
+    const absolutePath = path.join(openScienceRoot, file)
+    if (!existsSync(absolutePath)) continue
+    const stats = lstatSync(absolutePath)
+    if (!stats.isFile()) continue
+    inputs.push({
+      category: 'source-file',
+      relativePath: normalizePath(file),
+      fileCount: 1,
+      uncompressedBytes: stats.size,
+    })
+  }
+
   if (runtimeMode === 'compiled-binary') {
     if (options.compiledBinaryPath && existsSync(options.compiledBinaryPath)) {
       inputs.push({
@@ -2106,10 +2128,18 @@ function assertRequiredArtifacts(
   runtimeMode: OpenScienceRuntimeMode,
   compiledBinaryPath?: string,
 ): void {
-  const artifacts = runtimeMode === 'compiled-binary'
-    ? ['backend/cli/skills']
-    : flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS)
-  const missing = artifacts.filter((artifact) => !existsSync(path.join(openScienceRoot, artifact)))
+  const artifacts = [
+    ...OPENSCIENCE_COMPLIANCE_FILES,
+    ...(runtimeMode === 'compiled-binary'
+      ? ['backend/cli/skills']
+      : flattenRequiredArtifacts(SOURCE_REQUIRED_ARTIFACT_GROUPS)),
+  ]
+  const missing = artifacts.filter((artifact) => {
+    const artifactPath = path.join(openScienceRoot, artifact)
+    if (!existsSync(artifactPath)) return true
+    const isComplianceFile = OPENSCIENCE_COMPLIANCE_FILES.some((file) => file === artifact)
+    return isComplianceFile && !lstatSync(artifactPath).isFile()
+  })
   if (runtimeMode === 'compiled-binary') {
     if (!compiledBinaryPath) missing.push('backend/cli/dist/<current-platform>/bin/openscience')
     if (compiledBinaryPath && !existsSync(compiledBinaryPath)) missing.push(compiledBinaryPath)

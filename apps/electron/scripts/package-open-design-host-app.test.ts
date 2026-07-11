@@ -284,6 +284,20 @@ describe('OpenDesign host app package builder', () => {
     expect(existsSync(path.join(outDir, 'host-app-catalog.open-design.json'))).toBe(false)
   })
 
+  test('Given OpenDesign root LICENSE is missing When package CLI runs Then it refuses to build a module archive', async () => {
+    const root = makeTempDir('proma-open-design-missing-license-')
+    const openDesignRoot = path.join(root, 'open-design')
+    const outDir = path.join(root, 'out')
+    createMinimalOpenDesignRoot(openDesignRoot)
+    rmSync(path.join(openDesignRoot, 'LICENSE'))
+
+    const result = await runPackageCli(openDesignRoot, outDir)
+
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain('Missing: LICENSE')
+    expect(existsSync(path.join(outDir, 'open-design-source-layout.zip'))).toBe(false)
+  })
+
   test('Given minimal fake OpenDesign root with required markers When package CLI runs Then it writes catalog and source-layout zip', async () => {
     const root = makeTempDir('proma-open-design-package-')
     const openDesignRoot = path.join(root, 'open-design')
@@ -368,6 +382,8 @@ describe('OpenDesign host app package builder', () => {
       expect(entry.startsWith('open-design/')).toBe(true)
     }
     expect(entries).toContain('open-design/package.json')
+    expect(entries).toContain('open-design/LICENSE')
+    expect(new AdmZip(archivePath).readAsText('open-design/LICENSE')).toBe('OpenDesign license fixture\n')
     expect(entries).toContain('open-design/pnpm-lock.yaml')
     expect(entries).toContain('open-design/pnpm-workspace.yaml')
     expect(entries).toContain('open-design/apps/daemon/bin/od.mjs')
@@ -1489,6 +1505,7 @@ function makeTempDir(prefix: string): string {
 }
 
 function createMinimalOpenDesignRoot(openDesignRoot: string): void {
+  writeText(path.join(openDesignRoot, 'LICENSE'), 'OpenDesign license fixture\n')
   writeJson(path.join(openDesignRoot, 'package.json'), {
     name: 'open-design',
     version: '0.1.0',
