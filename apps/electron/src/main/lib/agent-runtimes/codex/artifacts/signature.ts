@@ -514,7 +514,7 @@ function downloadHttpSignature(
         settled = true
         cleanup()
         request.setTimeout(0)
-        response.setTimeout(0)
+        response.socket?.setTimeout(0)
         response.destroy()
         downloadHttpSignature(nextUrl, limits, redirectsRemaining - 1, signal).then(resolve, reject)
         return
@@ -565,7 +565,7 @@ function downloadHttpSignature(
         settled = true
         cleanup()
         request.setTimeout(0)
-        response.setTimeout(0)
+        response.socket?.setTimeout(0)
         resolve({ content: Buffer.concat(chunks, receivedBytes), sourceUrl: url.toString() })
       })
       response.once('aborted', () => {

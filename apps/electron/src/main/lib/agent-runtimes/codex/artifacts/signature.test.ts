@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import {
   createServer,
   type IncomingMessage,
@@ -135,6 +135,13 @@ describe('Codex runtime detached signatures', () => {
     } finally {
       await server.close()
     }
+  })
+
+  test('Given a response socket is released at end When cleaning timeouts Then avoids IncomingMessage.setTimeout', () => {
+    const source = readFileSync(path.join(import.meta.dir, 'signature.ts'), 'utf-8')
+
+    expect(source).not.toContain('response.setTimeout(0)')
+    expect(source.match(/response\.socket\?\.setTimeout\(0\)/g)).toHaveLength(2)
   })
 
   test('Given signature redirects exceed the bound When verified Then rejects', async () => {
