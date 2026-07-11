@@ -97,6 +97,7 @@ import {
 } from './host-agent-broker/host-app-grant-coordinator'
 import { AgentHostInteractionService } from './agent-host-interaction-service'
 import { readClaudePresentationSourceSnapshot } from './agent-presentation/claude-presentation-source'
+import { CodexPresentationProjector } from './agent-presentation/codex-presentation-projector'
 import { readCodexPresentationSource } from './agent-presentation/codex-presentation-source'
 import { PresentationRebuildCoordinator } from './agent-presentation/presentation-rebuild-coordinator'
 import { AgentPresentationRebuildService } from './agent-presentation/presentation-rebuild-service'
@@ -183,6 +184,7 @@ export const agentHostRuntimeExecutor = hostAgentRuntimeBridge
   ? new HostAgentRuntimeExecutor({
       bridge: hostAgentRuntimeBridge,
       registry: hostRuntimeSessionRegistry,
+      createProjector: () => new CodexPresentationProjector(),
     })
   : null
 const agentHostModuleGrantService = agentHostRuntimeExecutor

@@ -12,6 +12,7 @@ import {
 import { CODEX_WORKSPACE_WRITE_V2_CAPABILITY_SET_VERSION } from '../agent-runtimes/codex/codex-runtime-controller'
 import {
   HostAgentRuntimeEventAdapter,
+  type HostAgentPresentationProjector,
 } from './runtime-event-adapter'
 import {
   HostRuntimeSessionRegistry,
@@ -43,12 +44,14 @@ export interface HostAgentRuntimeBridge {
 export interface HostAgentRuntimeExecutorOptions {
   readonly bridge: HostAgentRuntimeBridge
   readonly registry: HostRuntimeSessionRegistry
+  readonly createProjector: () => HostAgentPresentationProjector
 }
 
 /** Codex-only Phase 6 executor; profile and credential identity never enter wire DTOs. */
 export class HostAgentRuntimeExecutor implements HostAgentBrokerExecutor {
   private readonly bridge: HostAgentRuntimeBridge
   private readonly registry: HostRuntimeSessionRegistry
+  private readonly createProjector: () => HostAgentPresentationProjector
 
   constructor(options: HostAgentRuntimeExecutorOptions) {
     if (!options || typeof options !== 'object') throw new TypeError('Host Runtime executor options are required')
@@ -56,8 +59,12 @@ export class HostAgentRuntimeExecutor implements HostAgentBrokerExecutor {
     if (!(options.registry instanceof HostRuntimeSessionRegistry)) {
       throw new TypeError('Host Runtime session registry is required')
     }
+    if (typeof options.createProjector !== 'function') {
+      throw new TypeError('Host Runtime projector factory is required')
+    }
     this.bridge = options.bridge
     this.registry = options.registry
+    this.createProjector = options.createProjector
   }
 
   async capabilities(
@@ -116,6 +123,7 @@ export class HostAgentRuntimeExecutor implements HostAgentBrokerExecutor {
       registry: this.registry,
       sessionId: record.sessionId,
       modelId: record.modelId,
+      createProjector: this.createProjector,
     })
   }
 }
@@ -125,6 +133,7 @@ interface RuntimeExecutionSessionOptions {
   readonly registry: HostRuntimeSessionRegistry
   readonly sessionId: string
   readonly modelId: string
+  readonly createProjector: () => HostAgentPresentationProjector
 }
 
 interface ActiveExecution {
@@ -139,6 +148,7 @@ class RuntimeExecutionSession implements HostAgentExecutionSession {
   private readonly registry: HostRuntimeSessionRegistry
   private readonly sessionId: string
   private readonly modelId: string
+  private readonly createProjector: () => HostAgentPresentationProjector
   private active?: ActiveExecution
   private disposed = false
   private disposePromise?: Promise<void>
@@ -148,6 +158,7 @@ class RuntimeExecutionSession implements HostAgentExecutionSession {
     this.registry = options.registry
     this.sessionId = options.sessionId
     this.modelId = options.modelId
+    this.createProjector = options.createProjector
   }
 
   startTurn(input: HostAgentExecutionStartTurnInput): void {
@@ -166,6 +177,7 @@ class RuntimeExecutionSession implements HostAgentExecutionSession {
       runtimeSessionId: this.sessionId,
       hostTurnId: input.turn.turnId,
       publish: input.publish,
+      projector: this.createProjector(),
     })
     let cancelledBeforeRun = false
     let started = false

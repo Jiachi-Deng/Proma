@@ -13,6 +13,7 @@ import type {
 } from '@proma/shared'
 
 import type { ModuleGrantView } from './module-grant'
+import { CodexPresentationProjector } from '../agent-presentation/codex-presentation-projector'
 import {
   HostAgentRuntimeExecutor,
   type HostAgentRuntimeBridge,
@@ -279,7 +280,11 @@ function createFixture() {
   const registry = new HostRuntimeSessionRegistry()
   registries.push(registry)
   const bridge = new FakeBridge()
-  const executor = new HostAgentRuntimeExecutor({ bridge, registry })
+  const executor = new HostAgentRuntimeExecutor({
+    bridge,
+    registry,
+    createProjector: () => new CodexPresentationProjector(),
+  })
   const grant: ModuleGrantView = Object.freeze({
     grantId: 'grant-1',
     moduleId: 'open-design',

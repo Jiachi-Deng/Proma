@@ -4,7 +4,6 @@ import {
   type AgentRuntimeEvent,
 } from '@proma/shared'
 
-import { CodexPresentationProjector } from '../agent-presentation/codex-presentation-projector'
 import type { HostAgentExecutionPublisher } from './server'
 
 export class HostAgentRuntimeEventAdapterError extends Error {
@@ -18,6 +17,12 @@ export interface HostAgentRuntimeEventAdapterOptions {
   readonly runtimeSessionId: string
   readonly hostTurnId: string
   readonly publish: HostAgentExecutionPublisher
+  readonly projector: HostAgentPresentationProjector
+}
+
+export interface HostAgentPresentationProjector {
+  project(event: AgentRuntimeEvent): readonly AgentPresentationItem[]
+  reset(): void
 }
 
 /** Converts private Codex facts into the closed module-visible event vocabulary. */
@@ -25,7 +30,7 @@ export class HostAgentRuntimeEventAdapter {
   private readonly runtimeSessionId: string
   private readonly hostTurnId: string
   private readonly publish: HostAgentExecutionPublisher
-  private readonly projector = new CodexPresentationProjector()
+  private readonly projector: HostAgentPresentationProjector
   private runId?: string
   private lastSequence = 0
 
@@ -35,9 +40,11 @@ export class HostAgentRuntimeEventAdapter {
       throw new TypeError('Host event adapter identities are invalid')
     }
     if (typeof options.publish !== 'function') throw new TypeError('Host event publisher is required')
+    if (!isProjector(options.projector)) throw new TypeError('Host presentation projector is required')
     this.runtimeSessionId = options.runtimeSessionId
     this.hostTurnId = options.hostTurnId
     this.publish = options.publish
+    this.projector = options.projector
   }
 
   handle(event: AgentRuntimeEvent): void {
@@ -175,4 +182,10 @@ function isWireId(value: unknown): value is string {
     && value.length > 0
     && value.length <= 256
     && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value)
+}
+
+function isProjector(value: unknown): value is HostAgentPresentationProjector {
+  if (!value || typeof value !== 'object') return false
+  const projector = value as Partial<HostAgentPresentationProjector>
+  return typeof projector.project === 'function' && typeof projector.reset === 'function'
 }

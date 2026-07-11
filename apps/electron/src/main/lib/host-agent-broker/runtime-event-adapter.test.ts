@@ -6,6 +6,7 @@ import {
 } from '@proma/shared'
 
 import type { HostAgentExecutionEvent } from './server'
+import { CodexPresentationProjector } from '../agent-presentation/codex-presentation-projector'
 import {
   HostAgentRuntimeEventAdapter,
   HostAgentRuntimeEventAdapterError,
@@ -138,6 +139,7 @@ describe('HostAgentRuntimeEventAdapter', () => {
       runtimeSessionId: 'host-runtime-session',
       hostTurnId: 'host-turn',
       publish: () => false,
+      projector: new CodexPresentationProjector(),
     })
     adapter.handle(runtimeEvent(1, 'run.started', { status: 'started' }))
 
@@ -169,6 +171,7 @@ function createAdapter(events: HostAgentExecutionEvent[]): HostAgentRuntimeEvent
       events.push(event)
       return true
     },
+    projector: new CodexPresentationProjector(),
   })
 }
 
