@@ -106,6 +106,7 @@ jobs:
           test -d "$OPEN_DESIGN_SOURCE_ROOT" || { echo "OpenDesign source checkout is required at $OPEN_DESIGN_SOURCE_ROOT" >&2; exit 1; }
           test -d "$OPENSCIENCE_SOURCE_ROOT" || { echo "OpenScience source checkout is required at $OPENSCIENCE_SOURCE_ROOT" >&2; exit 1; }
           corepack enable
+          corepack prepare pnpm@10.33.2 --activate
           pnpm --dir "$OPEN_DESIGN_SOURCE_ROOT" install --frozen-lockfile
           (cd "$OPENSCIENCE_SOURCE_ROOT" && bun install --frozen-lockfile)
           MODELS_DEV_API_JSON="$OPENSCIENCE_SOURCE_ROOT/backend/cli/test/tool/fixtures/models-api.json" \
