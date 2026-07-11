@@ -25,7 +25,7 @@ jobs:
       PLATFORM_ARCH: darwin-arm64
       RELEASE_DIR: ${{ github.workspace }}/host-app-release
       RELEASE_REPOSITORY: ${{ github.repository }}
-      OPEN_DESIGN_SOURCE_SHA: 1d83115fd4b497d45edc2850b6fcecff788a0d4f
+      OPEN_DESIGN_SOURCE_SHA: 665c7b1a5d4eacc3689a4cd768c136cb96f2b4b8
       OPENSCIENCE_SOURCE_SHA: 075199a9355c3b3e151a775bbd645bbb121f9d37
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          repository: nexu-io/open-design
+          repository: Jiachi-Deng/open-design
           ref: ${{ env.OPEN_DESIGN_SOURCE_SHA }}
           path: external/open-design
 
